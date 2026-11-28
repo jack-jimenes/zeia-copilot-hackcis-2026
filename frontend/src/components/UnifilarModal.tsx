@@ -47,28 +47,28 @@ export function UnifilarModal({
       aria-labelledby="unifilar-modal-title"
       closedby="any"
       onClose={() => onClose()}
-      className="fixed inset-0 m-auto max-h-[85vh] w-[min(94vw,920px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl"
+      className="fixed inset-0 m-auto max-h-[85vh] w-[min(94vw,920px)] overflow-y-auto rounded-xl border border-zinc-200 bg-white p-0 text-zinc-950 shadow-2xl"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0B1F3A] px-5 py-4 text-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-5 py-4 text-zinc-950">
         <div className="flex items-center gap-2.5">
-          <Network className="h-5 w-5 text-sky-300" />
+          <Network className="h-5 w-5 text-[#0052CC]" />
           <div>
             <h1 id="unifilar-modal-title" className="text-sm font-semibold">
               Diagrama Unifilar Interactivo — Cliente de prueba S.A. Salaverry
             </h1>
-            <p className="text-xs text-slate-300">
+            <p className="text-xs text-zinc-500">
               Suministro Kallpa 0000000 · {coveredPct}% sub-medido en 3 alimentadores + {unmeteredPct}% cargas generales
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex rounded-lg bg-white/10 p-0.5 text-xs">
+          <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setView("tree")}
-              className={`rounded-md px-2.5 py-1 font-medium ${
-                view === "tree" ? "bg-white text-[#0B1F3A]" : "text-slate-200"
+              className={`rounded px-2.5 py-1 font-medium ${
+                view === "tree" ? "bg-white text-zinc-950 shadow-2xs" : "text-zinc-500"
               }`}
             >
               Árbol Eléctrico En Vivo
@@ -76,8 +76,8 @@ export function UnifilarModal({
             <button
               type="button"
               onClick={() => setView("dwg")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
-                view === "dwg" ? "bg-white text-[#0B1F3A]" : "text-slate-200"
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium ${
+                view === "dwg" ? "bg-white text-zinc-950 shadow-2xs" : "text-zinc-500"
               }`}
             >
               <ImageIcon className="h-3 w-3" />
@@ -89,7 +89,7 @@ export function UnifilarModal({
             <button
               type="submit"
               aria-label="Cerrar plano unifilar"
-              className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+              className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-950"
             >
               <X className="h-4 w-4" />
             </button>
@@ -101,11 +101,11 @@ export function UnifilarModal({
         {view === "tree" ? (
           <div className="space-y-4">
             {/* Nodo Raíz Medidor */}
-            <div className="mx-auto max-w-md rounded-xl border-2 border-[#0B1F3A] bg-slate-50 px-4 py-2.5 text-center">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
+            <div className="mx-auto max-w-md rounded-lg border border-zinc-300 bg-zinc-50 px-4 py-2.5 text-center">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-[#0052CC]">
                 Acometida Principal · BRG Chavarría 220 kV
               </div>
-              <div className="text-sm font-bold text-slate-900">
+              <div className="text-sm font-semibold text-zinc-950">
                 Medidor Kallpa Suministro 0000000 (686 kW contratados)
               </div>
             </div>

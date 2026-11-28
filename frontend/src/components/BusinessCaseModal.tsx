@@ -40,14 +40,14 @@ export function BusinessCaseModal({
       onClose={() => onClose()}
       className="fixed inset-0 m-auto max-h-[85vh] w-[min(94vw,820px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl"
     >
-      <div className="flex items-center justify-between gap-3 bg-[#0B1F3A] px-6 py-4 text-white">
+      <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-white px-6 py-4 text-zinc-950">
         <div className="flex items-center gap-2.5">
-          <FileCheck2 className="h-5 w-5 text-emerald-300" />
+          <FileCheck2 className="h-5 w-5 text-[#0052CC]" />
           <div>
             <h1 id="bc-modal-title" className="text-sm font-semibold">
               Business Case Ejecutivo — Zeia Copilot para {dashboard.site.client}
             </h1>
-            <p className="text-xs text-slate-300">
+            <p className="text-xs text-zinc-500">
               Separación estricta entre cifras auditadas de Salaverry y proyecciones de escalamiento
             </p>
           </div>
@@ -56,16 +56,16 @@ export function BusinessCaseModal({
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
           >
             <Printer className="h-3.5 w-3.5" />
-            <span>Imprimir / Guardar PDF</span>
+            <span>Imprimir / PDF</span>
           </button>
           <form method="dialog">
             <button
               type="submit"
               aria-label="Cerrar Business Case"
-              className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+              className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-950"
             >
               <X className="h-4 w-4" />
             </button>
@@ -76,12 +76,12 @@ export function BusinessCaseModal({
       <div className="space-y-4 p-6">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {/* Columna A: Auditado */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4">
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wide text-blue-900">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-950">
                 1. Diagnóstico Auditado ({k.label})
               </h2>
-              <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+              <span className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-700">
                 CONFIRMADO
               </span>
             </div>
@@ -106,12 +106,12 @@ export function BusinessCaseModal({
           </div>
 
           {/* Columna B: Proyección Multi-Sede */}
-          <div className="rounded-xl border border-dashed border-emerald-400 bg-emerald-50/40 p-4">
+          <div className="rounded-xl border border-dashed border-zinc-300 bg-white p-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="whitespace-nowrap text-xs font-bold uppercase tracking-wide text-emerald-900">
+              <h2 className="whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-zinc-950">
                 2. Caso de Negocio ({multi?.num_sites ?? 1} sedes)
               </h2>
-              <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-[9.5px] font-semibold text-emerald-800">
+              <span className="shrink-0 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[9.5px] font-medium text-[#0052CC]">
                 PROYECCIÓN · POR VALIDAR
               </span>
             </div>

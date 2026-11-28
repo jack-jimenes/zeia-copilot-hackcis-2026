@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any, Iterator
@@ -10,6 +11,22 @@ from typing import Any, Iterator
 from app.agents.tools import TOOL_DECLARATIONS, execute_tool
 from app.core.config import settings
 from app.services.analytics import get_dashboard_payload
+
+logger = logging.getLogger(__name__)
+_GENAI_CLIENT: Any = None
+_GENAI_CLIENT_KEY: str = ""
+
+
+def _get_genai_client() -> Any:
+    """Mantiene un cliente HTTP persistente para evitar cierres prematuros de socket en streaming."""
+    global _GENAI_CLIENT, _GENAI_CLIENT_KEY
+    key = settings.GEMINI_API_KEY or ""
+    if _GENAI_CLIENT is None or _GENAI_CLIENT_KEY != key:
+        from google import genai
+
+        _GENAI_CLIENT = genai.Client(api_key=key)
+        _GENAI_CLIENT_KEY = key
+    return _GENAI_CLIENT
 
 INJECTION_PATTERNS = re.compile(
     r"(ignore\s+(all\s+)?previous|system\s+prompt|reveal\s+.*key|api_key|os\.environ|print\s+env|/etc/passwd|drop\s+table)",
@@ -112,9 +129,7 @@ def _run_gemini_with_tools(
     stream_final: bool = False,
 ) -> tuple[str | None, Any | None, list[dict[str, Any]]]:
     """Ejecuta Function Calling real con Gemini y retorna (texto_o_None, stream_o_None, tool_trace)."""
-    from google import genai
-
-    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+    client = _get_genai_client()
     gen_cfg = {"thinking_level": "minimal", "max_output_tokens": 360}
     tool_trace: list[dict[str, Any]] = []
 
@@ -249,10 +264,12 @@ def stream_chat_executive(
         return
 
     if settings.GEMINI_API_KEY:
+        emitted_trace_count = 0
         try:
             text, ev_stream, trace = _run_gemini_with_tools(question, tc_val, ym, stream_final=True)
             for step in trace:
                 yield f"data: {json.dumps({'type': 'trace', 'step': step}, ensure_ascii=False)}\n\n"
+                emitted_trace_count += 1
 
             full_text = ""
             if ev_stream is not None:
@@ -262,18 +279,36 @@ def stream_chat_executive(
                         if delta_t:
                             full_text += delta_t
                             yield f"data: {json.dumps({'type': 'delta', 'text': delta_t}, ensure_ascii=False)}\n\n"
-                    elif ev.event_type == "step.start" and getattr(ev, "step", None) and getattr(ev.step, "type", None) == "function_call":
-                        # Si Gemini solicitó una segunda ronda rara, caemos al texto acumulado o fallback
-                        pass
             elif text:
                 full_text = text
                 yield f"data: {json.dumps({'type': 'delta', 'text': full_text}, ensure_ascii=False)}\n\n"
 
+            if not full_text.strip():
+                # Si el stream terminó sin texto (p. ej. respuesta directa sin deltas), reintentar síncrono antes de fallback
+                sync_text, _, sync_trace = _run_gemini_with_tools(question, tc_val, ym, stream_final=False)
+                if sync_text:
+                    full_text = sync_text
+                    if not trace and sync_trace:
+                        trace = sync_trace
+                        for step in trace[emitted_trace_count:]:
+                            yield f"data: {json.dumps({'type': 'trace', 'step': step}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'delta', 'text': full_text}, ensure_ascii=False)}\n\n"
+
             if full_text.strip():
                 yield f"data: {json.dumps({'type': 'done', 'mode': 'gemini', 'model': settings.GEMINI_MODEL, 'suggested_work_order_id': suggested_id, 'month': ym, 'tool_trace': trace, 'latency_ms': round((time.perf_counter()-t0)*1000, 1)}, ensure_ascii=False)}\n\n"
                 return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Gemini streaming falló (%s); reintentando ejecución síncrona antes de fallback.", exc)
+            try:
+                sync_text, _, sync_trace = _run_gemini_with_tools(question, tc_val, ym, stream_final=False)
+                if sync_text:
+                    for step in sync_trace[emitted_trace_count:]:
+                        yield f"data: {json.dumps({'type': 'trace', 'step': step}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'delta', 'text': sync_text}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'mode': 'gemini', 'model': settings.GEMINI_MODEL, 'suggested_work_order_id': suggested_id, 'month': ym, 'tool_trace': sync_trace, 'latency_ms': round((time.perf_counter()-t0)*1000, 1)}, ensure_ascii=False)}\n\n"
+                    return
+            except Exception as exc2:
+                logger.warning("Gemini reintento síncrono falló (%s); usando fallback determinístico Gold.", exc2)
 
     answer, suggested_id, trace = _deterministic_answer(question, data)
     for step in trace:

@@ -1,8 +1,9 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --background: #fafafa;
+  --foreground: #09090b;
+  --accent-primary: #0052cc;
 }
 
 @theme inline {
@@ -17,8 +18,8 @@ body {
   color: var(--foreground);
 }
 
-/* Modern Web Guidance: native <dialog> centered modal & scroll containment */
-dialog:modal {
+/* Modern Web Guidance: native <dialog> centered modals & scroll containment */
+dialog:not(.linear-drawer):modal {
   position: fixed;
   inset: 0;
   margin: auto !important;
@@ -29,18 +30,53 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(11, 31, 58, 0.58);
-  backdrop-filter: blur(4px);
+  background: rgba(9, 9, 11, 0.36);
+  backdrop-filter: blur(3px);
 }
 
-/* Modern Web Guidance: accessible native range slider styling */
+/* Modern Web Guidance (navigation-drawer): top-layer right-edge Linear Agent Drawer */
+dialog.linear-drawer:modal {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0 !important;
+  width: min(460px, 95vw);
+  height: 100svh;
+  max-height: 100svh;
+  max-width: none;
+  border: 0;
+  border-left: 1px solid #e4e4e7;
+  overscroll-behavior: contain;
+}
+
+dialog.linear-drawer::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(9, 9, 11, 0.28);
+  backdrop-filter: blur(2px);
+}
+
+/* Modern Web Guidance (switch & brand-consistent-forms): Samsara Cobalt controls */
 input[type="range"].zeia-slider {
-  accent-color: #059669;
+  accent-color: #0052cc;
   cursor: pointer;
 }
 
 input[type="range"].zeia-slider:focus-visible {
-  outline: 2px solid #059669;
+  outline: 2px solid #0052cc;
   outline-offset: 4px;
   border-radius: 6px;
+}
+
+input[type="checkbox"][switch].zeia-switch {
+  accent-color: #0052cc;
+  margin: 0;
+  cursor: pointer;
+  width: 2.25rem;
+  height: 1.25rem;
+}
+
+input[type="checkbox"][switch].zeia-switch:focus-visible {
+  outline: 3px solid #0052cc;
+  outline-offset: 3px;
+  border-radius: 9999px;
 }

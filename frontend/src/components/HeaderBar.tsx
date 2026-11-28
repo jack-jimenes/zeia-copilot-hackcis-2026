@@ -1,18 +1,12 @@
 "use client";
 
-import {
-  Building2,
-  FilePlus2,
-  Network,
-  RotateCcw,
-  Square,
-  Volume2,
-  Zap,
-} from "lucide-react";
+import { FilePlus2, RotateCcw, Sparkles, Square, Volume2 } from "lucide-react";
+import type { NavView } from "@/components/AppSidebar";
 import type { MonthOption, SiteInfo } from "@/lib/types";
 
 interface HeaderBarProps {
   site: SiteInfo;
+  activeView: NavView;
   months: MonthOption[];
   selectedMonth: string;
   onSelectMonth: (ym: string) => void;
@@ -22,13 +16,33 @@ interface HeaderBarProps {
   isSpeaking: boolean;
   voiceLoading: boolean;
   onToggleVoice: () => void;
-  onOpenUnifilar: () => void;
   onOpenUpload: () => void;
+  onOpenAgent: () => void;
   onResetDemo: () => void;
 }
 
+const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
+  overview: {
+    title: "Resumen Ejecutivo",
+    subtitle: "Desglose Mercado Externo vs. Desperdicio Interno Auditado",
+  },
+  peakguard: {
+    title: "Peak-Guard & Telemetría",
+    subtitle: "Simulación de intervención autónoma sobre rampa real 15-min",
+  },
+  unifilar: {
+    title: "Gemelo Unifilar & Alertas",
+    subtitle: "Topología eléctrica, problemas sistémicos y despacho a campo",
+  },
+  simulator: {
+    title: "Simulador & Business Case",
+    subtitle: "Intervenciones por tablero, retorno de inversión y escala multi-sede",
+  },
+};
+
 export function HeaderBar({
   site,
+  activeView,
   months,
   selectedMonth,
   onSelectMonth,
@@ -38,56 +52,50 @@ export function HeaderBar({
   isSpeaking,
   voiceLoading,
   onToggleVoice,
-  onOpenUnifilar,
   onOpenUpload,
+  onOpenAgent,
   onResetDemo,
 }: HeaderBarProps) {
+  const meta = VIEW_META[activeView];
+
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0B1F3A] text-white shadow-sm">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35">
-            <Zap className="h-5 w-5" />
+    <header className="sticky top-0 z-20 border-b border-zinc-200 bg-white/95 backdrop-blur-xs">
+      <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-zinc-950">
+              {meta.title}
+            </h1>
+            <span className="hidden rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 sm:inline">
+              {site.client}
+            </span>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-base font-semibold tracking-tight text-white">
-                FisiOps · Zeia Copilot
-              </span>
-              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-white/15">
-                Centro de Mando Ejecutivo
-              </span>
-            </div>
-            <p className="flex items-center gap-1.5 text-xs text-slate-300">
-              <Building2 className="h-3.5 w-3.5 text-slate-400" />
-              <span>
-                {site.client} · {site.branch} (Suministro {site.supply_id})
-              </span>
-            </p>
-          </div>
+          <p className="hidden truncate text-[11px] text-zinc-500 md:block">
+            {meta.subtitle}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {/* Selector de Mes */}
-          <label className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-slate-200">
-            <span className="text-slate-300">Mes:</span>
+          <label className="flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-600 shadow-2xs">
+            <span className="hidden sm:inline text-zinc-400">Mes</span>
             <select
               aria-label="Mes facturado"
               value={selectedMonth}
               onChange={(e) => onSelectMonth(e.target.value)}
-              className="bg-transparent font-semibold text-white outline-none"
+              className="bg-transparent font-medium text-zinc-950 outline-none"
             >
               {months.map((m) => (
-                <option key={m.ym} value={m.ym} className="bg-[#0B1F3A] text-white">
+                <option key={m.ym} value={m.ym} className="bg-white text-zinc-950">
                   {m.label}
                 </option>
               ))}
             </select>
           </label>
 
-          {/* Tipo de Cambio editable en vivo */}
-          <label className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-slate-200">
-            <span className="text-slate-300">TC S/:</span>
+          {/* Tipo de Cambio */}
+          <label className="flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-600 shadow-2xs">
+            <span className="text-zinc-400">TC</span>
             <input
               type="number"
               aria-label="Tipo de cambio en Soles por Dólar"
@@ -99,65 +107,70 @@ export function HeaderBar({
                 const v = parseFloat(e.target.value);
                 if (!Number.isNaN(v) && v > 0) onChangeTc(v);
               }}
-              className="w-14 bg-transparent text-right font-mono font-semibold text-emerald-300 tabular-nums outline-none"
+              className="w-12 bg-transparent text-right font-mono font-medium text-zinc-950 tabular-nums outline-none"
             />
           </label>
 
-          {/* Ver Plano Unifilar */}
-          <button
-            type="button"
-            onClick={onOpenUnifilar}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-white/20"
-          >
-            <Network className="h-3.5 w-3.5 text-sky-300" />
-            <span>Plano Unifilar</span>
-          </button>
-
-          {/* Botón Briefing de Voz (Sol AI / Web Speech) */}
+          {/* Audio Ejecutivo */}
           <button
             type="button"
             onClick={onToggleVoice}
             disabled={voiceLoading}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
               isSpeaking
-                ? "bg-amber-400 text-slate-950"
-                : "border border-white/20 bg-white/10 text-white hover:bg-white/20"
+                ? "border-amber-300 bg-amber-50 text-amber-900"
+                : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950"
             }`}
           >
             {isSpeaking ? (
               <>
-                <Square className="h-3.5 w-3.5 fill-current" />
-                <span>Detener Audio</span>
+                <Square className="h-3 w-3 fill-current" />
+                <span className="hidden sm:inline">Detener</span>
               </>
             ) : (
               <>
-                <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
-                <span>{voiceLoading ? "Cargando..." : "Escuchar Resumen (20s)"}</span>
+                <Volume2 className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="hidden sm:inline">
+                  {voiceLoading ? "Cargando..." : "Audio 20s"}
+                </span>
               </>
             )}
           </button>
 
-          {/* Botón Modal Ingesta PDF */}
+          {/* Ingesta PDF */}
           <button
             type="button"
             onClick={onOpenUpload}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-900 shadow-2xs transition hover:bg-zinc-50"
           >
-            <FilePlus2 className="h-3.5 w-3.5" />
-            <span>+ Cargar Recibo PDF</span>
+            <FilePlus2 className="h-3.5 w-3.5 text-[#0052CC]" />
+            <span className="hidden sm:inline">+ Recibo PDF</span>
           </button>
 
           {hasSeptember && (
             <button
               type="button"
               onClick={onResetDemo}
-              title="Volver al estado inicial de demo (Abr–Ago) para ensayar subida de Setiembre"
-              className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-transparent px-2.5 py-1.5 text-xs text-slate-200 transition hover:bg-white/10 hover:text-white"
+              title="Restaurar estado inicial (Abr–Ago)"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-950"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Reset Demo</span>
+              <span className="hidden md:inline">Reset</span>
             </button>
           )}
+
+          {/* Abrir Copiloto IA Drawer estilo Linear */}
+          <button
+            type="button"
+            onClick={onOpenAgent}
+            className="inline-flex h-8 items-center gap-2 rounded-md bg-zinc-950 px-3 text-xs font-medium text-white shadow-2xs transition hover:bg-zinc-800"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-blue-400" />
+            <span>Zeia IA</span>
+            <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] text-zinc-200 md:inline">
+              Ctrl K
+            </kbd>
+          </button>
         </div>
       </div>
     </header>
