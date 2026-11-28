@@ -87,8 +87,15 @@ function FormattedMessage({ text }: { text: string }) {
         return (
           <div key={bIdx} className="space-y-1">
             {lines.map((line, lIdx) => {
-              const cleaned = line.replace(/^\s*[•\-]\s+/, "");
-              if (/^\s*[•\-]\s+/.test(line)) {
+              if (/^#{1,4}\s+/.test(line)) {
+                return (
+                  <h4 key={lIdx} className="pt-1 text-xs font-bold text-slate-900">
+                    {renderInlineFormatting(line.replace(/^#{1,4}\s+/, ""))}
+                  </h4>
+                );
+              }
+              const cleaned = line.replace(/^\s*[•\-*]\s+/, "");
+              if (/^\s*[•\-*]\s+/.test(line)) {
                 return (
                   <div key={lIdx} className="flex gap-1.5 pl-1">
                     <span className="text-emerald-600">•</span>

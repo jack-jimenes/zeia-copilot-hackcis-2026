@@ -60,7 +60,7 @@ def test_simulate_and_agents_and_voice():
     )
     assert chat.status_code == 200
     c = chat.json()
-    assert c["mode"] == "deterministic_gold"
+    assert c["mode"] in ("gemini", "deterministic_gold")
     assert "S/" in c["answer"]
 
     wo = client.post("/api/agent/work-order", json={"target_id": c["suggested_work_order_id"], "tc": 3.75})

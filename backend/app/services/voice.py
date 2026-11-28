@@ -1,10 +1,9 @@
-"""Adaptador de Briefing Ejecutivo por Voz (Sol AI + fallback Web Speech API)."""
+"""Adaptador de Briefing Ejecutivo por Voz (SDK oficial buildsol + fallback Web Speech API)."""
 
 from __future__ import annotations
 
+import base64
 from typing import Any
-
-import httpx
 
 from app.core.config import settings
 from app.services.analytics import get_dashboard_payload
@@ -49,32 +48,32 @@ async def generate_executive_briefing(
         f"Corregirlo ahorra {annual_str} soles al año en esta sola tienda."
     )
 
-    # Si el usuario configura SOL_AI_API_URL y SOL_AI_API_KEY, llamamos al proveedor externo
-    if settings.SOL_AI_API_URL and settings.SOL_AI_API_KEY:
+    sol_key = settings.effective_sol_api_key
+    if sol_key:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    settings.SOL_AI_API_URL,
-                    headers={
-                        "Authorization": f"Bearer {settings.SOL_AI_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "text": script,
-                        "voice_id": settings.SOL_AI_VOICE_ID or "default",
-                        "language": "es-PE",
-                    },
-                )
-                if resp.status_code == 200:
-                    payload = resp.json()
+            from buildsol import AsyncSol
+
+            params: dict[str, Any] = {
+                "text": script,
+                "speed": 1.0,
+                "output_format": "mp3",
+                "instruction": "Habla con tono ejecutivo, claro y seguro en español latinoamericano.",
+            }
+            if settings.SOL_AI_VOICE_ID:
+                params["voice_id"] = settings.SOL_AI_VOICE_ID
+
+            async with AsyncSol(api_key=sol_key, timeout=25.0) as sol:
+                audio = await sol.speech.create(**params)
+                if audio.content:
+                    b64 = base64.b64encode(audio.content).decode("ascii")
                     return {
                         "provider": "sol_ai",
                         "lang": "es-PE",
                         "estimated_seconds": 30,
                         "script": script,
-                        "audio_url": payload.get("audio_url"),
-                        "audio_base64": payload.get("audio_base64"),
-                        "mime_type": payload.get("mime_type", "audio/mpeg"),
+                        "audio_url": None,
+                        "audio_base64": b64,
+                        "mime_type": "audio/mpeg",
                     }
         except Exception:
             pass

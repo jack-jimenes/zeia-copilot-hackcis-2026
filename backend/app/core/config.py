@@ -16,11 +16,16 @@ class Settings(BaseSettings):
     )
 
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-4-hydrogen"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
-    SOL_AI_API_URL: str = ""
+    SOL_API_KEY: str = ""
+    SOL_AI_API_URL: str = "https://api.buildsol.ai/v1/text-to-speech"
     SOL_AI_API_KEY: str = ""
     SOL_AI_VOICE_ID: str = ""
+
+    @property
+    def effective_sol_api_key(self) -> str:
+        return self.SOL_API_KEY or self.SOL_AI_API_KEY
 
     DEFAULT_EXCHANGE_RATE_PEN: float = 3.75
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://100.114.117.97:3000"

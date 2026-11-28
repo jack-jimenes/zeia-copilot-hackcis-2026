@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Volume2 } from "lucide-react";
 import {
   fetchDashboard,
@@ -42,6 +42,7 @@ export default function HomePage() {
   const [workOrder, setWorkOrder] = useState<WorkOrderResponse | null>(null);
 
   // Voz & Modales
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceScript, setVoiceScript] = useState<string | null>(null);
@@ -97,6 +98,11 @@ export default function HomePage() {
 
   async function handleToggleVoice() {
     if (isSpeaking) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+        audioRef.current = null;
+      }
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -108,9 +114,20 @@ export default function HomePage() {
     try {
       const res = await postVoiceBriefing({ tc, month: dashboard.selected_month });
       setVoiceScript(res.script);
-      if (res.audio_url) {
-        const audio = new Audio(res.audio_url);
-        audio.onended = () => setIsSpeaking(false);
+      const src = res.audio_base64
+        ? `data:${res.mime_type || "audio/mpeg"};base64,${res.audio_base64}`
+        : res.audio_url;
+      if (src) {
+        const audio = new Audio(src);
+        audioRef.current = audio;
+        audio.onended = () => {
+          audioRef.current = null;
+          setIsSpeaking(false);
+        };
+        audio.onerror = () => {
+          audioRef.current = null;
+          setIsSpeaking(false);
+        };
         setIsSpeaking(true);
         await audio.play();
       } else if (typeof window !== "undefined" && "speechSynthesis" in window) {
