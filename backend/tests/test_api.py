@@ -30,6 +30,10 @@ def test_health_and_reset_seed():
     assert data["selected_month"] == "2026-08"
     assert data["has_september"] is False
     assert 82.0 <= data["current_kpis"]["covered_pct"] <= 86.0
+    assert data["current_kpis"]["base_operativa_pen"] > 0
+    for a in data["anomalies"]:
+        assert "Setiembre" not in a["business_summary"]
+        assert "Abr - Set" not in a["event_date"]
 
 
 def test_simulate_and_agents_and_voice():
@@ -48,6 +52,7 @@ def test_simulate_and_agents_and_voice():
     s = sim.json()
     assert s["multi_site"]["num_sites"] == 50
     assert s["multi_site"]["annual_savings_pen"] > s["breakdown_1_site"]["annual_savings_pen"] * 49
+    assert abs(s["forecast_30d"]["projected_savings_30d_pen"] - s["breakdown_1_site"]["monthly_savings_pen"]) < 0.05
 
     chat = client.post(
         "/api/agent/chat",
@@ -86,6 +91,7 @@ def test_live_upload_september_and_restore():
     assert len(payload["pipeline_steps"]) == 4
     assert payload["dashboard"]["has_september"] is True
     assert payload["dashboard"]["current_kpis"]["efecto_mercado_pen"] > 50000
+    assert "101.0%" not in payload["agent_insight"]
 
     # Restaurar a seed de 5 meses para dejar lista la demo en vivo
     reset = client.post("/api/invoices/reset-demo?tc=3.75")

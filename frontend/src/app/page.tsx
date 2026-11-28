@@ -22,6 +22,7 @@ import { PeakShavingSim } from "@/components/PeakShavingSim";
 import { CircuitParetoMap } from "@/components/CircuitParetoMap";
 import { DualAgentPanel } from "@/components/DualAgentPanel";
 import { PdfUploadModal } from "@/components/PdfUploadModal";
+import { UnifilarModal } from "@/components/UnifilarModal";
 
 export default function HomePage() {
   const [tc, setTc] = useState<number>(3.75);
@@ -40,21 +41,24 @@ export default function HomePage() {
   const [agentTab, setAgentTab] = useState<"executive" | "field">("executive");
   const [workOrder, setWorkOrder] = useState<WorkOrderResponse | null>(null);
 
-  // Voz & Modal PDF
+  // Voz & Modales
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceScript, setVoiceScript] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [unifilarOpen, setUnifilarOpen] = useState(false);
   const [bannerInsight, setBannerInsight] = useState<string | null>(null);
 
   const loadAll = useCallback(
-    async (nextTc: number, month?: string) => {
+    async (nextTc: number, month?: string, signal?: AbortSignal) => {
       try {
         setError(null);
         const data = await fetchDashboard(nextTc, month);
+        if (signal?.aborted) return;
         setDashboard(data);
         setSelectedMonth(data.selected_month);
       } catch (err) {
+        if (signal?.aborted) return;
         setError(
           err instanceof Error
             ? err.message
@@ -66,7 +70,9 @@ export default function HomePage() {
   );
 
   useEffect(() => {
-    loadAll(tc, selectedMonth);
+    const controller = new AbortController();
+    loadAll(tc, selectedMonth, controller.signal);
+    return () => controller.abort();
   }, [tc, selectedMonth, loadAll]);
 
   useEffect(() => {
@@ -143,15 +149,15 @@ export default function HomePage() {
   if (error) {
     return (
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col items-center justify-center p-6 text-center">
-        <AlertCircle className="h-10 w-10 text-rose-400" />
-        <h1 className="mt-3 text-lg font-semibold text-white">
+        <AlertCircle className="h-10 w-10 text-rose-600" />
+        <h1 className="mt-3 text-lg font-semibold text-slate-900">
           Backend FastAPI no disponible
         </h1>
-        <p className="mt-1 text-xs text-slate-400">{error}</p>
+        <p className="mt-1 text-xs text-slate-600">{error}</p>
         <button
           type="button"
           onClick={() => loadAll(tc, selectedMonth)}
-          className="mt-4 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950"
+          className="mt-4 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
         >
           Reintentar conexión
         </button>
@@ -161,14 +167,14 @@ export default function HomePage() {
 
   if (!dashboard) {
     return (
-      <main className="flex min-h-screen items-center justify-center text-xs text-slate-400">
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 text-xs font-medium text-slate-500">
         Cargando Centro de Mando Ejecutivo Zeia Copilot...
       </main>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
       <HeaderBar
         site={dashboard.site}
         months={dashboard.active_months}
@@ -180,25 +186,27 @@ export default function HomePage() {
         isSpeaking={isSpeaking}
         voiceLoading={voiceLoading}
         onToggleVoice={handleToggleVoice}
+        onOpenUnifilar={() => setUnifilarOpen(true)}
         onOpenUpload={() => setUploadOpen(true)}
         onResetDemo={handleResetDemo}
       />
 
       <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
         {bannerInsight && (
-          <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-3 text-xs text-emerald-100">
-            <strong className="text-emerald-300">Agente Medallón en vivo:</strong>{" "}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950 shadow-2xs">
+            <strong className="text-emerald-800">Agente Medallón en vivo:</strong>{" "}
             {bannerInsight}
           </div>
         )}
 
         {voiceScript && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-900/90 px-4 py-2.5 text-xs text-slate-300">
-            <Volume2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+          <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700 shadow-2xs">
+            <Volume2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
             <p>{voiceScript}</p>
           </div>
         )}
 
+        {/* Bloque 1: KPIs + Gráfico Forense + Simulador Multi-Sede */}
         <ExecutiveKpis
           kpis={dashboard.current_kpis}
           simulation={simulation}
@@ -233,12 +241,15 @@ export default function HomePage() {
           </div>
         </div>
 
+        {/* Bloque 2: Mapa de Circuitos + Alertas Priorizadas */}
         <CircuitParetoMap
           circuits={dashboard.pareto_circuits}
           anomalies={dashboard.anomalies}
           onGenerateWorkOrder={handleGenerateWorkOrder}
+          onOpenUnifilar={() => setUnifilarOpen(true)}
         />
 
+        {/* Bloque 3: Multi-Agente Gerente ↔ Electricista */}
         <DualAgentPanel
           activeTab={agentTab}
           onTabChange={setAgentTab}
@@ -259,6 +270,15 @@ export default function HomePage() {
           setSelectedMonth(nextDash.selected_month);
           setBannerInsight(insight);
         }}
+      />
+
+      <UnifilarModal
+        open={unifilarOpen}
+        circuits={dashboard.pareto_circuits}
+        coveredPct={dashboard.current_kpis.covered_pct}
+        unmeteredPct={dashboard.current_kpis.unmetered_pct}
+        onClose={() => setUnifilarOpen(false)}
+        onGenerateWorkOrder={handleGenerateWorkOrder}
       />
     </div>
   );

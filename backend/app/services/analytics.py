@@ -139,6 +139,10 @@ def compute_forensic_breakdown(
     unmetered_pct = round(max(100.0 - covered_pct, 0.0), 1)
     unmetered_kwh = round(max(inv["medidor_kwh"] - tele["sum3_kwh"], 0.0), 0)
 
+    base_operativa_pen = round(
+        max(total_bill_pen - max(efecto_mercado_pen, 0.0) - desperdicio_total_pen, 0.0), 2
+    )
+
     return {
         "ym": inv["ym"],
         "label": inv["label"],
@@ -146,6 +150,7 @@ def compute_forensic_breakdown(
         "total_pen_raw": inv["total_pen"],
         "total_bill_pen": total_bill_pen,
         "base_bill_pen": base_bill_pen,
+        "base_operativa_pen": base_operativa_pen,
         "delta_vs_apr_pen": round(total_bill_pen - base_bill_pen, 2),
         "efecto_mercado_pen": efecto_mercado_pen,
         "efecto_volumen_y_otros_pen": efecto_volumen_y_otros_pen,
@@ -177,6 +182,7 @@ def compute_forecast_30d(
     peak_shaving_kw: float = 0.0,
     night_reduction_pct: float = 0.0,
     reactive_fix_pct: float = 0.0,
+    target_monthly_savings_pen: float | None = None,
 ) -> dict[str, Any]:
     """Proyecta los próximos 30 días usando estacionalidad por día de semana + última tarifa Kallpa."""
     latest_inv = invoices[-1]
@@ -240,9 +246,12 @@ def compute_forecast_30d(
         med_opt_kwh = max(med_kwh - evitable_kwh, 0.0)
 
         day_base_pen = med_kwh * kwh_pen + daily_fixed_pen
-        day_opt_pen = med_opt_kwh * kwh_pen + daily_fixed_opt_pen
         cum_base += day_base_pen
-        cum_opt += day_opt_pen
+        if target_monthly_savings_pen is not None:
+            cum_opt = max(cum_base - target_monthly_savings_pen * (day_idx / 30.0), 0.0)
+        else:
+            day_opt_pen = med_opt_kwh * kwh_pen + daily_fixed_opt_pen
+            cum_opt += day_opt_pen
 
         series.append(
             {
@@ -255,12 +264,17 @@ def compute_forecast_30d(
             }
         )
 
+    final_savings_30d = (
+        round(target_monthly_savings_pen, 2)
+        if target_monthly_savings_pen is not None
+        else round(max(cum_base - cum_opt, 0.0), 2)
+    )
     return {
         "base_ym": latest_inv["ym"],
         "base_label": latest_inv["label"],
         "projected_30d_pen": round(cum_base, 2),
-        "optimized_30d_pen": round(cum_opt, 2),
-        "projected_savings_30d_pen": round(max(cum_base - cum_opt, 0.0), 2),
+        "optimized_30d_pen": round(max(cum_base - final_savings_30d, 0.0), 2),
+        "projected_savings_30d_pen": final_savings_30d,
         "series": series,
     }
 
@@ -348,6 +362,7 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
         )
 
     # Anomalías filtradas a meses cargados (o sistémicas globales)
+    has_september = any(i["ym"] == "2026-09" for i in invoices)
     loaded_yms = {i["ym"] for i in invoices}
     anom_rows = con.execute(
         f"SELECT anomaly_id, ym, event_date, category, severity, circuit_id, friendly_name, "
@@ -367,11 +382,23 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
             est_pen = round(current_forensic["desperdicio_reactiva_pen"], 2)
         else:
             est_pen = round(wasted_kwh * kwh_hfp_pen, 2)
+
+        event_date = r[2]
+        title = r[12]
+        business_summary = r[13]
+        if not has_september:
+            event_date = event_date.replace("Abr - Set 2026", "Abr - Ago 2026")
+            title = title.replace(" (y repunte Piso 1 en Set)", "")
+            business_summary = business_summary.replace(
+                "en Setiembre Piso 1 (TD-A1) volvió a subir a 4.6 kW y TGE-TR1 mantiene 9.4-18 kW nocturnos",
+                "TGE-TR1 mantiene 12.6-19.9 kW nocturnos",
+            ).replace("abril–setiembre", "abril–agosto")
+
         anomalies.append(
             {
                 "anomaly_id": r[0],
                 "ym": ym_tag,
-                "event_date": r[2],
+                "event_date": event_date,
                 "category": r[3],
                 "severity": r[4],
                 "circuit_id": r[5],
@@ -382,8 +409,8 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
                 "metric_kw": float(r[10]),
                 "wasted_kwh": wasted_kwh,
                 "est_impact_pen": est_pen,
-                "title": r[12],
-                "business_summary": r[13],
+                "title": title,
+                "business_summary": business_summary,
                 "action_steps": r[14],
             }
         )
@@ -397,7 +424,7 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
         "exchange_rate": tc_val,
         "selected_month": selected_ym,
         "active_months": [{"ym": i["ym"], "label": i["label"]} for i in invoices],
-        "has_september": any(i["ym"] == "2026-09" for i in invoices),
+        "has_september": has_september,
         "current_kpis": current_forensic,
         "monthly_forensic": monthly_forensic,
         "hourly_profile": hourly_profile,

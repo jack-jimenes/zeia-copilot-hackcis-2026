@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #020617;
-  --foreground: #f1f5f9;
+  --background: #f8fafc;
+  --foreground: #0f172a;
 }
 
 @theme inline {
@@ -17,26 +17,30 @@ body {
   color: var(--foreground);
 }
 
-/* Modern Web Guidance: native <dialog> scroll containment */
+/* Modern Web Guidance: native <dialog> centered modal & scroll containment */
 dialog:modal {
+  position: fixed;
+  inset: 0;
+  margin: auto !important;
+  max-height: 85vh;
   overscroll-behavior: contain;
 }
 
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(2, 6, 23, 0.78);
+  background: rgba(11, 31, 58, 0.58);
   backdrop-filter: blur(4px);
 }
 
 /* Modern Web Guidance: accessible native range slider styling */
 input[type="range"].zeia-slider {
-  accent-color: #10b981;
+  accent-color: #059669;
   cursor: pointer;
 }
 
 input[type="range"].zeia-slider:focus-visible {
-  outline: 2px solid #10b981;
+  outline: 2px solid #059669;
   outline-offset: 4px;
   border-radius: 6px;
 }

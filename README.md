@@ -60,12 +60,12 @@ python -m venv .venv
 .\.venv\Scripts\uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8001
 ```
 
-### 3. Frontend (Next.js)
+### 3. Frontend (Next.js Corporativo Claro + Proxy `/api/*`)
 ```bash
 cd frontend
 npm install
 npm run dev
-# Abrir http://localhost:3000
+# Abrir http://localhost:3000 (incluye proxy automático hacia 127.0.0.1:8001, Visor Plano Unifilar, Simulador Multi-Sede y burbuja WhatsApp)
 ```
 
 ### 4. Tests

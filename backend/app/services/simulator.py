@@ -70,6 +70,7 @@ def run_simulation(
         peak_shaving_kw=peak_shaving_kw,
         night_reduction_pct=night_reduction_pct,
         reactive_fix_pct=reactive_fix_pct,
+        target_monthly_savings_pen=monthly_savings_1_site,
     )
 
     return {

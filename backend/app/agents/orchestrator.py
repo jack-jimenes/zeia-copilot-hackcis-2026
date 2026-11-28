@@ -55,10 +55,11 @@ def _deterministic_answer(question: str, data: dict[str, Any]) -> tuple[str, str
 
     if any(w in q for w in ("noche", "madrugada", "puerta", "alumbrado", "luz", "luces", "fantasma")):
         night_anom = next((a for a in anoms if "NOCTURNO" in a["anomaly_id"] or "INCIDENCIA" in a["anomaly_id"]), anoms[0])
+        sep_note = " y en setiembre Piso 1 (`TD-A1`) repuntó a 4.6 kW" if data.get("has_september") else ""
         ans = (
             f"**Consumo a Puertas Cerradas (00:00–06:59 h):** Detectamos un desperdicio recuperable de "
             f"**S/ {k['desperdicio_nocturno_pen']:,.2f}/mes** (~{k['evitable_night_kwh']:,.0f} kWh/mes evitables).\n\n"
-            f"• **Problema sistémico:** Iluminación Piso 2 (`TD-A2`) y Servicios (`TGE-TR1`) mantienen carga base de madrugada, y en setiembre Piso 1 (`TD-A1`) repuntó a 4.6 kW.\n"
+            f"• **Problema sistémico:** Iluminación Piso 2 (`TD-A2`) y Servicios (`TGE-TR1`) mantienen carga base de madrugada{sep_note}.\n"
             f"• **Incidencias puntuales:** Noches como el 19/05 y 20/06 dejaron iluminación comercial encendida hasta 6.7 horas seguidas (hasta 124.8 kW).\n\n"
             f"**Acción recomendada:** Enviar orden técnica al tablero `{night_anom['dwg_code']}` para automatizar el corte a las 22:00 h."
         )
@@ -78,9 +79,10 @@ def _deterministic_answer(question: str, data: dict[str, Any]) -> tuple[str, str
 
     if any(w in q for w in ("reactiv", "multa", "penal", "factor", "banco", "condensador")):
         reac_anom = next((a for a in anoms if "REACTIVA" in a["anomaly_id"]), anoms[0])
+        period_lbl = "abril–setiembre acumula **S/ 7,717.62 con IGV**" if data.get("has_september") else "abril–agosto acumula **S/ 6,565.80 con IGV**"
         ans = (
             f"**Multa por Energía Reactiva (Problema Sistémico):** En {k['label']} Kallpa cobró **S/ {k['desperdicio_reactiva_pen']:,.2f}** (inc. IGV) "
-            f"por exceso de energía reactiva inductiva. En el semestre abril–setiembre acumula **S/ 7,717.62 con IGV**.\n\n"
+            f"por exceso de energía reactiva inductiva. En el periodo {period_lbl}.\n\n"
             f"• **Culpables exactos en nuestros tableros:** Ventilación Mecánica (`TF-VM`, factor de potencia 0.14 operando 24/7), "
             f"Chillers/UMAS en `TG-TR2` y Fuerza Especial (`TD-FE`, PF 0.45). El alumbrado (`TG-TR1`) no genera multa.\n\n"
             f"**Acción:** Revisar banco de condensadores en `TG-TR2` y colocar compensación/timer en `TF-VM`."

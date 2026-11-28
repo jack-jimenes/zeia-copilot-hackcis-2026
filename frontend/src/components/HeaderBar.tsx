@@ -3,6 +3,7 @@
 import {
   Building2,
   FilePlus2,
+  Network,
   RotateCcw,
   Square,
   Volume2,
@@ -21,6 +22,7 @@ interface HeaderBarProps {
   isSpeaking: boolean;
   voiceLoading: boolean;
   onToggleVoice: () => void;
+  onOpenUnifilar: () => void;
   onOpenUpload: () => void;
   onResetDemo: () => void;
 }
@@ -36,14 +38,15 @@ export function HeaderBar({
   isSpeaking,
   voiceLoading,
   onToggleVoice,
+  onOpenUnifilar,
   onOpenUpload,
   onResetDemo,
 }: HeaderBarProps) {
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0B1F3A] text-white shadow-sm">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35">
             <Zap className="h-5 w-5" />
           </div>
           <div>
@@ -51,12 +54,12 @@ export function HeaderBar({
               <span className="text-base font-semibold tracking-tight text-white">
                 FisiOps · Zeia Copilot
               </span>
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                Modo Ejecutivo
+              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-white/15">
+                Centro de Mando Ejecutivo
               </span>
             </div>
-            <p className="flex items-center gap-1.5 text-xs text-slate-400">
-              <Building2 className="h-3.5 w-3.5 text-slate-500" />
+            <p className="flex items-center gap-1.5 text-xs text-slate-300">
+              <Building2 className="h-3.5 w-3.5 text-slate-400" />
               <span>
                 {site.client} · {site.branch} (Suministro {site.supply_id})
               </span>
@@ -64,18 +67,18 @@ export function HeaderBar({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Selector de Mes */}
-          <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300">
-            <span className="text-slate-400">Mes:</span>
+          <label className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-slate-200">
+            <span className="text-slate-300">Mes:</span>
             <select
               aria-label="Mes facturado"
               value={selectedMonth}
               onChange={(e) => onSelectMonth(e.target.value)}
-              className="bg-transparent font-medium text-white outline-none"
+              className="bg-transparent font-semibold text-white outline-none"
             >
               {months.map((m) => (
-                <option key={m.ym} value={m.ym} className="bg-slate-900">
+                <option key={m.ym} value={m.ym} className="bg-[#0B1F3A] text-white">
                   {m.label}
                 </option>
               ))}
@@ -83,8 +86,8 @@ export function HeaderBar({
           </label>
 
           {/* Tipo de Cambio editable en vivo */}
-          <label className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300">
-            <span className="text-slate-400">TC S/:</span>
+          <label className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-slate-200">
+            <span className="text-slate-300">TC S/:</span>
             <input
               type="number"
               aria-label="Tipo de cambio en Soles por Dólar"
@@ -96,9 +99,19 @@ export function HeaderBar({
                 const v = parseFloat(e.target.value);
                 if (!Number.isNaN(v) && v > 0) onChangeTc(v);
               }}
-              className="w-14 bg-transparent text-right font-mono font-semibold text-emerald-300 outline-none"
+              className="w-14 bg-transparent text-right font-mono font-semibold text-emerald-300 tabular-nums outline-none"
             />
           </label>
+
+          {/* Ver Plano Unifilar */}
+          <button
+            type="button"
+            onClick={onOpenUnifilar}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-white/20"
+          >
+            <Network className="h-3.5 w-3.5 text-sky-300" />
+            <span>Plano Unifilar</span>
+          </button>
 
           {/* Botón Briefing de Voz (Sol AI / Web Speech) */}
           <button
@@ -107,8 +120,8 @@ export function HeaderBar({
             disabled={voiceLoading}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
               isSpeaking
-                ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/50"
-                : "bg-slate-800 text-slate-100 hover:bg-slate-700 ring-1 ring-slate-700"
+                ? "bg-amber-400 text-slate-950"
+                : "border border-white/20 bg-white/10 text-white hover:bg-white/20"
             }`}
           >
             {isSpeaking ? (
@@ -118,7 +131,7 @@ export function HeaderBar({
               </>
             ) : (
               <>
-                <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
                 <span>{voiceLoading ? "Generando..." : "Escuchar Resumen (30s)"}</span>
               </>
             )}
@@ -128,7 +141,7 @@ export function HeaderBar({
           <button
             type="button"
             onClick={onOpenUpload}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-sm shadow-emerald-500/25 transition hover:bg-emerald-400"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400"
           >
             <FilePlus2 className="h-3.5 w-3.5" />
             <span>+ Cargar Recibo PDF</span>
@@ -139,7 +152,7 @@ export function HeaderBar({
               type="button"
               onClick={onResetDemo}
               title="Volver al estado inicial de demo (Abr–Ago) para ensayar subida de Setiembre"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-slate-500 hover:text-white"
+              className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-transparent px-2.5 py-1.5 text-xs text-slate-200 transition hover:bg-white/10 hover:text-white"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Reset Demo</span>

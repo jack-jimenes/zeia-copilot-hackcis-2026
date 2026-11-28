@@ -40,17 +40,12 @@ def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None
     k = dashboard["current_kpis"]
 
     # 4. AGENTE: Insight ejecutivo automático sobre el mes recién ingerido
-    market_pct = (
-        round((k["efecto_mercado_pen"] / max(k["delta_vs_apr_pen"], 1.0)) * 100.0, 1)
-        if k["delta_vs_apr_pen"] > 0
-        else 0.0
-    )
     agent_insight = (
         f"Recibo {parsed['label']} procesado: Factura total S/ {k['total_bill_pen']:,.2f} "
         f"(US$ {parsed['total_usd']:,.2f} + S/ {parsed['total_pen']:,.2f}). "
-        f"Tarifa efectiva en Hora Punta subió a US$ {parsed['pu_efectivo_hp_usd_mwh']:.2f}/MWh "
-        f"(vs US$ 38.59 en abril), explicando S/ {k['efecto_mercado_pen']:,.2f} ({market_pct}%) de alza externa. "
-        f"Se identificaron S/ {k['desperdicio_total_pen']:,.2f}/mes en desperdicio 100% recuperable."
+        f"La tarifa efectiva en Hora Punta subió a US$ {parsed['pu_efectivo_hp_usd_mwh']:.2f}/MWh "
+        f"(vs US$ 38.59 en abril), explicando S/ {k['efecto_mercado_pen']:,.2f} de alza tarifaria externa "
+        f"pese a reducir consumo en MWh. Se detectaron S/ {k['desperdicio_total_pen']:,.2f}/mes en desperdicio 100% recuperable."
     )
 
     pipeline_steps = [

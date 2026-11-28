@@ -24,6 +24,7 @@ export interface ForensicBreakdown {
   total_pen_raw: number;
   total_bill_pen: number;
   base_bill_pen: number;
+  base_operativa_pen: number;
   delta_vs_apr_pen: number;
   efecto_mercado_pen: number;
   efecto_volumen_y_otros_pen: number;
