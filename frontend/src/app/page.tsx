@@ -1,0 +1,265 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, Volume2 } from "lucide-react";
+import {
+  fetchDashboard,
+  postAgentChat,
+  postSimulate,
+  postVoiceBriefing,
+  postWorkOrder,
+  resetDemoSeed,
+} from "@/lib/api";
+import type {
+  DashboardPayload,
+  SimulationResult,
+  WorkOrderResponse,
+} from "@/lib/types";
+import { HeaderBar } from "@/components/HeaderBar";
+import { ExecutiveKpis } from "@/components/ExecutiveKpis";
+import { ForensicChart } from "@/components/ForensicChart";
+import { PeakShavingSim } from "@/components/PeakShavingSim";
+import { CircuitParetoMap } from "@/components/CircuitParetoMap";
+import { DualAgentPanel } from "@/components/DualAgentPanel";
+import { PdfUploadModal } from "@/components/PdfUploadModal";
+
+export default function HomePage() {
+  const [tc, setTc] = useState<number>(3.75);
+  const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
+  const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [simulation, setSimulation] = useState<SimulationResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Sliders del simulador
+  const [peakShavingKw, setPeakShavingKw] = useState<number>(45);
+  const [nightReductionPct, setNightReductionPct] = useState<number>(80);
+  const [reactiveFixPct, setReactiveFixPct] = useState<number>(100);
+  const [numSites, setNumSites] = useState<number>(10);
+
+  // Multi-Agente
+  const [agentTab, setAgentTab] = useState<"executive" | "field">("executive");
+  const [workOrder, setWorkOrder] = useState<WorkOrderResponse | null>(null);
+
+  // Voz & Modal PDF
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceScript, setVoiceScript] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [bannerInsight, setBannerInsight] = useState<string | null>(null);
+
+  const loadAll = useCallback(
+    async (nextTc: number, month?: string) => {
+      try {
+        setError(null);
+        const data = await fetchDashboard(nextTc, month);
+        setDashboard(data);
+        setSelectedMonth(data.selected_month);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "No se pudo conectar al backend FastAPI en http://localhost:8000"
+        );
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    loadAll(tc, selectedMonth);
+  }, [tc, selectedMonth, loadAll]);
+
+  useEffect(() => {
+    if (!dashboard) return;
+    let active = true;
+    postSimulate({
+      tc,
+      month: dashboard.selected_month,
+      peak_shaving_kw: peakShavingKw,
+      night_reduction_pct: nightReductionPct,
+      reactive_fix_pct: reactiveFixPct,
+      num_sites: numSites,
+    })
+      .then((res) => {
+        if (active) setSimulation(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dashboard, tc, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
+
+  async function handleToggleVoice() {
+    if (isSpeaking) {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      setIsSpeaking(false);
+      return;
+    }
+    if (!dashboard) return;
+    setVoiceLoading(true);
+    try {
+      const res = await postVoiceBriefing({ tc, month: dashboard.selected_month });
+      setVoiceScript(res.script);
+      if (res.audio_url) {
+        const audio = new Audio(res.audio_url);
+        audio.onended = () => setIsSpeaking(false);
+        setIsSpeaking(true);
+        await audio.play();
+      } else if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(res.script);
+        utter.lang = res.lang || "es-PE";
+        utter.rate = 1.03;
+        utter.onend = () => setIsSpeaking(false);
+        utter.onerror = () => setIsSpeaking(false);
+        setIsSpeaking(true);
+        window.speechSynthesis.speak(utter);
+      }
+    } finally {
+      setVoiceLoading(false);
+    }
+  }
+
+  async function handleGenerateWorkOrder(targetId: string) {
+    if (!dashboard) return;
+    const wo = await postWorkOrder({
+      target_id: targetId,
+      tc,
+      month: dashboard.selected_month,
+    });
+    setWorkOrder(wo);
+    setAgentTab("field");
+  }
+
+  async function handleResetDemo() {
+    const data = await resetDemoSeed(tc);
+    setDashboard(data);
+    setSelectedMonth(data.selected_month);
+    setBannerInsight(null);
+  }
+
+  if (error) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-2xl flex-col items-center justify-center p-6 text-center">
+        <AlertCircle className="h-10 w-10 text-rose-400" />
+        <h1 className="mt-3 text-lg font-semibold text-white">
+          Backend FastAPI no disponible
+        </h1>
+        <p className="mt-1 text-xs text-slate-400">{error}</p>
+        <button
+          type="button"
+          onClick={() => loadAll(tc, selectedMonth)}
+          className="mt-4 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950"
+        >
+          Reintentar conexión
+        </button>
+      </main>
+    );
+  }
+
+  if (!dashboard) {
+    return (
+      <main className="flex min-h-screen items-center justify-center text-xs text-slate-400">
+        Cargando Centro de Mando Ejecutivo Zeia Copilot...
+      </main>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <HeaderBar
+        site={dashboard.site}
+        months={dashboard.active_months}
+        selectedMonth={dashboard.selected_month}
+        onSelectMonth={(ym) => setSelectedMonth(ym)}
+        tc={tc}
+        onChangeTc={setTc}
+        hasSeptember={dashboard.has_september}
+        isSpeaking={isSpeaking}
+        voiceLoading={voiceLoading}
+        onToggleVoice={handleToggleVoice}
+        onOpenUpload={() => setUploadOpen(true)}
+        onResetDemo={handleResetDemo}
+      />
+
+      <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+        {bannerInsight && (
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-4 py-3 text-xs text-emerald-100">
+            <strong className="text-emerald-300">Agente Medallón en vivo:</strong>{" "}
+            {bannerInsight}
+          </div>
+        )}
+
+        {voiceScript && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-900/90 px-4 py-2.5 text-xs text-slate-300">
+            <Volume2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <p>{voiceScript}</p>
+          </div>
+        )}
+
+        <ExecutiveKpis
+          kpis={dashboard.current_kpis}
+          simulation={simulation}
+          tc={tc}
+        />
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <div className="xl:col-span-8">
+            <ForensicChart
+              monthly={dashboard.monthly_forensic}
+              current={dashboard.current_kpis}
+              hourly={dashboard.hourly_profile}
+              forecast={simulation?.forecast_30d ?? dashboard.forecast_30d}
+            />
+          </div>
+          <div className="xl:col-span-4">
+            <PeakShavingSim
+              peakShavingKw={peakShavingKw}
+              nightReductionPct={nightReductionPct}
+              reactiveFixPct={reactiveFixPct}
+              numSites={numSites}
+              onChange={(next) => {
+                if (next.peakShavingKw !== undefined) setPeakShavingKw(next.peakShavingKw);
+                if (next.nightReductionPct !== undefined)
+                  setNightReductionPct(next.nightReductionPct);
+                if (next.reactiveFixPct !== undefined)
+                  setReactiveFixPct(next.reactiveFixPct);
+                if (next.numSites !== undefined) setNumSites(next.numSites);
+              }}
+              simulation={simulation}
+            />
+          </div>
+        </div>
+
+        <CircuitParetoMap
+          circuits={dashboard.pareto_circuits}
+          anomalies={dashboard.anomalies}
+          onGenerateWorkOrder={handleGenerateWorkOrder}
+        />
+
+        <DualAgentPanel
+          activeTab={agentTab}
+          onTabChange={setAgentTab}
+          onAskAgent={(q) =>
+            postAgentChat({ question: q, tc, month: dashboard.selected_month })
+          }
+          workOrder={workOrder}
+          onSelectWorkOrder={handleGenerateWorkOrder}
+        />
+      </main>
+
+      <PdfUploadModal
+        open={uploadOpen}
+        tc={tc}
+        onClose={() => setUploadOpen(false)}
+        onSuccess={(nextDash, insight) => {
+          setDashboard(nextDash);
+          setSelectedMonth(nextDash.selected_month);
+          setBannerInsight(insight);
+        }}
+      />
+    </div>
+  );
+}

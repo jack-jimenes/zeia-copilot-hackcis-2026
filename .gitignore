@@ -1,0 +1,26 @@
+# Large raw datasets & local bronze (>100 MB GitHub limit)
+data_raw/*.csv
+data/bronze/*.parquet
+
+# Secrets & environment files
+.env
+.env.local
+.env.*.local
+
+# Python environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Next.js / Node
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
