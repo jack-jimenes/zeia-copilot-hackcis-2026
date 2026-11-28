@@ -29,14 +29,17 @@ data/silver/readings_15m.parquet (6.95 MB, MW→kW, VAr→kVAr, anti-gaps, sin d
 data/gold/*.parquet + invoices_active.json (<20 ms por consulta)
    │
    ├──► FastAPI Backend (backend/)
-   │      ├── Agente Ejecutivo (Gemini SDK google-genai / fallback determinístico Gold)
+   │      ├── Agente Ejecutivo con Tool Calling real sobre DuckDB (Gemini SDK `google-genai` + SSE streaming + traza auditable)
    │      ├── Agente de Campo (Orden Técnica 1-clic lista para WhatsApp con código DWG)
-   │      ├── Simulador Peak Shaving + Forecasting 30d + Multiplicador Multi-Sede (1–150)
-   │      ├── Briefing Ejecutivo por Voz 30s (Sol AI + fallback Web Speech API es-PE)
-   │      └── Ingesta PDF Drag & Drop en vivo (Bronze → Silver → Gold → Agente)
+   │      ├── Replay Piloto Automático Peak-Guard (episodios reales 25 Jul y 03 Jul en Hora Punta)
+   │      ├── Simulador Peak Shaving + Forecasting 30d + Multiplicador Multi-Sede (1–150) + Business Case PDF
+   │      ├── Briefing Ejecutivo por Voz instantáneo (caché disco Sol AI `<0.2 s` + streaming MP3 + fallback Web Speech `es-PE`)
+   │      └── Ingesta PDF Drag & Drop thread-safe (validación `%PDF-`, máx. 5 MB, Bronze → Silver → Gold → Agente)
    │
-   └──► Next.js Executive Command Center (frontend/) — 1 sola pantalla interactiva
+   └──► Next.js Executive Command Center (frontend/) — Dual Cockpit Enterprise (`AUDITADO` vs `PROYECCIÓN · POR VALIDAR`)
 ```
+
+Especificación completa SDD y contratos agénticos en [`SPECS.md`](SPECS.md).
 
 ---
 

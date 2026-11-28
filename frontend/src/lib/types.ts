@@ -83,6 +83,7 @@ export interface AnomalyItem {
   ym: string;
   event_date: string;
   category: "SISTEMICO" | "PUNTUAL" | string;
+  billing_scope: "MENSUAL" | "EVENTO_UNICO" | string;
   severity: string;
   circuit_id: string;
   friendly_name: string;
@@ -133,6 +134,12 @@ export interface SimulationResult {
   ym: string;
   label: string;
   exchange_rate: number;
+  assumptions: {
+    badge: string;
+    capex_per_site_pen: number;
+    co2_factor_kg_kwh: number;
+    note: string;
+  };
   inputs: {
     peak_shaving_kw: number;
     night_reduction_pct: number;
@@ -159,12 +166,22 @@ export interface SimulationResult {
   forecast_30d: Forecast30d;
 }
 
+export interface ToolTraceStep {
+  agent: string;
+  tool: string;
+  args: Record<string, unknown>;
+  duration_ms: number;
+  source: string;
+}
+
 export interface ChatResponse {
   mode: string;
   model: string;
   answer: string;
   suggested_work_order_id: string;
   month: string;
+  tool_trace: ToolTraceStep[];
+  latency_ms?: number;
 }
 
 export interface WorkOrderResponse {
@@ -185,6 +202,7 @@ export interface VoiceBriefingResponse {
   provider: string;
   lang: string;
   estimated_seconds: number;
+  cached?: boolean;
   script: string;
   audio_url: string | null;
   audio_base64: string | null;
@@ -207,4 +225,27 @@ export interface UploadInvoiceResponse {
   pipeline_steps: PipelineStep[];
   agent_insight: string;
   dashboard: DashboardPayload;
+}
+
+export interface PeakGuardPoint {
+  hhmm: string;
+  sum3_kw: number;
+  peak_guard_kw: number;
+  hvac_kw: number;
+  ch1_kw: number;
+  ch2_kw: number;
+  alum_kw: number;
+}
+
+export interface PeakGuardReplay {
+  episode: string;
+  title: string;
+  cap_kw: number;
+  peak_real_kw: number;
+  peak_guarded_kw: number;
+  kw_shaved: number;
+  kw_hp_pen: number;
+  savings_pen: number;
+  timeline: Array<{ time: string; stage: string; detail: string }>;
+  series: PeakGuardPoint[];
 }

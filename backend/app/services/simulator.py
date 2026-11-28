@@ -56,11 +56,12 @@ def run_simulation(
         1,
     )
 
-    # CO2 evitado (factor SEIN Perú aprox. 0.43 kg CO2 / kWh)
+    # CO2 evitado (factor oficial referencial SEIN Perú MINAM ~ 0.22 kg CO2 / kWh por matriz hidro+gas)
+    co2_factor = 0.22
     kwh_saved_month_1 = forensic["evitable_night_kwh"] * (night_reduction_pct / 100.0)
-    co2_tons_year_multi = round((kwh_saved_month_1 * 12.0 * sites * 0.43) / 1000.0, 1)
+    co2_tons_year_multi = round((kwh_saved_month_1 * 12.0 * sites * co2_factor) / 1000.0, 1)
 
-    # Capex referencial (automatización de contactores + ajuste banco de condensadores + controlador demanda ~ S/ 14,500 por sede)
+    # Capex referencial (automatización de contactores + ajuste banco condensadores + controlador ~ S/ 14,500/sede — Por validar en piloto)
     capex_per_site = 14500.0
     payback_months = round(capex_per_site / monthly_savings_1_site, 1) if monthly_savings_1_site > 0 else None
 
@@ -77,6 +78,12 @@ def run_simulation(
         "ym": selected_inv["ym"],
         "label": selected_inv["label"],
         "exchange_rate": tc_val,
+        "assumptions": {
+            "badge": "PROYECCION_POR_VALIDAR",
+            "capex_per_site_pen": capex_per_site,
+            "co2_factor_kg_kwh": co2_factor,
+            "note": "Supuestos de ingeniería y escalamiento referenciales sujetos a validación en piloto.",
+        },
         "inputs": {
             "peak_shaving_kw": peak_shaving_kw,
             "night_reduction_pct": night_reduction_pct,

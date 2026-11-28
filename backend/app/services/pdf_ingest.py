@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import threading
+from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
@@ -15,11 +17,15 @@ if str(settings.root_dir) not in sys.path:
 
 from pipelines.parse_kallpa_pdf import parse_kallpa_pdf  # noqa: E402
 
+_INVOICE_LOCK = threading.Lock()
+
 
 def _save_active_invoices(invoices: list[dict[str, Any]]) -> None:
     invoices.sort(key=lambda x: x["ym"])
     out_path = settings.data_gold / "invoices_active.json"
-    out_path.write_text(json.dumps(invoices, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_path = out_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(invoices, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_path.replace(out_path)
 
 
 def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None) -> dict[str, Any]:
@@ -27,15 +33,17 @@ def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
 
     # 1. BRONZE: Parseo estructurado
-    parsed = parse_kallpa_pdf(file_bytes, filename=filename)
+    try:
+        parsed = parse_kallpa_pdf(file_bytes, filename=filename)
+    except Exception as exc:
+        raise ValueError(f"PDF inválido o no corresponde al formato Kallpa Generación: {exc}") from exc
 
-    # 2. SILVER: Actualizar lista sin duplicar ym
-    invoices = [inv for inv in load_active_invoices() if inv["ym"] != parsed["ym"]]
-    invoices.append(parsed)
-    invoices.sort(key=lambda x: x["ym"])
+    # 2. SILVER + 3. GOLD: Actualizar lista bajo lock atómico sin duplicar ym
+    with _INVOICE_LOCK:
+        invoices = [inv for inv in load_active_invoices() if inv["ym"] != parsed["ym"]]
+        invoices.append(parsed)
+        _save_active_invoices(invoices)
 
-    # 3. GOLD: Persistir e inmediato recálculo forense + forecast
-    _save_active_invoices(invoices)
     dashboard = get_dashboard_payload(tc=tc_val, month=parsed["ym"])
     k = dashboard["current_kpis"]
 
@@ -91,5 +99,8 @@ def reset_demo_invoices(tc: float | None = None) -> dict[str, Any]:
     """Restaura invoices_active.json al seed de 5 meses (Abril-Agosto 2026)."""
     seed_path = settings.data_bronze / "invoices_seed_5m.json"
     active_path = settings.data_gold / "invoices_active.json"
-    shutil.copyfile(seed_path, active_path)
+    with _INVOICE_LOCK:
+        tmp_path = active_path.with_suffix(".tmp")
+        shutil.copyfile(seed_path, tmp_path)
+        Path(tmp_path).replace(active_path)
     return get_dashboard_payload(tc=tc, month="2026-08")

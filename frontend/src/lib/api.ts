@@ -1,7 +1,9 @@
 import type {
   ChatResponse,
   DashboardPayload,
+  PeakGuardReplay,
   SimulationResult,
+  ToolTraceStep,
   UploadInvoiceResponse,
   VoiceBriefingResponse,
   WorkOrderResponse,
@@ -26,6 +28,11 @@ export function fetchDashboard(tc: number, month?: string): Promise<DashboardPay
   const params = new URLSearchParams({ tc: String(tc) });
   if (month) params.set("month", month);
   return request<DashboardPayload>(`/api/dashboard?${params.toString()}`);
+}
+
+export function fetchPeakGuardReplay(episode: string, tc: number): Promise<PeakGuardReplay> {
+  const params = new URLSearchParams({ episode, tc: String(tc) });
+  return request<PeakGuardReplay>(`/api/peak-guard/replay?${params.toString()}`);
 }
 
 export function postSimulate(body: {
@@ -53,6 +60,63 @@ export function postAgentChat(body: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+export async function streamAgentChat(
+  body: { question: string; tc: number; month: string },
+  handlers: {
+    onTrace: (step: ToolTraceStep) => void;
+    onDelta: (text: string) => void;
+    onDone: (meta: {
+      mode: string;
+      model: string;
+      suggested_work_order_id: string;
+      tool_trace: ToolTraceStep[];
+      latency_ms: number;
+    }) => void;
+  }
+): Promise<void> {
+  const res = await fetch(`${API_URL}/api/agent/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (!res.ok || !res.body) {
+    const fallback = await postAgentChat(body);
+    fallback.tool_trace.forEach(handlers.onTrace);
+    handlers.onDelta(fallback.answer);
+    handlers.onDone({
+      mode: fallback.mode,
+      model: fallback.model,
+      suggested_work_order_id: fallback.suggested_work_order_id,
+      tool_trace: fallback.tool_trace,
+      latency_ms: fallback.latency_ms ?? 0,
+    });
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      const line = part.trim();
+      if (!line.startsWith("data:")) continue;
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr) continue;
+      const ev = JSON.parse(jsonStr);
+      if (ev.type === "trace") handlers.onTrace(ev.step);
+      else if (ev.type === "delta") handlers.onDelta(ev.text);
+      else if (ev.type === "done") handlers.onDone(ev);
+    }
+  }
 }
 
 export function postWorkOrder(body: {

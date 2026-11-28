@@ -132,7 +132,7 @@ export function HeaderBar({
             ) : (
               <>
                 <Volume2 className="h-3.5 w-3.5 text-emerald-300" />
-                <span>{voiceLoading ? "Generando..." : "Escuchar Resumen (30s)"}</span>
+                <span>{voiceLoading ? "Cargando..." : "Escuchar Resumen (20s)"}</span>
               </>
             )}
           </button>

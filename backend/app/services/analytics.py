@@ -365,57 +365,80 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
     has_september = any(i["ym"] == "2026-09" for i in invoices)
     loaded_yms = {i["ym"] for i in invoices}
     anom_rows = con.execute(
-        f"SELECT anomaly_id, ym, event_date, category, severity, circuit_id, friendly_name, "
+        f"SELECT anomaly_id, ym, event_date, category, billing_scope, severity, circuit_id, friendly_name, "
         f"dwg_code, tablero, time_window, metric_kw, wasted_kwh, title, business_summary, action_steps "
         f"FROM read_parquet('{anomalies_p}')"
     ).fetchall()
+
+    # Calcular impacto nocturno real por alimentador del mes seleccionado para cero contradicciones
+    circ_by_id = {c["circuit_id"]: c for c in pareto_circuits}
+    alum_night_kwh = circ_by_id.get("tg_tr1_alum", {}).get("night_kwh", 0.0)
+    tge_night_kwh = circ_by_id.get("tge_tr1", {}).get("night_kwh", 0.0)
+    # Descontar ~1,050 kWh de seguridad/TI base y prorratear el desperdicio nocturno real del mes
+    total_evitable_ref = max(alum_night_kwh - 1050.0, 0.0) + max(tge_night_kwh * 0.5, 0.0)
+    if total_evitable_ref > 0:
+        alum_share = max(alum_night_kwh - 1050.0, 0.0) / total_evitable_ref
+    else:
+        alum_share = 0.65
 
     anomalies = []
     for r in anom_rows:
         ym_tag = r[1]
         if ym_tag != "2026-04..09" and ym_tag not in loaded_yms:
             continue
-        wasted_kwh = float(r[11])
-        if "PICO_HP" in r[0]:
-            est_pen = round(max(float(r[10]) - 460.0, 25.0) * current_forensic["kw_hp_pen"], 2)
-        elif "REACTIVA" in r[0]:
+        wasted_kwh = float(r[12])
+        anomaly_id = r[0]
+        billing_scope = r[4]
+
+        if anomaly_id == "SYS_NOCTURNO_TDA2":
+            est_pen = round(current_forensic["desperdicio_nocturno_pen"] * alum_share, 2)
+        elif anomaly_id == "SYS_BASE_TGE_TR1":
+            est_pen = round(current_forensic["desperdicio_nocturno_pen"] * (1.0 - alum_share), 2)
+        elif anomaly_id == "SYS_REACTIVA_TF_VM":
             est_pen = round(current_forensic["desperdicio_reactiva_pen"], 2)
+        elif "PICO_HP" in anomaly_id:
+            excess_kw = max(float(r[11]) - 465.0, 25.0)
+            est_pen = round(excess_kw * current_forensic["kw_hp_pen"], 2)
         else:
             est_pen = round(wasted_kwh * kwh_hfp_pen, 2)
 
         event_date = r[2]
-        title = r[12]
-        business_summary = r[13]
+        title = r[13]
+        business_summary = r[14]
         if not has_september:
             event_date = event_date.replace("Abr - Set 2026", "Abr - Ago 2026")
-            title = title.replace(" (y repunte Piso 1 en Set)", "")
             business_summary = business_summary.replace(
-                "en Setiembre Piso 1 (TD-A1) volvió a subir a 4.6 kW y TGE-TR1 mantiene 9.4-18 kW nocturnos",
-                "TGE-TR1 mantiene 12.6-19.9 kW nocturnos",
+                " y con repunte reciente de Piso 1 TD-A1 en setiembre", ""
             ).replace("abril–setiembre", "abril–agosto")
 
         anomalies.append(
             {
-                "anomaly_id": r[0],
+                "anomaly_id": anomaly_id,
                 "ym": ym_tag,
                 "event_date": event_date,
                 "category": r[3],
-                "severity": r[4],
-                "circuit_id": r[5],
-                "friendly_name": r[6],
-                "dwg_code": r[7],
-                "tablero": r[8],
-                "time_window": r[9],
-                "metric_kw": float(r[10]),
+                "billing_scope": billing_scope,
+                "severity": r[5],
+                "circuit_id": r[6],
+                "friendly_name": r[7],
+                "dwg_code": r[8],
+                "tablero": r[9],
+                "time_window": r[10],
+                "metric_kw": float(r[11]),
                 "wasted_kwh": wasted_kwh,
                 "est_impact_pen": est_pen,
                 "title": title,
                 "business_summary": business_summary,
-                "action_steps": r[14],
+                "action_steps": r[15],
             }
         )
-    # Ordenar primero por mes seleccionado o sistémicos/críticos
-    anomalies.sort(key=lambda a: (0 if a["ym"] == selected_ym else 1, -a["est_impact_pen"]))
+    # Ordenar primero por mes seleccionado y luego sistémicos mensuales
+    anomalies.sort(
+        key=lambda a: (
+            0 if a["billing_scope"] == "MENSUAL" else (1 if a["ym"] == selected_ym else 2),
+            -a["est_impact_pen"],
+        )
+    )
 
     forecast = compute_forecast_30d(invoices, tc_val)
 
@@ -431,4 +454,98 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
         "pareto_circuits": pareto_circuits,
         "anomalies": anomalies,
         "forecast_30d": forecast,
+    }
+
+
+def get_peak_guard_replay(
+    episode: str = "2026-07-25",
+    tc: float | None = None,
+) -> dict[str, Any]:
+    """Genera el replay 15-min real de un episodio de arranque simultáneo de Chillers."""
+    tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
+    allowed = {"2026-07-25": "25 de Julio 2026 (18:15–18:45 h)", "2026-07-03": "03 de Julio 2026 (18:30–20:15 h)"}
+    ep_date = episode if episode in allowed else "2026-07-25"
+
+    invoices = load_active_invoices()
+    # Usar factura de Julio si existe en bronze/all para valorar el episodio real de Julio
+    all_path = settings.data_bronze / "invoices_all.json"
+    all_invs = json.loads(all_path.read_text(encoding="utf-8")) if all_path.exists() else invoices
+    jul_inv = next((i for i in all_invs if i["ym"] == "2026-07"), invoices[-1])
+    kw_hp_pen = marginal_kw_hp_pen(jul_inv, tc_val, include_vad=False)
+
+    con = _con()
+    silver_p = str(settings.data_silver / "readings_15m.parquet").replace("'", "''")
+    rows = con.execute(
+        f"""
+        SELECT
+            STRFTIME(ts15, '%H:%M') AS hhmm,
+            ROUND(SUM(CASE WHEN circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1') THEN avg_kw ELSE 0 END), 1) AS sum3_kw,
+            ROUND(SUM(CASE WHEN circuit_id = 'tg_tr2_hvac' THEN avg_kw ELSE 0 END), 1) AS hvac_kw,
+            ROUND(SUM(CASE WHEN circuit_id = 'chiller_1' THEN avg_kw ELSE 0 END), 1) AS ch1_kw,
+            ROUND(SUM(CASE WHEN circuit_id = 'chiller_2' THEN avg_kw ELSE 0 END), 1) AS ch2_kw,
+            ROUND(SUM(CASE WHEN circuit_id = 'tg_tr1_alum' THEN avg_kw ELSE 0 END), 1) AS alum_kw
+        FROM read_parquet('{silver_p}')
+        WHERE fecha = DATE '{ep_date}' AND hr BETWEEN 17 AND 20
+        GROUP BY ts15
+        ORDER BY ts15
+        """
+    ).fetchall()
+
+    cap_kw = 465.0
+    series = []
+    max_real_hp = 0.0
+    max_guard_hp = 0.0
+    for r in rows:
+        hhmm, sum3, hvac, ch1, ch2, alum = r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])
+        is_hp_slot = "18:00" <= hhmm <= "20:45"
+        # En Hora Punta (18:00-20:45), Peak-Guard escalona Chiller 2 si SUM3 supera 465 kW
+        if is_hp_slot and sum3 > cap_kw and ch1 > 80 and ch2 > 40:
+            guarded = round(min(sum3 - max(ch2 * 0.72, sum3 - cap_kw), cap_kw), 1)
+        else:
+            guarded = sum3
+        if is_hp_slot:
+            max_real_hp = max(max_real_hp, sum3)
+            max_guard_hp = max(max_guard_hp, guarded)
+        series.append(
+            {
+                "hhmm": hhmm,
+                "sum3_kw": sum3,
+                "peak_guard_kw": guarded,
+                "hvac_kw": hvac,
+                "ch1_kw": ch1,
+                "ch2_kw": ch2,
+                "alum_kw": alum,
+            }
+        )
+
+    kw_shaved = round(max(max_real_hp - max_guard_hp, 0.0), 1)
+    savings_pen = round(kw_shaved * kw_hp_pen, 2)
+
+    timeline = (
+        [
+            {"time": "18:02", "stage": "Detección", "detail": "Sensor Chiller 1 en 149.4 kW y arranque detectado en Chiller 2."},
+            {"time": "18:05", "stage": "Predicción", "detail": "Agente proyecta cruce sobre umbral 465 kW en bloque 18:15–18:45."},
+            {"time": "18:08", "stage": "Acción Autónoma", "detail": "Escalonamiento CHILL2 + alerta preventiva al operador de tienda."},
+            {"time": "18:30", "stage": "Impacto", "detail": f"Pico HP contenido en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} salvados."},
+        ]
+        if ep_date == "2026-07-25"
+        else [
+            {"time": "18:15", "stage": "Detección", "detail": "Chiller 1 (114 kW) + Chiller 2 (78 kW) operan juntos antes del pico."},
+            {"time": "18:20", "stage": "Predicción", "detail": "Rampa hacia 519–527 kW en Hora Punta (lleva factura julio a 601 kW)."},
+            {"time": "18:22", "stage": "Acción Autónoma", "detail": "Bloqueo secuencial de CHILL2 por 30 min manteniendo confort térmico."},
+            {"time": "20:00", "stage": "Impacto", "detail": f"Pico HP contenido en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} salvados."},
+        ]
+    )
+
+    return {
+        "episode": ep_date,
+        "title": allowed[ep_date],
+        "cap_kw": cap_kw,
+        "peak_real_kw": round(max_real_hp, 1),
+        "peak_guarded_kw": round(max_guard_hp, 1),
+        "kw_shaved": kw_shaved,
+        "kw_hp_pen": kw_hp_pen,
+        "savings_pen": savings_pen,
+        "timeline": timeline,
+        "series": series,
     }

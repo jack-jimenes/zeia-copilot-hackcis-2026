@@ -1,6 +1,6 @@
 "use client";
 
-import { SlidersHorizontal } from "lucide-react";
+import { FileCheck2, SlidersHorizontal } from "lucide-react";
 import { formatPEN } from "@/lib/api";
 import type { SimulationResult } from "@/lib/types";
 
@@ -16,6 +16,7 @@ interface PeakShavingSimProps {
     numSites?: number;
   }) => void;
   simulation: SimulationResult | null;
+  onOpenBusinessCase: () => void;
 }
 
 const SITE_PRESETS = [1, 10, 50, 150];
@@ -27,6 +28,7 @@ export function PeakShavingSim({
   numSites,
   onChange,
   simulation,
+  onOpenBusinessCase,
 }: PeakShavingSimProps) {
   const b1 = simulation?.breakdown_1_site;
   const multi = simulation?.multi_site;
@@ -41,15 +43,15 @@ export function PeakShavingSim({
               Simulador Peak Shaving + Multi-Sede
             </h2>
           </div>
-          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-            En vivo
+          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+            PROYECCIÓN · POR VALIDAR
           </span>
         </div>
         <p className="mt-1 text-xs text-slate-500">
-          Simula decisiones operativas y escala el retorno a toda la cadena de tiendas.
+          Simula acciones operativas y proyecta el retorno anual a nivel cadena.
         </p>
 
-        <div className="mt-4 space-y-4">
+        <div className="mt-3.5 space-y-3.5">
           {/* Slider 1: Recorte Hora Punta */}
           <div>
             <div className="flex justify-between text-xs">
@@ -69,7 +71,7 @@ export function PeakShavingSim({
               value={peakShavingKw}
               aria-valuetext={`Recorte de ${peakShavingKw} kilowatts en Hora Punta`}
               onChange={(e) => onChange({ peakShavingKw: Number(e.target.value) })}
-              className="zeia-slider mt-1.5 w-full"
+              className="zeia-slider mt-1 w-full"
             />
             <div className="flex justify-between text-[11px] text-slate-500 tabular-nums">
               <span>0 kW</span>
@@ -97,7 +99,7 @@ export function PeakShavingSim({
               value={nightReductionPct}
               aria-valuetext={`Reducción nocturna del ${nightReductionPct} por ciento`}
               onChange={(e) => onChange({ nightReductionPct: Number(e.target.value) })}
-              className="zeia-slider mt-1.5 w-full"
+              className="zeia-slider mt-1 w-full"
             />
             <div className="flex justify-between text-[11px] text-slate-500 tabular-nums">
               <span>0%</span>
@@ -125,7 +127,7 @@ export function PeakShavingSim({
               value={reactiveFixPct}
               aria-valuetext={`Corrección de multa reactiva al ${reactiveFixPct} por ciento`}
               onChange={(e) => onChange({ reactiveFixPct: Number(e.target.value) })}
-              className="zeia-slider mt-1.5 w-full"
+              className="zeia-slider mt-1 w-full"
             />
             <div className="flex justify-between text-[11px] text-slate-500 tabular-nums">
               <span>0%</span>
@@ -144,7 +146,7 @@ export function PeakShavingSim({
                 {numSites} {numSites === 1 ? "local" : "locales"}
               </span>
             </div>
-            <div className="mt-2 grid grid-cols-4 gap-2">
+            <div className="mt-1.5 grid grid-cols-4 gap-2">
               {SITE_PRESETS.map((n) => (
                 <button
                   key={n}
@@ -164,28 +166,39 @@ export function PeakShavingSim({
         </div>
       </div>
 
-      {/* Resultado consolidado en Azul Marino */}
-      <div className="mt-5 rounded-xl bg-[#0B1F3A] p-4 text-white">
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="text-xs font-medium text-slate-300">Impacto Anual Escalado</span>
-          <span className="text-xl font-bold text-emerald-400 tabular-nums">
-            {multi ? formatPEN(multi.annual_savings_pen) : "—"}
-          </span>
+      {/* Resultado consolidado + Business Case PDF */}
+      <div className="mt-4 space-y-2.5">
+        <div className="rounded-xl bg-[#0B1F3A] p-3.5 text-white">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-slate-300">Impacto Anual Proyectado</span>
+            <span className="text-xl font-bold text-emerald-400 tabular-nums">
+              {multi ? formatPEN(multi.annual_savings_pen) : "—"}
+            </span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5 text-[11px] text-slate-300 tabular-nums">
+            <span>
+              Factura sim. 1 sede:{" "}
+              <strong className="text-white">
+                {b1 ? formatPEN(b1.simulated_bill_pen) : "—"}
+              </strong>
+            </span>
+            <span>
+              CO₂ SEIN:{" "}
+              <strong className="text-emerald-300">
+                {multi ? `${multi.co2_tons_year} t/año` : "—"}
+              </strong>
+            </span>
+          </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2 text-[11px] text-slate-300 tabular-nums">
-          <span>
-            Nueva factura 1 sede:{" "}
-            <strong className="text-white">
-              {b1 ? formatPEN(b1.simulated_bill_pen) : "—"}
-            </strong>
-          </span>
-          <span>
-            CO₂ evitado:{" "}
-            <strong className="text-emerald-300">
-              {multi ? `${multi.co2_tons_year} t/año` : "—"}
-            </strong>
-          </span>
-        </div>
+
+        <button
+          type="button"
+          onClick={onOpenBusinessCase}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+        >
+          <FileCheck2 className="h-4 w-4 text-emerald-700" />
+          <span>Generar Business Case Directorio (PDF) →</span>
+        </button>
       </div>
     </section>
   );

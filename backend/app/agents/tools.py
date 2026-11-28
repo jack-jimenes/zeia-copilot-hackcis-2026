@@ -1,0 +1,194 @@
+"""Herramientas reales (Function Calling) sobre DuckDB Gold/Silver para el Copiloto Agéntico."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import duckdb
+
+from app.core.config import settings
+from app.services.analytics import (
+    _month_telemetry,
+    compute_forensic_breakdown,
+    get_dashboard_payload,
+    load_active_invoices,
+)
+from app.services.simulator import run_simulation
+
+TOOL_DECLARATIONS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "get_monthly_forensic",
+        "description": "Consulta DuckDB y los recibos Kallpa para obtener la factura en soles, el Efecto Mercado externo, el Desperdicio 100% recuperable y la cobertura sub-medida de un mes (ej. '2026-08' o '2026-09').",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "month": {"type": "string", "description": "Mes en formato YYYY-MM (ej. 2026-08, 2026-09, 2026-07)"},
+                "tc": {"type": "number", "description": "Tipo de cambio S/ por US$ (default 3.75)"},
+            },
+            "required": ["month"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "query_circuit_metrics",
+        "description": "Consulta DuckDB (pareto_circuits.parquet) para obtener consumo kWh, costo en Soles, potencia nocturna (kW), pico en Hora Punta y factor de potencia de un tablero o circuito específico (ej. 'chiller', 'td-a2', 'tf-vm', 'td-fe', 'alumbrado').",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "circuit_query": {"type": "string", "description": "Nombre o código del circuito/tablero (ej. 'chiller', 'td-a2', 'tf-vm', 'td-fe', 'hvac')"},
+                "month": {"type": "string", "description": "Mes YYYY-MM opcional; si se omite usa el último mes activo"},
+            },
+            "required": ["circuit_query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_peak_and_night_incidents",
+        "description": "Consulta anomalías reales en DuckDB diferenciando PROBLEMAS SISTÉMICOS mensuales de INCIDENCIAS PUNTUALES (como arranques simultáneos de chillers en julio o luces encendidas toda la madrugada).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "description": "Filtrar por 'SISTEMICO', 'PUNTUAL' o 'ALL'"},
+                "month": {"type": "string", "description": "Mes YYYY-MM activo"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "simulate_executive_savings",
+        "description": "Calcula ahorros mensuales, anuales, multi-sede y payback al simular recorte de picos en Hora Punta (kW), reducción nocturna (%) y corrección de multa reactiva (%).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "peak_shaving_kw": {"type": "number", "description": "kW a recortar en Hora Punta (0-120)"},
+                "night_reduction_pct": {"type": "number", "description": "% reducción consumo nocturno (0-100)"},
+                "reactive_fix_pct": {"type": "number", "description": "% corrección de multa reactiva (0-100)"},
+                "num_sites": {"type": "integer", "description": "Cantidad de tiendas/sedes (1-150)"},
+                "month": {"type": "string", "description": "Mes YYYY-MM base"},
+                "tc": {"type": "number", "description": "Tipo de cambio S/ por US$"},
+            },
+            "required": ["peak_shaving_kw", "night_reduction_pct", "reactive_fix_pct"],
+        },
+    },
+]
+
+
+def execute_tool(
+    name: str,
+    args: dict[str, Any],
+    default_tc: float,
+    default_month: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Ejecuta una herramienta verificable contra DuckDB y retorna (resultado, trace_entry)."""
+    t0 = time.perf_counter()
+    tc = float(args.get("tc") or default_tc)
+    month = str(args.get("month") or default_month)
+
+    if name == "get_monthly_forensic":
+        invoices = load_active_invoices()
+        base_inv = invoices[0]
+        inv = next((i for i in invoices if i["ym"] == month), invoices[-1])
+        tele = _month_telemetry(inv["ym"])
+        res = compute_forensic_breakdown(inv, base_inv, tele, tc)
+        source = "data/gold/monthly_metrics.parquet + invoices_active.json"
+        agent = "Agente Auditor Financiero"
+
+    elif name == "query_circuit_metrics":
+        q = str(args.get("circuit_query") or "").strip().lower()
+        invoices = load_active_invoices()
+        inv = next((i for i in invoices if i["ym"] == month), invoices[-1])
+        tele_ym = _month_telemetry(inv["ym"])["ym"]
+        pareto_p = str(settings.data_gold / "pareto_circuits.parquet").replace("'", "''")
+        con = duckdb.connect(database=":memory:")
+        rows = con.execute(
+            f"""
+            SELECT circuit_id, friendly_name, dwg_code, area_negocio, level,
+                   total_kwh, night_avg_kw, night_kwh, peak_hp_kw, avg_pf
+            FROM read_parquet('{pareto_p}')
+            WHERE ym = ? AND level != 'overlap'
+              AND (LOWER(friendly_name) LIKE ? OR LOWER(dwg_code) LIKE ? OR LOWER(circuit_id) LIKE ? OR LOWER(area_negocio) LIKE ?)
+            ORDER BY total_kwh DESC
+            LIMIT 6
+            """,
+            [tele_ym, f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"],
+        ).fetchall()
+        res = {
+            "ym": tele_ym,
+            "query": q,
+            "matches": [
+                {
+                    "circuit_id": r[0],
+                    "friendly_name": r[1],
+                    "dwg_code": r[2],
+                    "area_negocio": r[3],
+                    "level": r[4],
+                    "total_kwh": float(r[5]),
+                    "night_avg_kw": float(r[6] or 0.0),
+                    "night_kwh": float(r[7]),
+                    "peak_hp_kw": float(r[8]),
+                    "avg_pf": float(r[9] or 1.0),
+                }
+                for r in rows
+            ],
+        }
+        source = "data/gold/pareto_circuits.parquet (DuckDB)"
+        agent = "Agente Topología Unifilar"
+
+    elif name == "get_peak_and_night_incidents":
+        cat = str(args.get("category") or "ALL").upper()
+        dash = get_dashboard_payload(tc=tc, month=month)
+        anoms = dash["anomalies"]
+        if cat in ("SISTEMICO", "PUNTUAL"):
+            anoms = [a for a in anoms if a["category"] == cat]
+        res = {
+            "month": dash["selected_month"],
+            "has_september": dash["has_september"],
+            "incidents": [
+                {
+                    "id": a["anomaly_id"],
+                    "category": a["category"],
+                    "billing_scope": a["billing_scope"],
+                    "dwg_code": a["dwg_code"],
+                    "event_date": a["event_date"],
+                    "est_impact_pen": a["est_impact_pen"],
+                    "title": a["title"],
+                }
+                for a in anoms[:6]
+            ],
+        }
+        source = "data/gold/anomalies.parquet (DuckDB)"
+        agent = "Agente Detector Anomalías"
+
+    elif name == "simulate_executive_savings":
+        sim = run_simulation(
+            tc=tc,
+            month=month,
+            peak_shaving_kw=float(args.get("peak_shaving_kw", 45.0)),
+            night_reduction_pct=float(args.get("night_reduction_pct", 80.0)),
+            reactive_fix_pct=float(args.get("reactive_fix_pct", 100.0)),
+            num_sites=int(args.get("num_sites", 10)),
+        )
+        res = {
+            "breakdown_1_site": sim["breakdown_1_site"],
+            "multi_site": sim["multi_site"],
+            "assumptions": sim["assumptions"],
+        }
+        source = "Motor Tarifario Kallpa + Simulador"
+        agent = "Agente Simulador Financiero"
+
+    else:
+        res = {"error": f"Tool desconocida: {name}"}
+        source = "none"
+        agent = "Sistema"
+
+    dur_ms = round((time.perf_counter() - t0) * 1000, 1)
+    trace = {
+        "agent": agent,
+        "tool": name,
+        "args": args,
+        "duration_ms": dur_ms,
+        "source": source,
+    }
+    return res, trace

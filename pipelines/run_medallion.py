@@ -333,6 +333,7 @@ def run_pipeline() -> None:
                     ym,
                     STRFTIME(fecha, '%Y-%m-%d') AS event_date,
                     'PUNTUAL' AS category,
+                    'EVENTO_UNICO' AS billing_scope,
                     'ALTA' AS severity,
                     circuit_id,
                     friendly_name,
@@ -349,7 +350,22 @@ def run_pipeline() -> None:
                 GROUP BY fecha, ym, circuit_id, friendly_name, dwg_code, tablero
                 HAVING COUNT(*) >= 12
                 ORDER BY wasted_kwh DESC
-                LIMIT 5
+                LIMIT 3
+            ),
+            chiller_15m AS (
+                SELECT
+                    fecha,
+                    ts15,
+                    ym,
+                    ROUND(SUM(CASE WHEN circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1') THEN avg_kw ELSE 0 END), 1) AS metric_kw,
+                    ROUND(SUM(CASE WHEN circuit_id = 'tg_tr2_hvac' THEN avg_kw ELSE 0 END), 1) AS hvac_kw,
+                    ROUND(SUM(CASE WHEN circuit_id = 'chiller_1' THEN avg_kw ELSE 0 END), 1) AS ch1_kw,
+                    ROUND(SUM(CASE WHEN circuit_id = 'chiller_2' THEN avg_kw ELSE 0 END), 1) AS ch2_kw
+                FROM read_parquet('{silver_sql}')
+                WHERE is_hp AND circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1','chiller_1','chiller_2')
+                GROUP BY fecha, ts15, ym
+                HAVING SUM(CASE WHEN circuit_id = 'chiller_1' THEN avg_kw ELSE 0 END) > 95
+                   AND SUM(CASE WHEN circuit_id = 'chiller_2' THEN avg_kw ELSE 0 END) > 95
             ),
             chiller_peaks AS (
                 SELECT
@@ -357,24 +373,22 @@ def run_pipeline() -> None:
                     ym,
                     STRFTIME(ts15, '%Y-%m-%d %H:%M') AS event_date,
                     'PUNTUAL' AS category,
+                    'EVENTO_UNICO' AS billing_scope,
                     'CRITICA' AS severity,
                     'tg_tr2_hvac' AS circuit_id,
                     'Chiller 1 + Chiller 2 Simultáneos' AS friendly_name,
                     'CHILL1 + CHILL2 (TG-TR2)' AS dwg_code,
                     'TG-TR2 (TF-AA) - HVAC' AS tablero,
                     STRFTIME(ts15, '%H:%M') || ' (Hora Punta)' AS time_window,
-                    ROUND(SUM(CASE WHEN circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1') THEN avg_kw ELSE 0 END), 1) AS metric_kw,
-                    ROUND(SUM(CASE WHEN circuit_id = 'tg_tr2_hvac' THEN avg_kw ELSE 0 END) - 250.0, 1) AS wasted_kwh,
+                    metric_kw,
+                    ROUND(GREATEST(metric_kw - 465.0, 25.0), 1) AS wasted_kwh,
                     'Arranque simultáneo Chiller 1 + Chiller 2 en Hora Punta (' || STRFTIME(ts15, '%d/%m %H:%M') || ')' AS title,
-                    'En este bloque de 15 min ambos chillers operaron a la vez, disparando HVAC a ' || CAST(ROUND(SUM(CASE WHEN circuit_id='tg_tr2_hvac' THEN avg_kw ELSE 0 END),1) AS VARCHAR) || ' kW y la demanda total medida a ' || CAST(ROUND(SUM(CASE WHEN circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1') THEN avg_kw ELSE 0 END),1) AS VARCHAR) || ' kW. Cada kW de pico extra cuesta >S/ 75/mes.' AS business_summary,
+                    'En este bloque de 15 min ambos chillers operaron a la vez (Ch1 ' || CAST(ch1_kw AS VARCHAR) || ' kW + Ch2 ' || CAST(ch2_kw AS VARCHAR) || ' kW), disparando HVAC a ' || CAST(hvac_kw AS VARCHAR) || ' kW y la demanda medida a ' || CAST(metric_kw AS VARCHAR) || ' kW. Cada kW coincidente cuesta >S/ 75 en el recibo del mes.' AS business_summary,
                     'Configurar enclavamiento/limitador de demanda en TG-TR2 para escalonar CHILL1 y CHILL2 entre 18:00 y 22:30 h (pre-enfriar tienda 16:00-17:45).' AS action_steps
-                FROM read_parquet('{silver_sql}')
-                WHERE is_hp AND circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1','chiller_1','chiller_2')
-                GROUP BY ts15, ym
-                HAVING SUM(CASE WHEN circuit_id = 'chiller_1' THEN avg_kw ELSE 0 END) > 95
-                   AND SUM(CASE WHEN circuit_id = 'chiller_2' THEN avg_kw ELSE 0 END) > 95
+                FROM chiller_15m
+                QUALIFY ROW_NUMBER() OVER (PARTITION BY fecha ORDER BY metric_kw DESC) = 1
                 ORDER BY metric_kw DESC
-                LIMIT 4
+                LIMIT 2
             ),
             systemic_all AS (
                 SELECT
@@ -382,16 +396,17 @@ def run_pipeline() -> None:
                     '2026-04..09' AS ym,
                     'Abr - Set 2026' AS event_date,
                     'SISTEMICO' AS category,
+                    'MENSUAL' AS billing_scope,
                     'ALTA' AS severity,
                     'td_a2' AS circuit_id,
-                    'Iluminación Piso 2 (TD-A2)' AS friendly_name,
-                    'TD-A2 / ALUM 2' AS dwg_code,
+                    'Iluminación Comercial Nocturna (TG-TR1 / TD-A2)' AS friendly_name,
+                    'TG-TR1 / TD-A2' AS dwg_code,
                     'Tableros TG-TR1 Iluminación' AS tablero,
                     '00:00 - 06:59 (Diario)' AS time_window,
-                    24.1 AS metric_kw,
-                    12438.0 AS wasted_kwh,
-                    'Consumo fantasma crónico en Alumbrado Piso 2 (y repunte Piso 1 en Set)' AS title,
-                    'Durante Abr-Jun el circuito TD-A2 promedió hasta 24.1 kW todas las madrugadas (~5,050 kWh/mes). Aunque se corrigió parcialmente en Julio, en Setiembre Piso 1 (TD-A1) volvió a subir a 4.6 kW y TGE-TR1 mantiene 9.4-18 kW nocturnos.' AS business_summary,
+                    22.9 AS metric_kw,
+                    2073.0 AS wasted_kwh,
+                    'Consumo fantasma crónico en Alumbrado de Tienda (puertas cerradas)' AS title,
+                    'En horas sin atención (00:00–06:59), el tablero de iluminación mantiene carga continua (liderado históricamente por Piso 2 TD-A2 y con repunte reciente de Piso 1 TD-A1 en setiembre).' AS business_summary,
                     'Reprogramar contactores horarios en TG-TR1 (circuitos TD-A2 y TD-A1) para corte estricto 22:00-07:00 h y dejar solo circuito de seguridad/vigilancia.' AS action_steps
                 UNION ALL
                 SELECT
@@ -399,6 +414,7 @@ def run_pipeline() -> None:
                     '2026-04..09',
                     'Abr - Set 2026',
                     'SISTEMICO',
+                    'MENSUAL',
                     'MEDIA',
                     'tf_vm',
                     'Ventilación Mecánica (TF-VM) + Banco HVAC',
@@ -406,7 +422,7 @@ def run_pipeline() -> None:
                     'TG-TR2 (TF-AA) - HVAC',
                     '24/7 (Factor de Potencia 0.14)',
                     11.2,
-                    49374.0,
+                    8229.0,
                     'Multa mensual crónica por Energía Reactiva Inductiva (S/ 6,540 + IGV en 6 meses)',
                     'El circuito TF-VM opera 24/7 con 90.8% de uso nocturno y un factor de potencia crítico de 0.14. Sumado a Chillers (PF 0.73), UMAS (PF 0.44-0.50) y TD-FE (PF 0.45), generan multas de S/ 801 a S/ 1,293 mensuales en el recibo Kallpa.' AS business_summary,
                     'Revisar pasos quemados o contactores del banco de condensadores en TG-TR2 (460V), instalar compensación local en TF-VM y TD-FE (380V) y temporizar extractores de madrugada.' AS action_steps
@@ -416,6 +432,7 @@ def run_pipeline() -> None:
                     '2026-04..09',
                     'Abr - Set 2026',
                     'SISTEMICO',
+                    'MENSUAL',
                     'MEDIA',
                     'tge_tr1',
                     'Servicios Críticos y Fuerza (TGE-TR1)',
@@ -423,9 +440,9 @@ def run_pipeline() -> None:
                     'Tableros TGE-TR1',
                     '00:00 - 06:59 (Diario)',
                     15.4,
-                    19398.0,
+                    1616.0,
                     'Carga base nocturna elevada en Tablero de Fuerza y Servicios (9.4 - 19.9 kW)',
-                    'Incluso cuando la tienda está cerrada, TGE-TR1 mantiene ~15.4 kW continuos (equipos auxiliares, tableros TD-FE y cargas no críticas sin desconexión nocturna).' AS business_summary,
+                    'Incluso con la tienda cerrada, TGE-TR1 mantiene carga continua en madrugada por equipos auxiliares y fuerza no esencial sin desconexión horaria (50% estimada recuperable).' AS business_summary,
                     'Segregar cargas de TI/cajas/vigilancia de equipos de fuerza (TD-FE / TDF-FZ) mediante interruptor horario nocturno en TGE-TR1.' AS action_steps
             )
             SELECT * FROM systemic_all
