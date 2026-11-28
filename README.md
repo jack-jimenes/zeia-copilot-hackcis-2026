@@ -56,8 +56,8 @@ python -m venv .venv
 # Regenerar Silver/Gold desde el CSV (solo si se tiene data_raw/*.csv):
 .\.venv\Scripts\python pipelines\run_medallion.py
 .\.venv\Scripts\python pipelines\validate_reconciliation.py
-# Levantar API:
-.\.venv\Scripts\uvicorn app.main:app --app-dir backend --reload --port 8000
+# Levantar API (puerto 8001 libre de conflictos Docker/WSL):
+.\.venv\Scripts\uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8001
 ```
 
 ### 3. Frontend (Next.js)

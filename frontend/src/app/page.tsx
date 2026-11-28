@@ -58,7 +58,7 @@ export default function HomePage() {
         setError(
           err instanceof Error
             ? err.message
-            : "No se pudo conectar al backend FastAPI en http://localhost:8000"
+            : "No se pudo conectar al backend FastAPI (puerto 8001)"
         );
       }
     },

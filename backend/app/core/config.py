@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     SOL_AI_VOICE_ID: str = ""
 
     DEFAULT_EXCHANGE_RATE_PEN: float = 3.75
-    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://100.114.117.97:3000"
 
     @property
     def root_dir(self) -> Path:
