@@ -102,7 +102,7 @@ async def generate_executive_briefing(
     cached_file = _cache_path(resolved_site, ym, data["exchange_rate"])
     is_cached = cached_file.exists() and cached_file.stat().st_size > 1000
 
-    if sol_key:
+    if is_cached or sol_key:
         return {
             "provider": "sol_ai",
             "lang": "es-PE",
