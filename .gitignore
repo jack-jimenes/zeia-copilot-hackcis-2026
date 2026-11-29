@@ -2,6 +2,11 @@
 data_raw/*.csv
 data/bronze/*.parquet
 
+# Runtime custom onboarding & session uploads
+data/gold/custom_sites.json
+data/gold/approved_actions.json
+data/gold/site_plans/
+
 # Secrets & environment files
 .env
 .env.local

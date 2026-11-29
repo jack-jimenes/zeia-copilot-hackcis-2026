@@ -12,10 +12,12 @@ import {
   YAxis,
 } from "recharts";
 import { FileCheck2, SlidersHorizontal } from "lucide-react";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { formatPEN } from "@/lib/api";
 import type { SimulationResult } from "@/lib/types";
 
 interface PeakShavingSimProps {
+  activeSiteName?: string;
   peakShavingKw: number;
   nightReductionPct: number;
   reactiveFixPct: number;
@@ -60,6 +62,7 @@ const SCENARIO_PRESETS = [
 ];
 
 export function PeakShavingSim({
+  activeSiteName = "Sede activa",
   peakShavingKw,
   nightReductionPct,
   reactiveFixPct,
@@ -129,7 +132,7 @@ export function PeakShavingSim({
               <div className="flex items-center justify-between gap-3">
                 <label htmlFor={swPeakId} className="cursor-pointer">
                   <span className="block text-xs font-semibold text-zinc-950">
-                    1. Regular los 2 aires centrales en hora punta (6–11 p.m.)
+                    1. Escalonar los 2 aires centrales en horario crítico (6–11 p.m.)
                   </span>
                   <span className="text-[11px] text-zinc-500">
                     Evita arranques simultáneos que encarecen toda la factura · Ahorro:{" "}
@@ -138,21 +141,18 @@ export function PeakShavingSim({
                     </strong>
                   </span>
                 </label>
-                <input
+                <ToggleSwitch
                   id={swPeakId}
-                  type="checkbox"
-                  role="switch"
-                  {...({ switch: "" } as Record<string, string>)}
                   checked={peakShavingKw > 0}
-                  onChange={(e) => onChange({ peakShavingKw: e.target.checked ? 45 : 0 })}
-                  className="zeia-switch shrink-0"
+                  onChange={(checked) => onChange({ peakShavingKw: checked ? 45 : 0 })}
+                  ariaLabel="Activar escalonamiento de aire acondicionado"
                 />
               </div>
               {peakShavingKw > 0 && (
                 <div className="mt-2.5 flex items-center gap-3 border-t border-zinc-200/80 pt-2">
                   <input
                     type="range"
-                    aria-label="Kilowatts recortados en horario tarifario caro"
+                    aria-label="Nivel de recorte de demanda pico"
                     min={5}
                     max={120}
                     step={5}
@@ -181,14 +181,11 @@ export function PeakShavingSim({
                     </strong>
                   </span>
                 </label>
-                <input
+                <ToggleSwitch
                   id={swNightId}
-                  type="checkbox"
-                  role="switch"
-                  {...({ switch: "" } as Record<string, string>)}
                   checked={nightReductionPct > 0}
-                  onChange={(e) => onChange({ nightReductionPct: e.target.checked ? 80 : 0 })}
-                  className="zeia-switch shrink-0"
+                  onChange={(checked) => onChange({ nightReductionPct: checked ? 80 : 0 })}
+                  ariaLabel="Activar apagado nocturno"
                 />
               </div>
               {nightReductionPct > 0 && (
@@ -224,14 +221,11 @@ export function PeakShavingSim({
                     </strong>
                   </span>
                 </label>
-                <input
+                <ToggleSwitch
                   id={swReactId}
-                  type="checkbox"
-                  role="switch"
-                  {...({ switch: "" } as Record<string, string>)}
                   checked={reactiveFixPct > 0}
-                  onChange={(e) => onChange({ reactiveFixPct: e.target.checked ? 100 : 0 })}
-                  className="zeia-switch shrink-0"
+                  onChange={(checked) => onChange({ reactiveFixPct: checked ? 100 : 0 })}
+                  ariaLabel="Activar corrección de multa por ventilación"
                 />
               </div>
               {reactiveFixPct > 0 && (
@@ -279,7 +273,7 @@ export function PeakShavingSim({
           <div className="flex flex-col justify-between space-y-4 lg:col-span-5">
             <div className="rounded-lg border border-zinc-200 bg-white p-4">
               <h3 className="text-xs font-semibold text-zinc-950">
-                Comparativa Mensual (1 Sede Piloto)
+                Comparativa Mensual — {activeSiteName}
               </h3>
               <div className="mt-2 h-[175px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -314,27 +308,55 @@ export function PeakShavingSim({
 
             <div className="rounded-lg border border-zinc-200 bg-zinc-50/80 p-4">
               <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2.5">
-                <span className="text-xs font-medium text-zinc-600">Impacto Anual Proyectado</span>
+                <div>
+                  <span className="block text-xs font-medium text-zinc-600">
+                    Impacto Anual Proyectado ({numSites} {numSites === 1 ? "sede" : "locales"})
+                  </span>
+                  {multi && numSites > 1 && (
+                    <span className="text-[10px] text-zinc-500 tabular-nums">
+                      Rango conservador–optimista: {formatPEN(multi.annual_range_low_pen)} – {formatPEN(multi.annual_range_high_pen)}
+                    </span>
+                  )}
+                </div>
                 <span className="text-2xl font-semibold text-[#0052CC] tabular-nums">
                   {multi ? formatPEN(multi.annual_savings_pen) : "—"}
                 </span>
               </div>
               <dl className="mt-2.5 space-y-1.5 text-xs tabular-nums">
                 <div className="flex justify-between">
-                  <dt className="text-zinc-500">Ahorro mensual (1 sede)</dt>
+                  <dt className="text-zinc-500">Ahorro mensual ({activeSiteName})</dt>
                   <dd className="font-medium text-zinc-950">
                     {b1 ? formatPEN(b1.monthly_savings_pen) : "—"}/mes (-{b1?.reduction_pct ?? 0}%)
                   </dd>
                 </div>
                 <div className="flex justify-between">
-                  <dt className="text-zinc-500">Retorno estimado (Payback)</dt>
+                  <dt className="text-zinc-500">Recuperación estimada de inversión</dt>
                   <dd className="font-medium text-zinc-950">~{b1?.payback_months ?? "-"} meses</dd>
                 </div>
                 <div className="flex justify-between">
-                  <dt className="text-zinc-500">Reducción CO₂ (SEIN Perú 0.22)</dt>
-                  <dd className="font-medium text-zinc-950">{multi?.co2_tons_year ?? 0} tCO₂/año</dd>
+                  <dt className="text-zinc-500">Reducción de huella ambiental</dt>
+                  <dd className="font-medium text-zinc-950">{multi?.co2_tons_year ?? 0} toneladas CO₂/año</dd>
                 </div>
               </dl>
+
+              {multi && multi.num_sites > 1 && multi.archetype_mix && (
+                <div className="mt-3 rounded-md border border-dashed border-zinc-300 bg-white p-2.5 text-[11px]">
+                  <div className="flex items-center justify-between font-medium text-zinc-800">
+                    <span>Distribución por tamaño de local</span>
+                    <span className="text-[10px] text-[#0052CC]">
+                      {multi.audited_sites_count} auditada(s) · {multi.modeled_sites_count} modelada(s)
+                    </span>
+                  </div>
+                  <div className="mt-1.5 space-y-1 text-zinc-600 tabular-nums">
+                    {multi.archetype_mix.map((ar) => (
+                      <div key={ar.archetype} className="flex justify-between">
+                        <span>{ar.count} × {ar.archetype}</span>
+                        <span className="font-medium text-zinc-900">{formatPEN(ar.annual_savings_pen)}/año</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"

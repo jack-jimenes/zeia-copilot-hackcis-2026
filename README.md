@@ -3,7 +3,7 @@
 > **HACK[CIS] UNI 2026 · Track IA & Energía (Sponsor: Zeia)**  
 > **Caso Real:** *Cliente de prueba S.A. — Sede Salaverry* (Suministro `0000000`, Kallpa Generación, 686 kW contratados).
 
-Un Gerente General o de Operaciones **no necesita ver armónicos ni kVAr crudos**: necesita saber en 5 segundos **(1)** cuánto de su factura subió por el mercado externo vs. desperdicio interno, **(2)** qué circuito está quemando dinero, **(3)** cuánto ahorrará al corregirlo en 1 a 150 sedes, y **(4)** enviar la orden técnica lista por WhatsApp al electricista.
+Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerga eléctrica**: necesita saber en 5 segundos **(1)** cuánto de su factura subió por tarifa externa vs. gasto evitable en tienda, **(2)** qué área o piso está quemando dinero, **(3)** aprobar medidas 100% desde la web (o activar nuevas sedes desde cualquier recibo PDF/imagen + plano), y **(4)** proyectar el ahorro en **1 a 300 locales** segmentado por arquetipos de tienda.
 
 ---
 
@@ -29,14 +29,15 @@ data/silver/readings_15m.parquet (6.95 MB, MW→kW, VAr→kVAr, anti-gaps, sin d
 data/gold/*.parquet + invoices_active.json (<20 ms por consulta)
    │
    ├──► FastAPI Backend (backend/)
-   │      ├── Agente Ejecutivo con Tool Calling real sobre DuckDB (Gemini SDK `google-genai` + SSE streaming + traza auditable)
-   │      ├── Agente de Campo (Orden Técnica 1-clic lista para WhatsApp con código DWG)
-   │      ├── Replay Piloto Automático Peak-Guard (episodios reales 25 Jul y 03 Jul en Hora Punta)
-   │      ├── Simulador Peak Shaving + Forecasting 30d + Multiplicador Multi-Sede (1–150) + Business Case PDF
+   │      ├── Agente Ejecutivo con Tool Calling real sobre DuckDB (Gemini SDK `google-genai` + SSE streaming + traza auditable + `site_id`)
+   │      ├── Aprobación Web de Plan de Acción (`POST /api/actions/toggle` + franja proactiva Decisión #1 del mes)
+   │      ├── Alta Dinámica Universal (`POST /api/sites/onboard` — cualquier recibo PDF/imagen + plano opcional)
+   │      ├── Replay Piloto Automático Peak-Guard (episodios reales 25 Jul, 03 Jul y 15 Set tras carga)
+   │      ├── Simulador Multi-Sede Segmentado por Arquetipos (1–300 locales) + Forecasting 30d + Business Case PDF
    │      ├── Briefing Ejecutivo por Voz instantáneo (caché disco Sol AI `<0.2 s` + streaming MP3 + fallback Web Speech `es-PE`)
-   │      └── Ingesta PDF Drag & Drop thread-safe (validación `%PDF-`, máx. 5 MB, Bronze → Silver → Gold → Agente)
+   │      └── Ingesta PDF Drag & Drop thread-safe (validación `%PDF-`, máx. 5 MB)
    │
-   └──► Next.js Executive Command Center (frontend/) — Dual Cockpit Enterprise (`AUDITADO` vs `PROYECCIÓN · POR VALIDAR`)
+   └──► Next.js Executive Command Center (frontend/) — Corporativo Claro (Samsara + shadcn/ui + Linear Drawer, `AUDITADO` vs `PROYECCIÓN · POR VALIDAR`)
 ```
 
 Especificación completa SDD y contratos agénticos en [`SPECS.md`](SPECS.md).
@@ -68,20 +69,21 @@ python -m venv .venv
 cd frontend
 npm install
 npm run dev
-# Abrir http://localhost:3000 (incluye proxy automático hacia 127.0.0.1:8001, Visor Plano Unifilar, Simulador Multi-Sede y burbuja WhatsApp)
+# Abrir http://localhost:3000 (incluye proxy automático hacia 127.0.0.1:8001, Selector Global de Sede, Alta Dinámica Recibo+Plano y Simulador 1–300 por arquetipos)
 ```
 
 ### 4. Tests
 ```bash
 .\.venv\Scripts\pytest backend\tests\test_api.py -v
+# 15 passed
 ```
 
 ---
 
 ## Equipo FisiOps & Ramas de Trabajo
 - **`feat/etl-duckdb` — Jack:** Pipeline Medallón DuckDB/Parquet, parser Kallpa y reconciliación.
-- **`feat/frontend-ui` — Eli:** Centro de Mando Ejecutivo Next.js, simulador y modal Medallón.
-- **`feat/multiagent-ai` — Jack / Eli:** Agente Ejecutivo, Agente de Campo WhatsApp y Voz Sol AI.
+- **`feat/frontend-ui` — Eli:** Consola Ejecutiva Next.js (Samsara/shadcn/Linear Drawer), alta dinámica y simulador 1–300.
+- **`feat/multiagent-ai` — Jack / Eli:** Agente Ejecutivo Tool Calling, Aprobación Web de Medidas y Voz Sol AI.
 - **`docs/topology-business-deliverables` — Juan Pablo y Matías:** Diccionario del plano `.dwg`, deck PDF (≤7 láminas) y Video Demo (≤60 s).
 
 Licencia: **MIT** ([LICENSE](LICENSE)).

@@ -50,6 +50,7 @@ export function CircuitParetoMap({
   const [activeAreaId, setActiveAreaId] = useState<string>(
     selectedAreaId || areas[0]?.area_id || "climatizacion"
   );
+  const [showTech, setShowTech] = useState(false);
 
   const selectedArea =
     areas.find((a) => a.area_id === activeAreaId) || areas[0];
@@ -93,14 +94,23 @@ export function CircuitParetoMap({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenUnifilarModal}
-            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 hover:bg-zinc-50"
-          >
-            <FileCode2 className="h-3.5 w-3.5 text-[#0052CC]" />
-            <span>Ver Plano Original (.dwg)</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowTech((v) => !v)}
+              className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-[11px] font-medium text-zinc-600 hover:text-zinc-950"
+            >
+              {showTech ? "Ocultar ficha técnica" : "Ficha técnica"}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenUnifilarModal}
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-900 hover:bg-zinc-50"
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-[#0052CC]" />
+              <span>Ver Plano de Infraestructura</span>
+            </button>
+          </div>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -159,11 +169,12 @@ export function CircuitParetoMap({
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs text-zinc-600">
             <span>
               <strong className="font-medium text-zinc-900">{unmeteredArea.name}:</strong>{" "}
-              {unmeteredArea.plain_headline} ({formatPEN(unmeteredArea.cost_pen)}/mes ·{" "}
-              <span className="font-mono text-[10px] text-zinc-400">
-                {unmeteredArea.technical_ref}
-              </span>
-              )
+              {unmeteredArea.plain_headline} ({formatPEN(unmeteredArea.cost_pen)}/mes)
+              {showTech && (
+                <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
+                  · {unmeteredArea.technical_ref}
+                </span>
+              )}
             </span>
             <button
               type="button"
@@ -229,8 +240,9 @@ export function CircuitParetoMap({
 
                 <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500">
                   <span>{f.plain_note}</span>
-                  <span className="font-mono text-[10px] text-zinc-400">
-                    {f.night_avg_kw} kW ({f.technical_ref})
+                  <span className="text-[11px] font-medium text-zinc-600 tabular-nums">
+                    {f.share_night_pct}% nocturno
+                    {showTech ? ` · ${f.night_avg_kw} kW (${f.technical_ref})` : ""}
                   </span>
                 </div>
               </div>
@@ -244,9 +256,11 @@ export function CircuitParetoMap({
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3.5">
                 <div>
-                  <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-400">
-                    Ref. técnica discreta: {selectedArea.technical_ref}
-                  </span>
+                  {showTech && (
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-400">
+                      Ref. técnica: {selectedArea.technical_ref}
+                    </span>
+                  )}
                   <h2 className="text-sm font-semibold text-zinc-950">{selectedArea.name}</h2>
                 </div>
                 <div className="text-right">
@@ -291,9 +305,11 @@ export function CircuitParetoMap({
                             )}
                             <div>
                               <span className="font-medium text-zinc-950">{eq.name}</span>
-                              <span className="ml-2 font-mono text-[10px] text-zinc-400">
-                                ({eq.technical_ref})
-                              </span>
+                              {showTech && (
+                                <span className="ml-2 font-mono text-[10px] text-zinc-400">
+                                  ({eq.technical_ref})
+                                </span>
+                              )}
                             </div>
                           </div>
                           <span className="font-medium text-zinc-800 tabular-nums">

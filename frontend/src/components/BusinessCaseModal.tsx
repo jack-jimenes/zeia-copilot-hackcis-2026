@@ -48,7 +48,7 @@ export function BusinessCaseModal({
               Business Case Ejecutivo — Zeia Copilot para {dashboard.site.client}
             </h1>
             <p className="text-xs text-zinc-500">
-              Separación estricta entre cifras auditadas de Salaverry y proyecciones de escalamiento
+              Separación estricta entre cifras confirmadas de {dashboard.site.branch} y proyecciones multi-sede
             </p>
           </div>
         </div>
@@ -87,20 +87,20 @@ export function BusinessCaseModal({
             </div>
             <dl className="mt-3 space-y-2 text-xs">
               <div className="flex justify-between border-b border-blue-100 pb-1">
-                <dt className="text-slate-600">Factura Kallpa Consolidada (TC {dashboard.exchange_rate.toFixed(2)})</dt>
+                <dt className="text-slate-600">Factura Consolidada ({dashboard.exchange_rate.toFixed(2)} S/ por USD)</dt>
                 <dd className="font-bold text-slate-900 tabular-nums">{formatPEN(k.total_bill_pen)}</dd>
               </div>
               <div className="flex justify-between border-b border-blue-100 pb-1">
-                <dt className="text-slate-600">Efecto Mercado Externo (vs Abr)</dt>
+                <dt className="text-slate-600">Subida Externa de Tarifa (vs. abril)</dt>
                 <dd className="font-semibold text-amber-700 tabular-nums">+{formatPEN(k.efecto_mercado_pen)}</dd>
               </div>
               <div className="flex justify-between border-b border-blue-100 pb-1">
-                <dt className="text-slate-600">Desperdicio Interno Recuperable</dt>
+                <dt className="text-slate-600">Gasto Interno Recuperable</dt>
                 <dd className="font-bold text-rose-700 tabular-nums">{formatPEN(k.desperdicio_total_pen)}/mes</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-600">Cobertura Telemetría Medida</dt>
-                <dd className="font-semibold text-slate-800">{k.covered_pct}% ({k.unmetered_pct}% resto sede)</dd>
+                <dt className="text-slate-600">Cobertura Medida por Áreas</dt>
+                <dd className="font-semibold text-slate-800">{k.covered_pct}% ({k.unmetered_pct}% resto de tienda)</dd>
               </div>
             </dl>
           </div>
@@ -109,7 +109,7 @@ export function BusinessCaseModal({
           <div className="rounded-xl border border-dashed border-zinc-300 bg-white p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-zinc-950">
-                2. Caso de Negocio ({multi?.num_sites ?? 1} sedes)
+                2. Caso de Negocio ({multi?.num_sites ?? 1} locales)
               </h2>
               <span className="shrink-0 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[9.5px] font-medium text-[#0052CC]">
                 PROYECCIÓN · POR VALIDAR
@@ -117,20 +117,20 @@ export function BusinessCaseModal({
             </div>
             <dl className="mt-3 space-y-2 text-xs">
               <div className="flex justify-between border-b border-emerald-100 pb-1">
-                <dt className="text-slate-600">Ahorro Mensual (1 sede piloto)</dt>
+                <dt className="text-slate-600">Ahorro Mensual (sede piloto)</dt>
                 <dd className="font-bold text-emerald-800 tabular-nums">{b1 ? formatPEN(b1.monthly_savings_pen) : "—"}/mes</dd>
               </div>
               <div className="flex justify-between border-b border-emerald-100 pb-1">
-                <dt className="text-slate-600">Ahorro Anual Escalado ({multi?.num_sites ?? 1} locales)</dt>
+                <dt className="text-slate-600">Ahorro Anual Segmentado ({multi?.num_sites ?? 1} locales)</dt>
                 <dd className="font-bold text-emerald-700 tabular-nums">{multi ? formatPEN(multi.annual_savings_pen) : "—"}/año</dd>
               </div>
               <div className="flex justify-between border-b border-emerald-100 pb-1">
-                <dt className="text-slate-600">Retorno de Inversión (Payback est.)</dt>
+                <dt className="text-slate-600">Recuperación Estimada de Inversión</dt>
                 <dd className="font-semibold text-slate-900 tabular-nums">~{b1?.payback_months ?? "-"} meses</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-600">Reducción Huella CO₂ (SEIN Perú)</dt>
-                <dd className="font-semibold text-emerald-800 tabular-nums">{multi?.co2_tons_year ?? 0} tCO₂/año</dd>
+                <dt className="text-slate-600">Reducción Huella Ambiental</dt>
+                <dd className="font-semibold text-emerald-800 tabular-nums">{multi?.co2_tons_year ?? 0} toneladas CO₂/año</dd>
               </div>
             </dl>
           </div>
@@ -138,7 +138,7 @@ export function BusinessCaseModal({
 
         {/* Plan de Acción 30 Días */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
-          <h3 className="font-semibold text-slate-900">Hoja de Ruta de Implementación Inmediata (Piloto Salaverry)</h3>
+          <h3 className="font-semibold text-slate-900">Hoja de Ruta de Implementación Inmediata ({dashboard.site.branch})</h3>
           <ul className="mt-2 space-y-1.5 text-slate-700">
             <li className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
@@ -154,7 +154,7 @@ export function BusinessCaseModal({
             </li>
           </ul>
           <p className="mt-3 border-t border-slate-200 pt-2 text-[11px] text-slate-500">
-            <strong>Supuestos explícitos (Por validar):</strong> Capex referencial {assumptions ? formatPEN(assumptions.capex_per_site_pen) : "S/ 14,500"}/sede; factor emisión SEIN Perú {assumptions?.co2_factor_kg_kwh ?? 0.22} kg CO₂/kWh; escalamiento lineal homogéneo sujeto a auditoría por tienda.
+            <strong>Supuestos explícitos (Por validar):</strong> Inversión referencial {assumptions ? formatPEN(assumptions.capex_per_site_pen) : "S/ 14,500"} por sede; proyección segmentada en formatos Grande, Estándar y Compacto sujeta a validación en piloto.
           </p>
         </div>
       </div>

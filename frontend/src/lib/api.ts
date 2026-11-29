@@ -1,13 +1,14 @@
 import type {
+  ActionToggleResponse,
   ChatResponse,
   DashboardPayload,
+  OnboardSiteResponse,
   PeakGuardReplay,
   PortfolioPayload,
   SimulationResult,
   ToolTraceStep,
   UploadInvoiceResponse,
   VoiceBriefingResponse,
-  WorkOrderResponse,
 } from "./types";
 
 const API_URL =
@@ -41,8 +42,12 @@ export function fetchPortfolio(tc: number, month?: string): Promise<PortfolioPay
   return request<PortfolioPayload>(`/api/portfolio?${params.toString()}`);
 }
 
-export function fetchPeakGuardReplay(episode: string, tc: number): Promise<PeakGuardReplay> {
-  const params = new URLSearchParams({ episode, tc: String(tc) });
+export function fetchPeakGuardReplay(
+  episode: string,
+  tc: number,
+  siteId: string = "salaverry"
+): Promise<PeakGuardReplay> {
+  const params = new URLSearchParams({ episode, tc: String(tc), site_id: siteId });
   return request<PeakGuardReplay>(`/api/peak-guard/replay?${params.toString()}`);
 }
 
@@ -53,6 +58,7 @@ export function postSimulate(body: {
   night_reduction_pct: number;
   reactive_fix_pct: number;
   num_sites: number;
+  site_id?: string;
 }): Promise<SimulationResult> {
   return request<SimulationResult>("/api/simulate", {
     method: "POST",
@@ -65,6 +71,7 @@ export function postAgentChat(body: {
   question: string;
   tc: number;
   month: string;
+  site_id?: string;
 }): Promise<ChatResponse> {
   return request<ChatResponse>("/api/agent/chat", {
     method: "POST",
@@ -74,14 +81,13 @@ export function postAgentChat(body: {
 }
 
 export async function streamAgentChat(
-  body: { question: string; tc: number; month: string },
+  body: { question: string; tc: number; month: string; site_id?: string },
   handlers: {
     onTrace: (step: ToolTraceStep) => void;
     onDelta: (text: string) => void;
     onDone: (meta: {
       mode: string;
       model: string;
-      suggested_work_order_id: string;
       tool_trace: ToolTraceStep[];
       latency_ms: number;
     }) => void;
@@ -100,7 +106,6 @@ export async function streamAgentChat(
     handlers.onDone({
       mode: fallback.mode,
       model: fallback.model,
-      suggested_work_order_id: fallback.suggested_work_order_id,
       tool_trace: fallback.tool_trace,
       latency_ms: fallback.latency_ms ?? 0,
     });
@@ -130,23 +135,41 @@ export async function streamAgentChat(
   }
 }
 
-export function postWorkOrder(body: {
-  target_id: string;
+export function postVoiceBriefing(body: {
   tc: number;
   month: string;
-}): Promise<WorkOrderResponse> {
-  return request<WorkOrderResponse>("/api/agent/work-order", {
+  site_id?: string;
+}): Promise<VoiceBriefingResponse> {
+  return request<VoiceBriefingResponse>("/api/voice/briefing", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 }
 
-export function postVoiceBriefing(body: {
-  tc: number;
-  month: string;
-}): Promise<VoiceBriefingResponse> {
-  return request<VoiceBriefingResponse>("/api/voice/briefing", {
+export async function postOnboardSite(formData: FormData): Promise<OnboardSiteResponse> {
+  const res = await fetch(`${API_URL}/api/sites/onboard`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) {
+    const msg = await res.text();
+    try {
+      const parsed = JSON.parse(msg);
+      throw new Error(parsed.detail || msg);
+    } catch {
+      throw new Error(msg || `Error HTTP ${res.status}`);
+    }
+  }
+  return res.json() as Promise<OnboardSiteResponse>;
+}
+
+export function postToggleAction(body: {
+  site_id: string;
+  action_id: string;
+  approved: boolean;
+}): Promise<ActionToggleResponse> {
+  return request<ActionToggleResponse>("/api/actions/toggle", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

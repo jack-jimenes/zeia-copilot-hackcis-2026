@@ -18,16 +18,18 @@ import type { PeakGuardReplay as PeakGuardReplayData } from "@/lib/types";
 
 interface PeakGuardReplayProps {
   tc: number;
+  siteId?: string;
   onNavigateSimulator: () => void;
   compact?: boolean;
 }
 
 export function PeakGuardReplay({
   tc,
+  siteId = "salaverry",
   onNavigateSimulator,
   compact = false,
 }: PeakGuardReplayProps) {
-  const [episode, setEpisode] = useState<"2026-07-25" | "2026-07-03" | "2026-09-15">("2026-07-25");
+  const [episode, setEpisode] = useState<string>("2026-07-25");
   const [data, setData] = useState<PeakGuardReplayData | null>(null);
   const [stepIdx, setStepIdx] = useState<number>(16);
   const [playing, setPlaying] = useState(false);
@@ -35,18 +37,21 @@ export function PeakGuardReplay({
 
   useEffect(() => {
     let active = true;
-    fetchPeakGuardReplay(episode, tc)
+    fetchPeakGuardReplay(episode, tc, siteId)
       .then((res) => {
         if (active) {
           setData(res);
           setStepIdx(res.series.length);
+          if (res.episode !== episode) {
+            setEpisode(res.episode);
+          }
         }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [episode, tc]);
+  }, [episode, tc, siteId]);
 
   useEffect(() => {
     if (!playing || !data) return;
@@ -69,7 +74,7 @@ export function PeakGuardReplay({
   if (!data) {
     return (
       <div className="flex h-[280px] items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 text-xs text-zinc-500">
-        Cargando episodio real de telemetría 15-min (Salaverry)...
+        Cargando registro operativo cada 15 minutos...
       </div>
     );
   }
@@ -81,27 +86,27 @@ export function PeakGuardReplay({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-[11px]">
-            {[
-              { id: "2026-07-25", label: "25 Jul (555 kW)" },
-              { id: "2026-07-03", label: "03 Jul (601 kW)" },
-              { id: "2026-09-15", label: "15 Set (456 kW)" },
-            ].map((ep) => (
+            {(data.available_episodes || []).map((ep) => (
               <button
                 key={ep.id}
                 type="button"
-                onClick={() => setEpisode(ep.id as typeof episode)}
+                onClick={() => setEpisode(ep.id)}
                 className={`rounded px-2 py-1 font-medium transition ${
                   episode === ep.id
                     ? "bg-white text-zinc-950 shadow-2xs"
                     : "text-zinc-500 hover:text-zinc-950"
                 }`}
               >
-                {ep.label}
+                {ep.id === "2026-07-25"
+                  ? "25 Julio"
+                  : ep.id === "2026-07-03"
+                    ? "03 Julio"
+                    : "15 Setiembre"}
               </button>
             ))}
           </div>
           <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
-            Datos auditados Salaverry (15-min)
+            Control cada 15 min
           </span>
         </div>
 
@@ -134,7 +139,7 @@ export function PeakGuardReplay({
             <YAxis
               stroke="#71717a"
               fontSize={11}
-              domain={[260, 580]}
+              domain={["auto", "auto"]}
               unit=" kW"
               tickLine={false}
               axisLine={false}

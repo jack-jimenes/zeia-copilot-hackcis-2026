@@ -166,7 +166,34 @@ export interface SavingsLedgerItem {
   monthly_savings_pen: number;
   annual_savings_pen: number;
   technical_ref: string;
-  data_status: "AUDITADO" | "SIMULADO" | string;
+  data_status: string;
+  approved: boolean;
+}
+
+export interface ProactiveDecision {
+  action_id: string;
+  title: string;
+  area_name: string;
+  monthly_savings_pen: number;
+  annual_savings_pen: number;
+  why_now: string;
+  automation_control: string;
+  approved: boolean;
+}
+
+export interface AvailableSite {
+  site_id: string;
+  name: string;
+  data_status: string;
+  is_simulated: boolean;
+  archetype_label?: string;
+}
+
+export interface ArchetypeMixItem {
+  archetype: string;
+  count: number;
+  multiplier: number;
+  annual_savings_pen: number;
 }
 
 export interface PortfolioSite {
@@ -174,7 +201,7 @@ export interface PortfolioSite {
   name: string;
   city: string;
   format: string;
-  data_status: "AUDITADO" | "SIMULADO" | string;
+  data_status: string;
   is_simulated: boolean;
   monthly_bill_pen: number;
   recoverable_waste_monthly_pen: number;
@@ -199,14 +226,20 @@ export interface PortfolioPayload {
     salaverry_monthly_waste_pen: number;
     salaverry_annual_savings_pen: number;
     projected_300_annual_savings_pen: number;
+    projected_300_low_pen?: number;
+    projected_300_high_pen?: number;
+    archetype_mix?: ArchetypeMixItem[];
   };
   sites: PortfolioSite[];
 }
 
 export interface DashboardPayload {
   site_id: string;
-  data_status: "AUDITADO" | "SIMULADO" | string;
+  data_status: string;
   is_simulated: boolean;
+  plan_asset_url: string | null;
+  proactive_decision: ProactiveDecision | null;
+  available_sites: AvailableSite[];
   site: SiteInfo;
   exchange_rate: number;
   selected_month: string;
@@ -224,6 +257,8 @@ export interface DashboardPayload {
 }
 
 export interface SimulationResult {
+  site_id: string;
+  site_name: string;
   ym: string;
   label: string;
   exchange_rate: number;
@@ -238,6 +273,7 @@ export interface SimulationResult {
     night_reduction_pct: number;
     reactive_fix_pct: number;
     num_sites: number;
+    site_id?: string;
   };
   breakdown_1_site: {
     peak_savings_pen: number;
@@ -252,8 +288,13 @@ export interface SimulationResult {
   };
   multi_site: {
     num_sites: number;
+    audited_sites_count: number;
+    modeled_sites_count: number;
     monthly_savings_pen: number;
     annual_savings_pen: number;
+    annual_range_low_pen: number;
+    annual_range_high_pen: number;
+    archetype_mix: ArchetypeMixItem[];
     co2_tons_year: number;
   };
   forecast_30d: Forecast30d;
@@ -271,24 +312,36 @@ export interface ChatResponse {
   mode: string;
   model: string;
   answer: string;
-  suggested_work_order_id: string;
   month: string;
+  site_id?: string;
   tool_trace: ToolTraceStep[];
   latency_ms?: number;
 }
 
-export interface WorkOrderResponse {
-  source_id: string;
-  dwg_code: string;
-  friendly_name: string;
-  tablero: string;
-  time_window: string;
-  category: string;
-  est_impact_pen: number;
-  diagnosis: string;
-  action_steps: string;
-  whatsapp_text: string;
-  whatsapp_url: string;
+export interface OnboardSiteResponse {
+  ok: boolean;
+  site: {
+    site_id: string;
+    name: string;
+    district: string;
+    archetype: string;
+    archetype_label: string;
+    source_badge: string;
+    has_plan: boolean;
+    supplier: string;
+    month_label: string;
+    total_pen: number;
+    monthly_savings_pen: number;
+  };
+  message: string;
+}
+
+export interface ActionToggleResponse {
+  ok: boolean;
+  site_id: string;
+  action_id: string;
+  approved: boolean;
+  site_actions: Record<string, boolean>;
 }
 
 export interface VoiceBriefingResponse {
@@ -330,9 +383,16 @@ export interface PeakGuardPoint {
   alum_kw: number;
 }
 
+export interface PeakGuardEpisodeOption {
+  id: string;
+  title: string;
+}
+
 export interface PeakGuardReplay {
+  site_id?: string;
   episode: string;
   title: string;
+  available_episodes: PeakGuardEpisodeOption[];
   cap_kw: number;
   peak_real_kw: number;
   peak_guarded_kw: number;

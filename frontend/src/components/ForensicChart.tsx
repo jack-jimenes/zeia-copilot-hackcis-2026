@@ -26,6 +26,7 @@ interface ForensicChartProps {
   hourly: HourlyPoint[];
   forecast: Forecast30d;
   tc: number;
+  siteId: string;
   onNavigateSimulator: () => void;
 }
 
@@ -35,6 +36,7 @@ export function ForensicChart({
   hourly,
   forecast,
   tc,
+  siteId,
   onNavigateSimulator,
 }: ForensicChartProps) {
   const [tab, setTab] = useState<"forensic" | "hourly" | "forecast" | "replay">("forensic");
@@ -242,7 +244,7 @@ export function ForensicChart({
           )}
 
           {tab === "replay" && (
-            <PeakGuardReplay tc={tc} compact onNavigateSimulator={onNavigateSimulator} />
+            <PeakGuardReplay tc={tc} siteId={siteId} compact onNavigateSimulator={onNavigateSimulator} />
           )}
         </div>
       </div>

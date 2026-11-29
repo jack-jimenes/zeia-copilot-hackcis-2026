@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "FisiOps · Zeia Copilot — Centro de Mando Ejecutivo",
+  title: "FisiOps · Zeia Copilot — Centro de Control Ejecutivo",
   description:
-    "Auditoría forense energética, simulación Peak Shaving multi-sede y agente Gerente ↔ Electricista para Cliente de prueba S.A. (Salaverry).",
+    "Control financiero eléctrico, ahorro por zonas de tienda, proyección multi-sede y copiloto ejecutivo para Gerencia General.",
 };
 
 export default function RootLayout({

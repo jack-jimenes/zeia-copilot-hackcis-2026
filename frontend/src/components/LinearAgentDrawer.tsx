@@ -18,6 +18,8 @@ interface LinearAgentDrawerProps {
   open: boolean;
   onClose: () => void;
   tc: number;
+  siteId: string;
+  siteName: string;
   selectedMonth: string;
   monthLabel: string;
   onNavigateInfrastructure: () => void;
@@ -139,7 +141,7 @@ function LinearTraceDetails({
         <span className="flex items-center gap-2">
           <Database className="h-3.5 w-3.5 text-[#0052CC]" />
           <span>
-            Ver fuentes auditadas DuckDB · {trace.length} {trace.length === 1 ? "consulta" : "consultas"}
+            Ver respaldo de cifras · {trace.length} {trace.length === 1 ? "consulta" : "consultas"}
             {latencyMs ? ` · ${(latencyMs / 1000).toFixed(1)}s` : ""}
           </span>
         </span>
@@ -168,6 +170,8 @@ export function LinearAgentDrawer({
   open,
   onClose,
   tc,
+  siteId,
+  siteName,
   selectedMonth,
   monthLabel,
   onNavigateInfrastructure,
@@ -182,9 +186,9 @@ export function LinearAgentDrawer({
     {
       id: "welcome",
       role: "assistant",
-      text: "Soy **Zeia Copilot** (`Gemini 3.5 Flash Lite · Live`), tu asesor ejecutivo de energía. Pregúntame en lenguaje directo y en Soles qué área de la tienda está gastando de más o dónde intervenir primero.",
+      text: "Soy **Zeia Copilot**, tu asesor ejecutivo de energía. Pregúntame en lenguaje directo y en Soles qué área de la tienda gasta de más o qué medida aprobar primero.",
       mode: "gemini",
-      model: "gemini-3.5-flash-lite",
+      model: "zeia-assistant",
     },
   ]);
 
@@ -215,7 +219,7 @@ export function LinearAgentDrawer({
       {
         id: botMsgId,
         role: "assistant",
-        text: "Consultando registros auditados en DuckDB...",
+        text: `Consultando cifras verificadas de ${siteName}...`,
         toolTrace: [],
       },
     ]);
@@ -226,7 +230,7 @@ export function LinearAgentDrawer({
 
     try {
       await streamAgentChat(
-        { question: clean, tc, month: selectedMonth },
+        { question: clean, tc, month: selectedMonth, site_id: siteId },
         {
           onTrace: (step) => {
             collectedTrace.push(step);
@@ -326,11 +330,11 @@ export function LinearAgentDrawer({
                   liveGemini ? "bg-emerald-600" : "bg-zinc-400"
                 }`}
               />
-              {liveGemini ? "Gemini 3.5 Flash Lite · Live" : "Motor Gold"}
+              {liveGemini ? "Asistente IA · En línea" : "Motor Verificado · En línea"}
             </span>
 
-            <span className="font-mono text-[11px] text-zinc-500">
-              {monthLabel} · TC {tc.toFixed(2)}
+            <span className="truncate text-[11px] font-medium text-zinc-500">
+              {siteName} · {monthLabel}
             </span>
           </div>
         </div>
@@ -366,12 +370,10 @@ export function LinearAgentDrawer({
 
                     {m.id !== "welcome" && m.mode && (
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="font-mono text-[10px] text-zinc-400">
-                          {m.mode === "gemini"
-                            ? "Gemini 3.5 Flash Lite · Tool Calling"
-                            : m.mode === "security_guardrail"
-                              ? "Guardrail Seguridad"
-                              : "Motor Determinístico Gold"}
+                        <span className="text-[10px] font-medium text-zinc-400">
+                          {m.mode === "security_guardrail"
+                            ? "Política de Seguridad"
+                            : `Verificado con datos de ${siteName}`}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button

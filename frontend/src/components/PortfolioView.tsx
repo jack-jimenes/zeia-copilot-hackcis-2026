@@ -1,7 +1,8 @@
 "use client";
 
-import { useId, useState } from "react";
-import { ArrowRight, Building2, Info } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, Building2, Info, Plus } from "lucide-react";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { formatPEN } from "@/lib/api";
 import type { PortfolioPayload } from "@/lib/types";
 
@@ -9,15 +10,16 @@ interface PortfolioViewProps {
   portfolio: PortfolioPayload | null;
   onSelectSite: (siteId: string) => void;
   onNavigateSimulator: () => void;
+  onOpenOnboard: () => void;
 }
 
 export function PortfolioView({
   portfolio,
   onSelectSite,
   onNavigateSimulator,
+  onOpenOnboard,
 }: PortfolioViewProps) {
   const [onlyAudited, setOnlyAudited] = useState(false);
-  const toggleId = useId();
 
   if (!portfolio) {
     return (
@@ -81,6 +83,11 @@ export function PortfolioView({
             {formatPEN(k.projected_300_annual_savings_pen)}
             <span className="text-sm font-normal text-zinc-400">/año</span>
           </p>
+          {k.projected_300_low_pen && k.projected_300_high_pen && (
+            <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
+              Rango por formatos: {formatPEN(k.projected_300_low_pen)} – {formatPEN(k.projected_300_high_pen)}
+            </p>
+          )}
           <button
             type="button"
             onClick={onNavigateSimulator}
@@ -106,21 +113,24 @@ export function PortfolioView({
             </p>
           </div>
 
-          <label
-            htmlFor={toggleId}
-            className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-800"
-          >
-            <span>Solo Auditadas</span>
-            <input
-              id={toggleId}
-              type="checkbox"
-              role="switch"
-              {...({ switch: "" } as Record<string, string>)}
-              checked={onlyAudited}
-              onChange={(e) => setOnlyAudited(e.target.checked)}
-              className="zeia-switch"
-            />
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenOnboard}
+              className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-medium text-[#0052CC] hover:bg-blue-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Incorporar nueva sede</span>
+            </button>
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5">
+              <ToggleSwitch
+                checked={onlyAudited}
+                onChange={setOnlyAudited}
+                label="Solo Auditadas"
+                ariaLabel="Mostrar solo sedes auditadas"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="mt-3 flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs text-zinc-600">
@@ -158,10 +168,10 @@ export function PortfolioView({
                       className={`inline-flex whitespace-nowrap rounded border px-2 py-0.5 text-[10px] font-medium ${
                         s.is_simulated
                           ? "border-blue-200 bg-blue-50 text-[#0052CC]"
-                          : "border-zinc-200 bg-zinc-100 text-zinc-900"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-800"
                       }`}
                     >
-                      {s.is_simulated ? "SIMULADO · MODELO MULTI-SEDE" : "AUDITADO"}
+                      {s.is_simulated ? "SIMULADO · MODELO MULTI-SEDE" : s.data_status}
                     </span>
                   </td>
                   <td className="px-3 py-3 text-right font-medium text-zinc-800 tabular-nums">

@@ -84,8 +84,18 @@ def test_simulator_assumptions_and_forecast_match():
     assert s["assumptions"]["badge"] == "PROYECCION_POR_VALIDAR"
     assert s["assumptions"]["co2_factor_kg_kwh"] == 0.22
     assert s["multi_site"]["num_sites"] == 50
-    assert s["multi_site"]["annual_savings_pen"] > s["breakdown_1_site"]["annual_savings_pen"] * 49
+    assert s["multi_site"]["annual_savings_pen"] > s["breakdown_1_site"]["annual_savings_pen"] * 45
+    assert s["multi_site"]["annual_range_low_pen"] < s["multi_site"]["annual_savings_pen"] < s["multi_site"]["annual_range_high_pen"]
+    assert len(s["multi_site"]["archetype_mix"]) == 3
     assert abs(s["forecast_30d"]["projected_savings_30d_pen"] - s["breakdown_1_site"]["monthly_savings_pen"]) < 0.05
+
+    sim_jockey = client.post(
+        "/api/simulate",
+        json={"tc": 3.75, "month": "2026-08", "peak_shaving_kw": 50, "night_reduction_pct": 80, "reactive_fix_pct": 100, "num_sites": 1, "site_id": "sim_jockey"},
+    )
+    assert sim_jockey.status_code == 200
+    assert sim_jockey.json()["site_id"] == "sim_jockey"
+    assert sim_jockey.json()["breakdown_1_site"]["current_bill_pen"] > s["breakdown_1_site"]["current_bill_pen"]
 
 
 def test_agent_tool_calling_and_trace():
@@ -106,10 +116,21 @@ def test_agent_tool_calling_and_trace():
     )
 
 
-def test_work_order_generation():
+def test_whatsapp_removed_and_web_actions_toggle():
     wo = client.post("/api/agent/work-order", json={"target_id": "SYS_NOCTURNO_TDA2", "tc": 3.75})
-    assert wo.status_code == 200
-    assert "wa.me" in wo.json()["whatsapp_url"]
+    assert wo.status_code == 404
+
+    toggle = client.post(
+        "/api/actions/toggle",
+        json={"site_id": "salaverry", "action_id": "ACT_NOCTURNO_PISOS", "approved": True},
+    )
+    assert toggle.status_code == 200
+    assert toggle.json()["approved"] is True
+
+    dash = client.get("/api/dashboard?tc=3.75&month=2026-08&site_id=salaverry").json()
+    matched = next(a for a in dash["savings_ledger"] if a["action_id"] == "ACT_NOCTURNO_PISOS")
+    assert matched["approved"] is True
+    client.post("/api/invoices/reset-demo?tc=3.75")
 
 
 def test_voice_streaming_and_cache():
@@ -208,6 +229,17 @@ def test_manager_business_areas_and_floor_comparison():
     area_ids = [a["area_id"] for a in areas]
     assert area_ids == ["climatizacion", "iluminacion", "ventilacion", "servicios", "no_medido"]
 
+    # Cuadre 100% proporcional contra factura total, ventilacion > 0 y no_medido ~16% (sin 50%)
+    vent = next(a for a in areas if a["area_id"] == "ventilacion")
+    assert vent["cost_pen"] > 0
+    assert len(vent["equipment_list"]) == 1
+    no_med = next(a for a in areas if a["area_id"] == "no_medido")
+    assert abs(no_med["share_pct"] - d["current_kpis"]["unmetered_pct"]) <= 0.3
+    assert abs(sum(a["cost_pen"] for a in areas) - d["current_kpis"]["total_bill_pen"]) <= 1.0
+    assert d["forecast_30d"]["projected_savings_30d_pen"] > 0
+    assert d["plan_asset_url"] is None
+    assert d["proactive_decision"] is not None
+
     floors = d["floor_comparison"]
     assert len(floors) == 4
     assert [f["floor_label"] for f in floors] == ["Piso 1", "Piso 2", "Piso 3", "Piso 4"]
@@ -219,6 +251,7 @@ def test_manager_business_areas_and_floor_comparison():
 
 
 def test_portfolio_auditado_vs_simulado():
+    client.post("/api/invoices/reset-demo?tc=3.75")
     p = client.get("/api/portfolio?tc=3.75&month=2026-08")
     assert p.status_code == 200
     body = p.json()
@@ -231,15 +264,26 @@ def test_portfolio_auditado_vs_simulado():
     assert len(simulated) == 5
     assert body["portfolio_kpis"]["chain_scale_reference"] == 300
 
-    # Verificar dashboard dinámico sobre una sede simulada
+    # Consistencia entre portfolio 300 y simulador 300 con arquetipos
     sim_dash = client.get("/api/dashboard?tc=3.75&month=2026-08&site_id=sim_jockey")
     assert sim_dash.status_code == 200
     sd = sim_dash.json()
     assert sd["data_status"] == "SIMULADO"
     assert sd["is_simulated"] is True
+    assert sd["forecast_30d"]["projected_savings_30d_pen"] > 0
 
 
 def test_replay_september_15_episode():
+    client.post("/api/invoices/reset-demo?tc=3.75")
+    r_before = client.get("/api/peak-guard/replay?episode=2026-09-15&tc=3.75")
+    assert r_before.status_code == 200
+    # Antes de cargar Setiembre no se expone el episodio 2026-09-15
+    assert r_before.json()["episode"] == "2026-07-25"
+    assert all(ep["id"] != "2026-09-15" for ep in r_before.json()["available_episodes"])
+
+    load_sep = client.post("/api/invoices/load-september?tc=3.75")
+    assert load_sep.status_code == 200
+
     r = client.get("/api/peak-guard/replay?episode=2026-09-15&tc=3.75")
     assert r.status_code == 200
     body = r.json()
@@ -249,3 +293,39 @@ def test_replay_september_15_episode():
     assert body["peak_guarded_kw"] < body["peak_real_kw"]
     assert body["kw_shaved"] >= 15.0
     assert body["savings_pen"] > 900.0
+    client.post("/api/invoices/reset-demo?tc=3.75")
+
+
+def test_universal_site_onboarding_and_plan_serving():
+    client.post("/api/invoices/reset-demo?tc=3.75")
+    sep_pdf = ROOT_DIR / "data_raw" / "recibos" / "SET 2026 - Kallpa (Salaverry) (1).pdf"
+    # PNG 1x1 válido mínimo
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U"
+        b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    with sep_pdf.open("rb") as f:
+        res = client.post(
+            "/api/sites/onboard",
+            data={"site_name": "Plaza Norte", "archetype": "grande", "tc": "3.75"},
+            files={
+                "bill_file": ("plaza_norte_recibo.pdf", f, "application/pdf"),
+                "plan_file": ("plaza_norte_plano.png", tiny_png, "image/png"),
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    site_id = body["site"]["site_id"]
+    assert body["site"]["source_badge"] == "AUDITADO · RECIBO + PLANO"
+
+    dash = client.get(f"/api/dashboard?tc=3.75&site_id={site_id}")
+    assert dash.status_code == 200
+    assert dash.json()["plan_asset_url"] == f"/api/sites/{site_id}/plan"
+
+    plan = client.get(f"/api/sites/{site_id}/plan")
+    assert plan.status_code == 200
+    assert plan.headers["content-type"].startswith("image/png")
+
+    client.post("/api/invoices/reset-demo?tc=3.75")

@@ -41,7 +41,7 @@ export function ExecutiveKpis({
           <DollarSign className="h-4 w-4 text-zinc-400" />
         </div>
         <p className="mt-2 text-xs text-zinc-500 tabular-nums">
-          Consumo total medido: {(kpis.medidor_kwh / 1000).toFixed(1)} MWh (TC {tc.toFixed(2)})
+          Consumo total: {Math.round(kpis.medidor_kwh).toLocaleString("es-PE")} unidades · S/ {tc.toFixed(2)} por USD
         </p>
       </article>
 
@@ -93,15 +93,15 @@ export function ExecutiveKpis({
       </article>
 
       {/* 4. Proyección Multi-Sede */}
-      <article className="overflow-hidden rounded-xl border border-dashed border-zinc-300 bg-white p-5 shadow-2xs">
-        <div className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-600">
-          <span className="flex min-w-0 items-center gap-1.5 truncate">
+      <article className="rounded-xl border border-dashed border-zinc-300 bg-white p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs font-medium text-zinc-600">
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <Building className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-            <span className="truncate">
-              Proyección ({numSites} {numSites === 1 ? "sede" : "sedes"})
+            <span>
+              Proyección ({numSites} {numSites === 1 ? "sede" : "locales"})
             </span>
           </span>
-          <span className="shrink-0 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-medium text-[#0052CC]">
+          <span className="shrink-0 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#0052CC]">
             POR VALIDAR
           </span>
         </div>
@@ -113,7 +113,7 @@ export function ExecutiveKpis({
         </div>
         <p className="mt-2 text-xs text-zinc-500 tabular-nums">
           {simulation
-            ? `1 sede: ${formatPEN(simulation.breakdown_1_site.monthly_savings_pen)}/mes (-${simulation.breakdown_1_site.reduction_pct}%) · Payback ~${simulation.breakdown_1_site.payback_months ?? "-"} m`
+            ? `1 sede: ${formatPEN(simulation.breakdown_1_site.monthly_savings_pen)}/mes (-${simulation.breakdown_1_site.reduction_pct}%) · Retorno ~${simulation.breakdown_1_site.payback_months ?? "-"} meses`
             : "Calculando proyección..."}
         </p>
       </article>

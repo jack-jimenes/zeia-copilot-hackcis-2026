@@ -16,12 +16,12 @@ Un **Gerente General o de Operaciones** sin formación eléctrica no interpreta 
 |---|---|---|---|
 | **RF-01** | **Auditoría Forense Mercado vs. Desperdicio** | `backend/app/services/analytics.py` (`compute_forensic_breakdown`) | `test_forensic_and_no_spoilers` |
 | **RF-02** | **Coherencia Matemática & Cero Doble Conteo** | `pipelines/run_medallion.py` (`SUM3 = TG-TR2 + TG-TR1 + TGE-TR1`; cobertura `83.8%` + `16.2%` resto de sede; alertas `MENSUAL` ≤ `desperdicio_total_pen`) | `validate_reconciliation.py` + `test_anomaly_math_invariant` |
-| **RF-03** | **Copiloto Agéntico con Tool Calling Real DuckDB** | `backend/app/agents/tools.py` (`get_monthly_forensic`, `query_circuit_metrics`, `get_peak_and_night_incidents`, `simulate_executive_savings`) + `orchestrator.py` (SSE streaming + `tool_trace` visible) | `test_agent_tool_calling_and_trace` |
-| **RF-04** | **Traductor Gerente ↔ Electricista (WhatsApp 1-Clic)** | `backend/app/agents/work_order.py` + `DualAgentPanel.tsx` (burbuja WhatsApp con código de plano `.dwg`) | `test_work_order_generation` |
-| **RF-05** | **Replay Autónomo Peak-Guard (25 Jul / 03 Jul)** | `GET /api/peak-guard/replay` + `PeakGuardReplay.tsx` sobre intervalos 15-min reales de `readings_15m.parquet` | `test_peak_guard_replay` |
-| **RF-06** | **Briefing Ejecutivo por Voz (Sol AI Instantáneo)** | `backend/app/services/voice.py` (`GET /api/voice/briefing/stream` con pre-caché MP3 + `sol.speech.stream` + fallback Web Speech `es-PE`) | `test_voice_streaming_and_cache` |
-| **RF-07** | **Simulador Multi-Sede & Business Case PDF** | `backend/app/services/simulator.py` (factor SEIN `0.22 kg CO2/kWh`, badge `PROYECCION_POR_VALIDAR`) + `BusinessCaseModal.tsx` | `test_simulator_assumptions_and_forecast_match` |
-| **RF-08** | **Ingesta Live PDF Medallón (Bronze→Silver→Gold→Agente)** | `POST /api/invoices/upload` + `PdfUploadModal.tsx` (seed `Abr–Ago` y carga live de `SET 2026`) | `test_live_upload_september_and_restore` |
+| **RF-03** | **Copiloto Agéntico con Tool Calling Real DuckDB (`site_id`)** | `backend/app/agents/tools.py` (`get_monthly_forensic`, `query_circuit_metrics`, `get_peak_and_night_incidents`, `simulate_executive_savings`) + `orchestrator.py` + `LinearAgentDrawer.tsx` | `test_agent_tool_calling_and_trace` |
+| **RF-04** | **Decisión #1 Proactiva & Aprobación Web 1-Clic** | `POST /api/actions/toggle` (`custom_sites.py`) + `SavingsLedgerPanel.tsx` + banner `"Decisión #1 del mes"` | `test_whatsapp_removed_and_web_actions_toggle` |
+| **RF-05** | **Replay Autónomo Peak-Guard (sin spoilers)** | `GET /api/peak-guard/replay` + `PeakGuardReplay.tsx` con episodios dinámicos (`has_september`) y escalado `site_id` | `test_replay_september_15_episode` |
+| **RF-06** | **Briefing Ejecutivo por Voz (Sol AI Instantáneo)** | `backend/app/services/voice.py` (`GET /api/voice/briefing/stream` por `site_id` con pre-caché MP3 + `sol.speech.stream` + fallback `es-PE`) | `test_voice_streaming_and_cache` |
+| **RF-07** | **Simulador por Arquetipos (1–300 locales) & Business Case PDF** | `compute_chain_projection` (20% Grande / 50% Estándar / 30% Compacto) en `analytics.py` + `simulator.py` + `BusinessCaseModal.tsx` | `test_simulator_assumptions_and_forecast_match` |
+| **RF-08** | **Ingesta Live PDF & Alta Dinámica Universal (Recibo + Plano)** | `POST /api/invoices/upload` + `POST /api/sites/onboard` + `GET /api/sites/{site_id}/plan` + `PdfUploadModal.tsx` | `test_universal_site_onboarding_and_plan_serving` |
 
 ---
 
@@ -36,10 +36,12 @@ Un **Gerente General o de Operaciones** sin formación eléctrica no interpreta 
 
 ## 4. Arquitectura de Endpoints FastAPI (`backend/app/main.py`)
 - `GET /health`
-- `GET /api/dashboard?tc=3.75&month=2026-08`
-- `GET /api/peak-guard/replay?episode=2026-07-25&tc=3.75`
+- `GET /api/dashboard?tc=3.75&month=2026-08&site_id=salaverry`
+- `GET /api/portfolio?tc=3.75&month=2026-08`
+- `GET /api/peak-guard/replay?episode=2026-07-25&tc=3.75&site_id=salaverry`
 - `POST /api/simulate`
 - `POST /api/agent/chat` y `POST /api/agent/chat/stream` (SSE)
-- `POST /api/agent/work-order`
+- `POST /api/actions/toggle`
 - `POST /api/voice/briefing` y `GET /api/voice/briefing/stream` (`audio/mpeg`)
 - `POST /api/invoices/upload`, `POST /api/invoices/load-september`, `POST /api/invoices/reset-demo`
+- `POST /api/sites/onboard` y `GET /api/sites/{site_id}/plan`

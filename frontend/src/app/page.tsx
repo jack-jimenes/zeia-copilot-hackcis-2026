@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Volume2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Sparkles, Volume2 } from "lucide-react";
 import {
   fetchDashboard,
   fetchPortfolio,
+  formatPEN,
   postSimulate,
+  postToggleAction,
   postVoiceBriefing,
   resetDemoSeed,
 } from "@/lib/api";
@@ -56,6 +58,7 @@ export default function HomePage() {
   const [voiceScript, setVoiceScript] = useState<string | null>(null);
   const [voiceBadge, setVoiceBadge] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadTab, setUploadTab] = useState<"monthly" | "onboard">("monthly");
   const [unifilarOpen, setUnifilarOpen] = useState(false);
   const [businessCaseOpen, setBusinessCaseOpen] = useState(false);
   const [bannerInsight, setBannerInsight] = useState<string | null>(null);
@@ -88,7 +91,7 @@ export default function HomePage() {
         setError(
           err instanceof Error
             ? err.message
-            : "No se pudo conectar al backend FastAPI (puerto 8001)"
+            : "No se pudo conectar con el servicio de análisis."
         );
       }
     },
@@ -111,6 +114,7 @@ export default function HomePage() {
       night_reduction_pct: nightReductionPct,
       reactive_fix_pct: reactiveFixPct,
       num_sites: numSites,
+      site_id: siteId,
     })
       .then((res) => {
         if (active) setSimulation(res);
@@ -119,7 +123,7 @@ export default function HomePage() {
     return () => {
       active = false;
     };
-  }, [dashboard, tc, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
+  }, [dashboard, tc, siteId, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
 
   async function handleToggleVoice() {
     if (isSpeaking) {
@@ -139,7 +143,11 @@ export default function HomePage() {
     if (!dashboard) return;
     setVoiceLoading(true);
     try {
-      const res = await postVoiceBriefing({ tc, month: dashboard.selected_month });
+      const res = await postVoiceBriefing({
+        tc,
+        month: dashboard.selected_month,
+        site_id: siteId,
+      });
       setVoiceScript(res.script);
       setVoiceBadge(
         res.provider === "sol_ai"
@@ -176,6 +184,34 @@ export default function HomePage() {
       }
     } finally {
       setVoiceLoading(false);
+    }
+  }
+
+  async function handleToggleAction(actionId: string, approved: boolean) {
+    if (!dashboard) return;
+    setDashboard((prev) =>
+      prev
+        ? {
+            ...prev,
+            savings_ledger: prev.savings_ledger.map((it) =>
+              it.action_id === actionId ? { ...it, approved } : it
+            ),
+            proactive_decision:
+              prev.proactive_decision && prev.proactive_decision.action_id === actionId
+                ? { ...prev.proactive_decision, approved }
+                : prev.proactive_decision,
+          }
+        : prev
+    );
+    try {
+      await postToggleAction({
+        site_id: dashboard.site_id,
+        action_id: actionId,
+        approved,
+      });
+    } catch {
+      // Revert only on network error via reload
+      loadAll(tc, selectedMonth, siteId);
     }
   }
 
@@ -227,12 +263,21 @@ export default function HomePage() {
         isSimulated={dashboard.is_simulated}
         onResetSiteToSalaverry={() => setSiteId("salaverry")}
         coveredPct={dashboard.current_kpis.covered_pct}
-        onOpenAgent={() => setAgentDrawerOpen(true)}
+        siteCountBadge={`${portfolio?.portfolio_kpis.audited_sites ?? 1}+${portfolio?.portfolio_kpis.simulated_preview_sites ?? 5}`}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <HeaderBar
           site={dashboard.site}
+          siteId={siteId}
+          availableSites={dashboard.available_sites || []}
+          dataStatus={dashboard.data_status}
+          isSimulated={dashboard.is_simulated}
+          onSelectSite={(nextId) => {
+            setSiteId(nextId);
+            setVoiceScript(null);
+            setVoiceBadge(null);
+          }}
           activeView={activeView}
           months={dashboard.active_months}
           selectedMonth={dashboard.selected_month}
@@ -247,7 +292,10 @@ export default function HomePage() {
           isSpeaking={isSpeaking}
           voiceLoading={voiceLoading}
           onToggleVoice={handleToggleVoice}
-          onOpenUpload={() => setUploadOpen(true)}
+          onOpenUpload={(tab = "monthly") => {
+            setUploadTab(tab);
+            setUploadOpen(true);
+          }}
           onOpenAgent={() => setAgentDrawerOpen(true)}
           onResetDemo={handleResetDemo}
         />
@@ -255,7 +303,7 @@ export default function HomePage() {
         <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-5 sm:px-6">
           {bannerInsight && (
             <div className="rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-800 shadow-2xs">
-              <strong className="font-semibold text-[#0052CC]">Agente Medallón en vivo:</strong>{" "}
+              <strong className="font-semibold text-[#0052CC]">Diagnóstico actualizado:</strong>{" "}
               {bannerInsight}
             </div>
           )}
@@ -276,6 +324,55 @@ export default function HomePage() {
 
           {activeView === "overview" && (
             <>
+              {dashboard.proactive_decision && (
+                <section
+                  aria-label="Decisión prioritaria del mes"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/50 px-4 py-3 text-xs shadow-2xs"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#0052CC]" />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-[#0052CC] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+                          Decisión #1 del mes
+                        </span>
+                        <span className="font-semibold text-zinc-950">
+                          {dashboard.proactive_decision.title}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-zinc-600">
+                        {dashboard.proactive_decision.why_now} · Ahorro estimado:{" "}
+                        <strong className="font-semibold text-zinc-950 tabular-nums">
+                          {formatPEN(dashboard.proactive_decision.monthly_savings_pen)}/mes
+                        </strong>{" "}
+                        ({formatPEN(dashboard.proactive_decision.annual_savings_pen)}/año)
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleToggleAction(
+                        dashboard.proactive_decision!.action_id,
+                        !dashboard.proactive_decision!.approved
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                      dashboard.proactive_decision.approved
+                        ? "border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                        : "bg-zinc-950 text-white hover:bg-zinc-800"
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>
+                      {dashboard.proactive_decision.approved
+                        ? "Medida aprobada en web"
+                        : "Aprobar medida"}
+                    </span>
+                  </button>
+                </section>
+              )}
+
               <ExecutiveKpis
                 kpis={dashboard.current_kpis}
                 simulation={simulation}
@@ -289,8 +386,9 @@ export default function HomePage() {
                     monthly={dashboard.monthly_forensic}
                     current={dashboard.current_kpis}
                     hourly={dashboard.hourly_profile}
-                    forecast={dashboard.forecast_30d}
+                    forecast={simulation?.forecast_30d ?? dashboard.forecast_30d}
                     tc={tc}
+                    siteId={siteId}
                     onNavigateSimulator={() => setActiveView("simulator")}
                   />
                 </div>
@@ -303,6 +401,7 @@ export default function HomePage() {
                       setActiveView("infrastructure");
                     }}
                     onOpenSimulator={() => setActiveView("simulator")}
+                    onToggleAction={handleToggleAction}
                   />
                 </div>
               </div>
@@ -317,6 +416,10 @@ export default function HomePage() {
                 setActiveView("infrastructure");
               }}
               onNavigateSimulator={() => setActiveView("simulator")}
+              onOpenOnboard={() => {
+                setUploadTab("onboard");
+                setUploadOpen(true);
+              }}
             />
           )}
 
@@ -336,6 +439,7 @@ export default function HomePage() {
 
           {activeView === "simulator" && (
             <PeakShavingSim
+              activeSiteName={dashboard.site.branch}
               peakShavingKw={peakShavingKw}
               nightReductionPct={nightReductionPct}
               reactiveFixPct={reactiveFixPct}
@@ -358,6 +462,8 @@ export default function HomePage() {
         open={agentDrawerOpen}
         onClose={() => setAgentDrawerOpen(false)}
         tc={tc}
+        siteId={siteId}
+        siteName={dashboard.site.branch}
         selectedMonth={dashboard.selected_month}
         monthLabel={dashboard.current_kpis.label}
         onNavigateInfrastructure={() => {
@@ -372,6 +478,7 @@ export default function HomePage() {
 
       <PdfUploadModal
         open={uploadOpen}
+        defaultTab={uploadTab}
         tc={tc}
         onClose={() => setUploadOpen(false)}
         onSuccess={(nextDash, insight) => {
@@ -383,11 +490,20 @@ export default function HomePage() {
           setVoiceBadge(null);
           fetchPortfolio(tc, nextDash.selected_month).then(setPortfolio).catch(() => {});
         }}
+        onOnboardSuccess={(newSiteId, message) => {
+          setSiteId(newSiteId);
+          setBannerInsight(message);
+          setVoiceScript(null);
+          setVoiceBadge(null);
+          loadAll(tc, selectedMonth, newSiteId);
+        }}
       />
 
       <UnifilarModal
         open={unifilarOpen}
         siteName={dashboard.site.branch}
+        supplyId={dashboard.site.supply_id}
+        planAssetUrl={dashboard.plan_asset_url}
         areas={dashboard.business_areas}
         coveredPct={dashboard.current_kpis.covered_pct}
         unmeteredPct={dashboard.current_kpis.unmetered_pct}

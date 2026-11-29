@@ -19,6 +19,12 @@ from typing import Any
 import duckdb
 
 from app.core.config import settings
+from app.services.custom_sites import (
+    get_custom_plan_path,
+    get_custom_site,
+    load_approved_actions,
+    load_custom_sites,
+)
 
 if str(settings.root_dir) not in sys.path:
     sys.path.insert(0, str(settings.root_dir))
@@ -437,7 +443,7 @@ def _build_business_areas(
         if not c:
             return None
         cost = round(float(c["est_cost_pen"]) * extra_scale, 2)
-        night_kw = round(float(c["night_avg_kw"]) * extra_scale, 1)
+        night_kw = round(float(c["night_avg_kw"]) * scale, 1)
         bad_pf = 0 < float(c["avg_pf"]) < 0.85
         return {
             "id": cid,
@@ -448,43 +454,57 @@ def _build_business_areas(
             "technical_ref": c["dwg_code"],
         }
 
-    vent_c = by_id.get("ventilacion_mec")
-    vent_cost = round(float(vent_c["est_cost_pen"]) * scale, 2) if vent_c else 0.0
+    # Prorrateo exacto del presupuesto medido sobre la factura total del mes (cero desfase con no_medido)
+    covered_ratio = min(max(float(current_forensic["covered_pct"]) / 100.0, 0.0), 1.0)
+    measured_budget = round(total_bill * covered_ratio, 2)
+    unmetered_cost = round(total_bill - measured_budget, 2)
+
+    vent_c = by_id.get("tf_vm")
+    vent_kwh = float(vent_c["total_kwh"]) if vent_c else 0.0
     hvac_feeder = by_id.get("tg_tr2_hvac")
-    hvac_total = round(max(float(hvac_feeder["est_cost_pen"]) * scale - vent_cost, 0.0), 2) if hvac_feeder else 0.0
+    hvac_kwh = max((float(hvac_feeder["total_kwh"]) if hvac_feeder else 0.0) - vent_kwh, 0.0)
     alum_feeder = by_id.get("tg_tr1_alum")
-    alum_cost = round(float(alum_feeder["est_cost_pen"]) * scale, 2) if alum_feeder else 0.0
+    alum_kwh = float(alum_feeder["total_kwh"]) if alum_feeder else 0.0
     serv_feeder = by_id.get("tge_tr1")
-    serv_cost = round(float(serv_feeder["est_cost_pen"]) * scale, 2) if serv_feeder else 0.0
+    serv_kwh = float(serv_feeder["total_kwh"]) if serv_feeder else 0.0
 
-    sub_sum = hvac_total + alum_cost + vent_cost + serv_cost
-    unmetered_cost = round(max(total_bill - sub_sum, total_bill * (float(current_forensic["unmetered_pct"]) / 100.0)), 2)
+    measured_kwh_sum = max(hvac_kwh + alum_kwh + vent_kwh + serv_kwh, 1.0)
+    vent_cost = round(measured_budget * (vent_kwh / measured_kwh_sum), 2)
+    hvac_total = round(measured_budget * (hvac_kwh / measured_kwh_sum), 2)
+    alum_cost = round(measured_budget * (alum_kwh / measured_kwh_sum), 2)
+    serv_cost = round(max(measured_budget - vent_cost - hvac_total - alum_cost, 0.0), 2)
 
-    peak_save = round(float(current_forensic["desperdicio_picos_hp_pen"]) * peak_mult, 2)
-    illum_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * alum_share * night_mult, 2)
-    serv_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * (1.0 - alum_share) * night_mult, 2)
-    react_save = round(float(current_forensic["desperdicio_reactiva_pen"]) * react_mult, 2)
+    # Escala proporcional para los sub-equipos de modo que reflejen costo integral proporcional en S/
+    kwh_hfp = max(float(current_forensic["kwh_hfp_pen"]), 0.01)
+    equip_bill_mult = measured_budget / max(measured_kwh_sum * kwh_hfp, 1.0)
+
+    peak_save = round(float(current_forensic["desperdicio_picos_hp_pen"]), 2)
+    illum_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * alum_share, 2)
+    serv_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * (1.0 - alum_share), 2)
+    react_save = round(float(current_forensic["desperdicio_reactiva_pen"]), 2)
 
     areas = [
         {
             "area_id": "climatizacion",
             "name": "Aire Acondicionado y Frío",
-            "subtitle": "Chillers centrales, manejadoras y bombas de agua helada",
+            "subtitle": "Climatización central, manejadoras y bombas de agua helada",
             "cost_pen": hvac_total,
             "share_pct": round((hvac_total / total_bill) * 100.0, 1),
             "status": "warning",
-            "plain_headline": "Arranque simultáneo en hora punta eleva el cobro por potencia",
-            "plain_diagnosis": "Cuando los dos equipos principales coinciden entre las 6:00 p.m. y 11:00 p.m., se genera un pico de 15 minutos que encarece todo el mes.",
-            "plain_strategy": "Escalonar automáticamente el segundo enfriador 15–20 minutos en bloque crítico sin afectar la temperatura de tienda.",
+            "plain_headline": "Encendido simultáneo en horario nocturno comercial eleva la tarifa fija",
+            "plain_diagnosis": "Cuando los dos equipos centrales arrancan a la vez entre las 6:00 p.m. y 11:00 p.m., generan un pico de 15 minutos que encarece todo el recibo del mes.",
+            "plain_strategy": "Escalonar automáticamente el segundo enfriador 15–20 minutos en horario crítico sin afectar la temperatura de tienda.",
             "monthly_savings_pen": peak_save,
             "annual_savings_pen": round(peak_save * 12, 2),
             "technical_ref": "TG-TR2 / CHILL1 + CHILL2",
             "equipment_list": [x for x in [
-                _sub("chiller_1", "Enfriador Central 1", scale),
-                _sub("chiller_2", "Enfriador Central 2", scale),
-                _sub("umas_1", "Climatización Pisos (UMAs 1)", scale),
-                _sub("umas_2", "Climatización Pisos (UMAs 2)", scale),
-                _sub("bahs", "Bombas de Agua Helada", scale),
+                _sub("chiller_1", "Enfriador Central 1", equip_bill_mult),
+                _sub("chiller_2", "Enfriador Central 2", equip_bill_mult),
+                _sub("tf_umas_1", "Climatización Pisos (Manejadora 1)", equip_bill_mult),
+                _sub("tf_umas_2", "Climatización Pisos (Manejadora 2)", equip_bill_mult),
+                _sub("tf_bahs", "Bombas Secundarias Agua Helada", equip_bill_mult),
+                _sub("tf_bahp", "Bombas Primarias Agua Helada", equip_bill_mult),
+                _sub("subtd_tf_aa1", "Aire Acondicionado Complementario", equip_bill_mult),
             ] if x],
         },
         {
@@ -501,10 +521,10 @@ def _build_business_areas(
             "annual_savings_pen": round(illum_save * 12, 2),
             "technical_ref": "TG-TR1 / TD-A1..TD-A4",
             "equipment_list": [x for x in [
-                _sub("td_a2", "Iluminación Piso 2", night_mult * scale),
-                _sub("td_a1", "Iluminación Piso 1", night_mult * scale),
-                _sub("td_a3", "Iluminación Piso 3", night_mult * scale),
-                _sub("td_a4", "Iluminación Piso 4 y Áreas Comunes", night_mult * scale),
+                _sub("td_a2", "Iluminación Piso 2", equip_bill_mult),
+                _sub("td_a1", "Iluminación Piso 1", equip_bill_mult),
+                _sub("td_a3", "Iluminación Piso 3", equip_bill_mult),
+                _sub("td_a4", "Iluminación Piso 4 y Áreas Comunes", equip_bill_mult),
             ] if x],
         },
         {
@@ -515,13 +535,13 @@ def _build_business_areas(
             "share_pct": round((vent_cost / total_bill) * 100.0, 1),
             "status": "critical",
             "plain_headline": "Genera multa mensual por energía mal aprovechada (descalibración)",
-            "plain_diagnosis": "Opera de forma continua con muy baja eficiencia eléctrica, originando penalidades directas en la factura mensual.",
+            "plain_diagnosis": "Opera de forma continua con baja eficiencia eléctrica, originando penalidades directas en la factura mensual.",
             "plain_strategy": "Recalibrar equipo de compensación en cuarto eléctrico y apagar extracción no esencial en horario nocturno.",
             "monthly_savings_pen": react_save,
             "annual_savings_pen": round(react_save * 12, 2),
             "technical_ref": "TF-VM / TG-TR2",
             "equipment_list": [x for x in [
-                _sub("ventilacion_mec", "Extractores y Ventilación Mecánica", scale),
+                _sub("tf_vm", "Extractores y Ventilación Mecánica", equip_bill_mult),
             ] if x],
         },
         {
@@ -532,16 +552,14 @@ def _build_business_areas(
             "share_pct": round((serv_cost / total_bill) * 100.0, 1),
             "status": "warning",
             "plain_headline": "Cargas base nocturnas evitables al cierre de operación",
-            "plain_diagnosis": "Equipos auxiliares y vitrinas/servicios mantienen demanda nocturna por encima del mínimo operativo de madrugada.",
+            "plain_diagnosis": "Equipos auxiliares y servicios mantienen demanda nocturna por encima del mínimo operativo de madrugada.",
             "plain_strategy": "Apagar circuitos no críticos al cierre diario conservando únicamente servidores, cámaras y seguridad.",
             "monthly_savings_pen": serv_save,
             "annual_savings_pen": round(serv_save * 12, 2),
-            "technical_ref": "TGE-TR1 / TDF-FZ",
+            "technical_ref": "TGE-TR1 / TD-FE",
             "equipment_list": [x for x in [
-                _sub("td_f_fz", "Fuerza General y Estabilizados", night_mult * scale),
-                _sub("ascensores", "Ascensores de Tienda", scale),
-                _sub("escaleras_1", "Escaleras Mecánicas 1", scale),
-                _sub("ssee", "Cuarto Eléctrico y Cargas Base", scale),
+                _sub("td_fe", "Fuerza Estabilizada, Cajas y TI", equip_bill_mult),
+                _sub("tge_tr1", "Servicios Generales y Transporte Vertical", equip_bill_mult),
             ] if x],
         },
         {
@@ -549,18 +567,63 @@ def _build_business_areas(
             "name": "Otros equipos sin medidor individual",
             "subtitle": "Diferencia transparente contra medidor principal de facturación",
             "cost_pen": unmetered_cost,
-            "share_pct": round(float(current_forensic["unmetered_pct"]), 1),
+            "share_pct": round(100.0 - round((vent_cost / total_bill) * 100.0, 1) - round((hvac_total / total_bill) * 100.0, 1) - round((alum_cost / total_bill) * 100.0, 1) - round((serv_cost / total_bill) * 100.0, 1), 1),
             "status": "ok",
             "plain_headline": f"Representa el {current_forensic['unmetered_pct']}% restante de la factura total",
             "plain_diagnosis": "Corresponde a cargas menores o derivaciones sin sensor dedicado; Zeia las reporta explícitamente para garantizar cuadre exacto contra el recibo.",
             "plain_strategy": "Si la gerencia desea desagregarlo en piloto fase 2, se añade 1 medidor adicional en tablero secundario.",
             "monthly_savings_pen": 0.0,
             "annual_savings_pen": 0.0,
-            "technical_ref": "Cargas no sub-medidas (~16%)",
+            "technical_ref": f"Cargas no sub-medidas (~{current_forensic['unmetered_pct']}%)",
             "equipment_list": [],
         },
     ]
     return areas
+
+
+def compute_chain_projection(
+    monthly_savings_1_site: float,
+    num_sites: int,
+    audited_sites_count: int = 1,
+) -> dict[str, Any]:
+    """Proyección segmentada por arquetipos (20% Grande · 50% Estándar · 30% Compacto)."""
+    base_annual_1 = max(monthly_savings_1_site, 0.0) * 12.0
+    if num_sites <= 1:
+        annual_base = round(base_annual_1, 2)
+        return {
+            "num_sites": 1,
+            "audited_sites_count": audited_sites_count,
+            "modeled_sites_count": 0,
+            "annual_savings_pen": annual_base,
+            "annual_range_low_pen": round(annual_base * 0.85, 2),
+            "annual_range_high_pen": round(annual_base * 1.15, 2),
+            "archetype_mix": [
+                {"archetype": "Sede Base", "count": 1, "multiplier": 1.0, "annual_savings_pen": annual_base}
+            ],
+        }
+
+    n_grande = round(num_sites * 0.20)
+    n_compacto = round(num_sites * 0.30)
+    n_mediano = max(num_sites - n_grande - n_compacto, 0)
+
+    sav_grande = round(n_grande * base_annual_1 * 1.24, 2)
+    sav_mediano = round(n_mediano * base_annual_1 * 1.00, 2)
+    sav_compacto = round(n_compacto * base_annual_1 * 0.76, 2)
+    annual_base = round(sav_grande + sav_mediano + sav_compacto, 2)
+
+    return {
+        "num_sites": num_sites,
+        "audited_sites_count": min(audited_sites_count, num_sites),
+        "modeled_sites_count": max(num_sites - audited_sites_count, 0),
+        "annual_savings_pen": annual_base,
+        "annual_range_low_pen": round(annual_base * 0.78, 2),
+        "annual_range_high_pen": round(annual_base * 1.18, 2),
+        "archetype_mix": [
+            {"archetype": "Formato Grande (+24%)", "count": n_grande, "multiplier": 1.24, "annual_savings_pen": sav_grande},
+            {"archetype": "Formato Estándar (Base)", "count": n_mediano, "multiplier": 1.00, "annual_savings_pen": sav_mediano},
+            {"archetype": "Formato Compacto (-24%)", "count": n_compacto, "multiplier": 0.76, "annual_savings_pen": sav_compacto},
+        ],
+    }
 
 
 def _build_savings_ledger(
@@ -569,6 +632,7 @@ def _build_savings_ledger(
     alum_share: float,
     data_status: str,
     has_september: bool,
+    approved_map: dict[str, bool] | None = None,
 ) -> list[dict[str, Any]]:
     top_floor = next((f for f in floor_comparison if f["is_top_offender"]), None)
     floor_label = top_floor["floor_label"] if top_floor else "Piso 2"
@@ -580,13 +644,14 @@ def _build_savings_ledger(
     peak_pen = round(float(current_forensic["desperdicio_picos_hp_pen"]), 2)
     react_pen = round(float(current_forensic["desperdicio_reactiva_pen"]), 2)
     kw_hp = float(current_forensic["kw_hp_pen"])
+    approvals = approved_map or {}
 
     ledger = [
         {
             "action_id": "ACT_PEAK_CHILLERS",
             "area_id": "climatizacion",
             "area_name": "Aire Acondicionado y Frío",
-            "title": "Evitar encendido simultáneo de los 2 aires centrales en Hora Punta",
+            "title": "Evitar encendido simultáneo de los 2 aires centrales en horario crítico",
             "tariff_axis": "DEMANDA_HORA_PUNTA_15M",
             "tariff_badge": "Pico crítico 15 min (6–11 p.m.)",
             "event_impact_text": f"Evitar 1 solo pico de 15 min ahorra ~S/ {kw_hp:,.0f}/kW en toda la factura del mes",
@@ -595,6 +660,7 @@ def _build_savings_ledger(
             "annual_savings_pen": round(peak_pen * 12, 2),
             "technical_ref": "TG-TR2 / CHILL1+CHILL2",
             "data_status": data_status,
+            "approved": bool(approvals.get("ACT_PEAK_CHILLERS", False)),
         },
         {
             "action_id": "ACT_REACTIVA_VENT",
@@ -604,11 +670,12 @@ def _build_savings_ledger(
             "tariff_axis": "MULTA_ENERGIA_DESPERDICIADA",
             "tariff_badge": "Multa mensual evitable",
             "event_impact_text": f"Penalidad recurrente en recibo: S/ {react_pen:,.0f} todos los meses si no se corrige",
-            "automation_control": "Calibración de banco compensador + apagado de extracción no esencial tras el cierre",
+            "automation_control": "Calibración de equipo de compensación + apagado de extracción no esencial tras el cierre",
             "monthly_savings_pen": react_pen,
             "annual_savings_pen": round(react_pen * 12, 2),
             "technical_ref": "TF-VM / TG-TR2",
             "data_status": data_status,
+            "approved": bool(approvals.get("ACT_REACTIVA_VENT", False)),
         },
         {
             "action_id": "ACT_NOCTURNO_PISOS",
@@ -623,6 +690,7 @@ def _build_savings_ledger(
             "annual_savings_pen": round(illum_pen * 12, 2),
             "technical_ref": "TG-TR1 / TD-A2",
             "data_status": data_status,
+            "approved": bool(approvals.get("ACT_NOCTURNO_PISOS", False)),
         },
         {
             "action_id": "ACT_SERVICIOS_BASE",
@@ -635,8 +703,9 @@ def _build_savings_ledger(
             "automation_control": "Apagado escalonado de fuerza no esencial al cierre manteniendo TI, cámaras y frío crítico",
             "monthly_savings_pen": serv_pen,
             "annual_savings_pen": round(serv_pen * 12, 2),
-            "technical_ref": "TGE-TR1 / TDF-FZ",
+            "technical_ref": "TGE-TR1 / TD-FE",
             "data_status": data_status,
+            "approved": bool(approvals.get("ACT_SERVICIOS_BASE", False)),
         },
     ]
     ledger.sort(key=lambda x: -x["monthly_savings_pen"])
@@ -808,36 +877,106 @@ def get_dashboard_payload(
         )
     )
 
-    forecast = compute_forecast_30d(invoices, tc_val)
+    custom_site = get_custom_site(site_id)
+    custom_sites = load_custom_sites()
 
-    profile = SIMULATED_SITES_CATALOG.get(site_id, SIMULATED_SITES_CATALOG["salaverry"])
-    scale = float(profile["scale"])
-    night_mult = float(profile["night_mult"])
-    peak_mult = float(profile["peak_mult"])
-    react_mult = float(profile["react_mult"])
-    is_sim = bool(profile["is_simulated"])
-    data_status = str(profile["data_status"])
+    if custom_site:
+        scale = float(custom_site["scale_vs_salaverry"])
+        night_mult = scale
+        peak_mult = scale
+        react_mult = max(float(custom_site["reactive_pen"]) / max(float(current_forensic["desperdicio_reactiva_pen"]), 1.0), scale * 0.85)
+        is_sim = False
+        data_status = str(custom_site["source_badge"])
+        resolved_site_id = str(custom_site["site_id"])
+        profile_name = str(custom_site["name"])
+        contracted_kw = round(686 * scale)
+        supply_label = f"AUD-{custom_site['supplier'][:6].upper()}"
+    else:
+        profile = SIMULATED_SITES_CATALOG.get(site_id, SIMULATED_SITES_CATALOG["salaverry"])
+        scale = float(profile["scale"])
+        night_mult = float(profile["night_mult"])
+        peak_mult = float(profile["peak_mult"])
+        react_mult = float(profile["react_mult"])
+        is_sim = bool(profile["is_simulated"])
+        data_status = str(profile["data_status"])
+        resolved_site_id = str(profile["site_id"])
+        profile_name = str(profile["name"])
+        contracted_kw = profile["contracted_kw"]
+        supply_label = f"SIMULADO-{profile['site_id'].replace('sim_', '').upper()}"
 
     site_meta = dict(load_topology()["site"])
-    if is_sim:
-        site_meta["branch"] = profile["name"]
-        site_meta["supply_id"] = f"SIMULADO-{profile['site_id'].replace('sim_', '').upper()}"
-        site_meta["contracted_power_hp_kw"] = profile["contracted_kw"]
+    if resolved_site_id != "salaverry":
+        site_meta["branch"] = profile_name
+        site_meta["supply_id"] = supply_label
+        site_meta["contracted_power_hp_kw"] = contracted_kw
 
-        scaled_kpis = dict(current_forensic)
-        scaled_kpis["total_bill_pen"] = round(current_forensic["total_bill_pen"] * scale, 2)
-        scaled_kpis["base_operativa_pen"] = round(current_forensic["base_operativa_pen"] * scale, 2)
-        scaled_kpis["efecto_mercado_pen"] = round(current_forensic["efecto_mercado_pen"] * scale, 2)
-        scaled_kpis["desperdicio_nocturno_pen"] = round(current_forensic["desperdicio_nocturno_pen"] * night_mult, 2)
-        scaled_kpis["desperdicio_picos_hp_pen"] = round(current_forensic["desperdicio_picos_hp_pen"] * peak_mult, 2)
-        scaled_kpis["desperdicio_reactiva_pen"] = round(current_forensic["desperdicio_reactiva_pen"] * react_mult, 2)
-        scaled_kpis["desperdicio_total_pen"] = round(
-            scaled_kpis["desperdicio_nocturno_pen"]
-            + scaled_kpis["desperdicio_picos_hp_pen"]
-            + scaled_kpis["desperdicio_reactiva_pen"],
+        def _scale_forensic(f_row: dict[str, Any]) -> dict[str, Any]:
+            r = dict(f_row)
+            if custom_site and f_row["ym"] == selected_ym:
+                r["total_bill_pen"] = float(custom_site["total_pen"])
+                r["medidor_kwh"] = float(custom_site["energy_kwh"])
+                r["desperdicio_reactiva_pen"] = float(custom_site["reactive_pen"])
+            else:
+                r["total_bill_pen"] = round(f_row["total_bill_pen"] * scale, 2)
+                r["medidor_kwh"] = round(f_row["medidor_kwh"] * scale, 0)
+                r["desperdicio_reactiva_pen"] = round(f_row["desperdicio_reactiva_pen"] * react_mult, 2)
+
+            r["base_operativa_pen"] = round(f_row["base_operativa_pen"] * scale, 2)
+            r["efecto_mercado_pen"] = round(f_row["efecto_mercado_pen"] * scale, 2)
+            r["desperdicio_nocturno_pen"] = round(f_row["desperdicio_nocturno_pen"] * night_mult, 2)
+            r["desperdicio_picos_hp_pen"] = round(f_row["desperdicio_picos_hp_pen"] * peak_mult, 2)
+            r["desperdicio_total_pen"] = round(
+                r["desperdicio_nocturno_pen"] + r["desperdicio_picos_hp_pen"] + r["desperdicio_reactiva_pen"],
+                2,
+            )
+            r["sum3_kwh"] = round(r["medidor_kwh"] * (float(f_row["covered_pct"]) / 100.0), 0)
+            r["unmetered_kwh"] = round(max(r["medidor_kwh"] - r["sum3_kwh"], 0.0), 0)
+            r["demanda_coincidente_kw"] = round(f_row["demanda_coincidente_kw"] * scale, 1)
+            return r
+
+        monthly_forensic = [_scale_forensic(m) for m in monthly_forensic]
+        current_forensic = next(m for m in monthly_forensic if m["ym"] == selected_ym)
+
+        hourly_profile = [
+            {
+                **h,
+                "hvac_kw": round(h["hvac_kw"] * scale, 1),
+                "tg_tr1_kw": round(h["tg_tr1_kw"] * scale, 1),
+                "tge_tr1_kw": round(h["tge_tr1_kw"] * scale, 1),
+                "total_kw": round(h["total_kw"] * scale, 1),
+            }
+            for h in hourly_profile
+        ]
+
+    # Forecast a 30 días activo con los controles recomendados (> S/ 0 ahorro proyectado) y escalado por sede
+    forecast = compute_forecast_30d(
+        invoices,
+        tc_val,
+        peak_shaving_kw=45.0,
+        night_reduction_pct=75.0,
+        reactive_fix_pct=100.0,
+        target_monthly_savings_pen=float(current_forensic["desperdicio_total_pen"]),
+    )
+    if resolved_site_id != "salaverry":
+        forecast["projected_30d_pen"] = round(float(current_forensic["total_bill_pen"]), 2)
+        forecast["optimized_30d_pen"] = round(
+            max(float(current_forensic["total_bill_pen"]) - float(current_forensic["desperdicio_total_pen"]), 0.0),
             2,
         )
-        current_forensic = scaled_kpis
+        forecast["projected_savings_30d_pen"] = round(float(current_forensic["desperdicio_total_pen"]), 2)
+        forecast["series"] = [
+            {
+                **pt,
+                "baseline_kwh": round(pt["baseline_kwh"] * scale, 0),
+                "optimized_kwh": round(pt["optimized_kwh"] * scale, 0),
+                "baseline_cum_pen": round(pt["baseline_cum_pen"] * scale, 0),
+                "optimized_cum_pen": round(
+                    max(pt["baseline_cum_pen"] * scale - float(current_forensic["desperdicio_total_pen"]) * (pt["day"] / 30.0), 0.0),
+                    0,
+                ),
+            }
+            for pt in forecast["series"]
+        ]
 
     floor_comparison = _build_floor_comparison(pareto_circuits, has_september, night_mult=night_mult)
     business_areas = _build_business_areas(
@@ -849,14 +988,66 @@ def get_dashboard_payload(
         peak_mult=peak_mult,
         react_mult=react_mult,
     )
+    approved_map = load_approved_actions().get(resolved_site_id, {})
     savings_ledger = _build_savings_ledger(
-        current_forensic, floor_comparison, alum_share, data_status, has_september
+        current_forensic,
+        floor_comparison,
+        alum_share,
+        data_status,
+        has_september,
+        approved_map=approved_map,
     )
 
+    top_action = savings_ledger[0] if savings_ledger else None
+    proactive_decision = (
+        {
+            "action_id": top_action["action_id"],
+            "title": top_action["title"],
+            "area_name": top_action["area_name"],
+            "monthly_savings_pen": top_action["monthly_savings_pen"],
+            "annual_savings_pen": top_action["annual_savings_pen"],
+            "why_now": top_action["event_impact_text"],
+            "automation_control": top_action["automation_control"],
+            "approved": top_action["approved"],
+        }
+        if top_action
+        else None
+    )
+
+    # URL dinámica de plano (cero 404 en consola del navegador)
+    plan_asset_url: str | None = None
+    if custom_site and get_custom_plan_path(resolved_site_id):
+        plan_asset_url = f"/api/sites/{resolved_site_id}/plan"
+    elif resolved_site_id == "salaverry" and (settings.root_dir / "frontend" / "public" / "unifilar_salaverry.png").exists():
+        plan_asset_url = "/unifilar_salaverry.png"
+
+    available_sites = [
+        {
+            "site_id": sid,
+            "name": cfg["name"],
+            "data_status": cfg["data_status"],
+            "is_simulated": cfg["is_simulated"],
+            "archetype_label": "Formato Estándar",
+        }
+        for sid, cfg in SIMULATED_SITES_CATALOG.items()
+    ] + [
+        {
+            "site_id": cs["site_id"],
+            "name": cs["name"],
+            "data_status": cs["source_badge"],
+            "is_simulated": False,
+            "archetype_label": cs.get("archetype_label", "Formato Estándar"),
+        }
+        for cs in custom_sites
+    ]
+
     return {
-        "site_id": profile["site_id"],
+        "site_id": resolved_site_id,
         "data_status": data_status,
         "is_simulated": is_sim,
+        "plan_asset_url": plan_asset_url,
+        "proactive_decision": proactive_decision,
+        "available_sites": available_sites,
         "site": site_meta,
         "exchange_rate": tc_val,
         "selected_month": selected_ym,
@@ -875,9 +1066,10 @@ def get_dashboard_payload(
 
 
 def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> dict[str, Any]:
-    """Devuelve ranking multi-sede con separación estricta entre Sede Salaverry AUDITADA y sedes SIMULADAS."""
+    """Devuelve ranking multi-sede con separación estricta entre sedes AUDITADAS y SIMULADAS."""
     base_dash = get_dashboard_payload(tc=tc, month=month, site_id="salaverry")
     base_k = base_dash["current_kpis"]
+    custom_sites = load_custom_sites()
     sites = []
 
     for sid, cfg in SIMULATED_SITES_CATALOG.items():
@@ -916,24 +1108,59 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> 
             }
         )
 
-    # Ranking por excepción: mayor desperdicio evitable mensual arriba
+    for cs in custom_sites:
+        scale = float(cs["scale_vs_salaverry"])
+        bill = float(cs["total_pen"])
+        night_w = round(float(base_k["desperdicio_nocturno_pen"]) * scale, 2)
+        peak_w = round(float(base_k["desperdicio_picos_hp_pen"]) * scale, 2)
+        react_w = float(cs["reactive_pen"])
+        waste = round(night_w + peak_w + react_w, 2)
+        sites.append(
+            {
+                "site_id": cs["site_id"],
+                "name": cs["name"],
+                "city": cs["district"],
+                "format": cs.get("archetype_label", "Formato Estándar"),
+                "data_status": cs["source_badge"],
+                "is_simulated": False,
+                "monthly_bill_pen": bill,
+                "recoverable_waste_monthly_pen": waste,
+                "recoverable_waste_annual_pen": round(waste * 12, 2),
+                "night_waste_pen": night_w,
+                "peak_waste_pen": peak_w,
+                "reactive_waste_pen": react_w,
+                "waste_pct_of_bill": round((waste / bill) * 100.0, 1) if bill else 0.0,
+                "covered_pct": 84.0 if cs.get("has_plan") else 78.0,
+                "top_issue": f"Incorporada desde recibo {cs['supplier']} ({cs['month_label']})",
+            }
+        )
+
     sites.sort(key=lambda s: (-s["recoverable_waste_monthly_pen"], 0 if not s["is_simulated"] else 1))
     salaverry_waste = float(base_k["desperdicio_total_pen"])
+    audited_count = 1 + len(custom_sites)
+    chain_300 = compute_chain_projection(
+        monthly_savings_1_site=salaverry_waste,
+        num_sites=300,
+        audited_sites_count=audited_count,
+    )
     return {
         "month": base_dash["selected_month"],
         "month_label": base_k["label"],
         "exchange_rate": base_dash["exchange_rate"],
         "disclaimer": (
-            "Sede Salaverry presenta cifras 100% AUDITADAS de recibos Kallpa y telemetría 15-min real. "
-            "Las 5 sedes adicionales son perfiles SIMULADOS de referencia multi-sede para demostrar el ranking de red."
+            "Sede Salaverry y las sedes incorporadas por recibo muestran cifras AUDITADAS. "
+            "Las 5 sedes de referencia son perfiles MODELADOS según formato de tienda hasta cargar sus recibos reales."
         ),
         "portfolio_kpis": {
-            "audited_sites": 1,
-            "simulated_preview_sites": len(sites) - 1,
+            "audited_sites": audited_count,
+            "simulated_preview_sites": len(SIMULATED_SITES_CATALOG) - 1,
             "chain_scale_reference": 300,
             "salaverry_monthly_waste_pen": round(salaverry_waste, 2),
             "salaverry_annual_savings_pen": round(salaverry_waste * 12, 2),
-            "projected_300_annual_savings_pen": round(salaverry_waste * 12 * 300, 2),
+            "projected_300_annual_savings_pen": chain_300["annual_savings_pen"],
+            "projected_300_low_pen": chain_300["annual_range_low_pen"],
+            "projected_300_high_pen": chain_300["annual_range_high_pen"],
+            "archetype_mix": chain_300["archetype_mix"],
         },
         "sites": sites,
     }
@@ -942,17 +1169,33 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> 
 def get_peak_guard_replay(
     episode: str = "2026-07-25",
     tc: float | None = None,
+    site_id: str = "salaverry",
 ) -> dict[str, Any]:
-    """Genera el replay 15-min real de episodios de coincidencia de aires centrales en Hora Punta."""
+    """Genera el replay 15-min real de episodios de coincidencia de aires centrales en horario crítico."""
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
+    invoices = load_active_invoices()
+    has_september = any(i["ym"] == "2026-09" for i in invoices)
+
     allowed = {
         "2026-07-25": "25 de Julio 2026 (6:15–6:45 p.m.)",
         "2026-07-03": "03 de Julio 2026 (6:30–8:15 p.m.)",
-        "2026-09-15": "15 de Setiembre 2026 (6:45–7:30 p.m.)",
     }
+    if has_september:
+        allowed["2026-09-15"] = "15 de Setiembre 2026 (6:45–7:30 p.m.)"
+
     ep_date = episode if episode in allowed else "2026-07-25"
 
-    invoices = load_active_invoices()
+    custom_site = get_custom_site(site_id)
+    if custom_site:
+        scale = float(custom_site["scale_vs_salaverry"])
+        peak_mult = scale
+        site_name = str(custom_site["name"])
+    else:
+        cfg = SIMULATED_SITES_CATALOG.get(site_id, SIMULATED_SITES_CATALOG["salaverry"])
+        scale = float(cfg["scale"])
+        peak_mult = float(cfg["peak_mult"])
+        site_name = str(cfg["name"])
+
     all_path = settings.data_bronze / "invoices_all.json"
     all_invs = json.loads(all_path.read_text(encoding="utf-8")) if all_path.exists() else invoices
     target_ym = "2026-09" if ep_date == "2026-09-15" else "2026-07"
@@ -977,15 +1220,20 @@ def get_peak_guard_replay(
         """
     ).fetchall()
 
-    cap_kw = 415.0 if ep_date == "2026-09-15" else 465.0
+    cap_kw = round((415.0 if ep_date == "2026-09-15" else 465.0) * scale, 1)
     ch1_min = 60.0 if ep_date == "2026-09-15" else 80.0
     series = []
     max_real_hp = 0.0
     max_guard_hp = 0.0
     for r in rows:
-        hhmm, sum3, hvac, ch1, ch2, alum = r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])
+        hhmm = r[0]
+        sum3 = round(float(r[1]) * scale, 1)
+        hvac = round(float(r[2]) * scale, 1)
+        ch1 = round(float(r[3]) * scale, 1)
+        ch2 = round(float(r[4]) * scale, 1)
+        alum = round(float(r[5]) * scale, 1)
         is_hp_slot = "18:00" <= hhmm <= "20:45"
-        if is_hp_slot and sum3 > cap_kw and ch1 > ch1_min and ch2 > 40:
+        if is_hp_slot and sum3 > cap_kw and float(r[3]) > ch1_min and float(r[4]) > 40:
             guarded = round(min(sum3 - max(ch2 * 0.72, sum3 - cap_kw), cap_kw), 1)
         else:
             guarded = sum3
@@ -1004,34 +1252,36 @@ def get_peak_guard_replay(
             }
         )
 
-    kw_shaved = round(max(max_real_hp - max_guard_hp, 0.0), 1)
+    kw_shaved = round(max(max_real_hp - max_guard_hp, 0.0) * (peak_mult / max(scale, 0.01)), 1)
     savings_pen = round(kw_shaved * kw_hp_pen, 2)
 
     if ep_date == "2026-07-25":
         timeline = [
-            {"time": "18:02", "stage": "Detección", "detail": "Aire central 1 en alta carga (149 kW) justo antes del arranque simultáneo del equipo 2."},
-            {"time": "18:05", "stage": "Predicción", "detail": f"Zeia proyecta cruce del límite de {cap_kw:.0f} kW en la ventana crítica 6:15–6:45 p.m."},
+            {"time": "18:02", "stage": "Detección", "detail": f"Aire central 1 en alta carga en {site_name} justo antes del arranque simultáneo del equipo 2."},
+            {"time": "18:05", "stage": "Predicción", "detail": f"Zeia proyecta cruce de la meta operativa ({cap_kw:.0f} kW) en la ventana crítica 6:15–6:45 p.m."},
             {"time": "18:08", "stage": "Control Automático", "detail": "Escalonamiento automático del segundo aire central manteniendo el confort en tienda."},
-            {"time": "18:30", "stage": "Ahorro Logrado", "detail": f"Demanda contenida en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
+            {"time": "18:30", "stage": "Ahorro Logrado", "detail": f"Pico contenido a {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
         ]
     elif ep_date == "2026-07-03":
         timeline = [
-            {"time": "18:15", "stage": "Detección", "detail": "Los dos aires centrales operan en paralelo antes de la hora pico nocturna."},
-            {"time": "18:20", "stage": "Predicción", "detail": "La tienda sube hacia 519–527 kW (disparó el récord cobrado de 601 kW en julio)."},
+            {"time": "18:15", "stage": "Detección", "detail": f"Los dos aires centrales de {site_name} operan en paralelo antes del pico nocturno."},
+            {"time": "18:20", "stage": "Predicción", "detail": f"La sede escala por encima del límite eficiente de {cap_kw:.0f} kW."},
             {"time": "18:22", "stage": "Control Automático", "detail": "Turnado automático del segundo enfriador por 30 minutos sin afectar a los clientes."},
-            {"time": "20:00", "stage": "Ahorro Logrado", "detail": f"Demanda contenida en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
+            {"time": "20:00", "stage": "Ahorro Logrado", "detail": f"Pico contenido a {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
         ]
     else:
         timeline = [
-            {"time": "18:45", "stage": "Detección", "detail": "Segundo enfriador entra en paralelo (78 kW adicionales) durante el horario tarifario caro."},
+            {"time": "18:45", "stage": "Detección", "detail": f"Segundo enfriador en {site_name} entra en paralelo durante el horario tarifario caro."},
             {"time": "19:00", "stage": "Predicción", "detail": f"Rampa alcanza {max_real_hp:.1f} kW por encima de la meta eficiente de {cap_kw:.0f} kW en setiembre."},
             {"time": "19:05", "stage": "Control Automático", "detail": "Zeia regula secuencialmente la climatización por bloques de 15 minutos."},
             {"time": "19:30", "stage": "Ahorro Logrado", "detail": f"Pico reducido a {max_guard_hp:.1f} kW (-{kw_shaved} kW): S/ {savings_pen:,.0f} recuperados en la factura de setiembre."},
         ]
 
     return {
+        "site_id": site_id,
         "episode": ep_date,
         "title": allowed[ep_date],
+        "available_episodes": [{"id": k, "title": v} for k, v in allowed.items()],
         "cap_kw": cap_kw,
         "peak_real_kw": round(max_real_hp, 1),
         "peak_guarded_kw": round(max_guard_hp, 1),

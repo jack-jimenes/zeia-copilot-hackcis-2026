@@ -1,4 +1,4 @@
-"""Herramientas reales (Function Calling) sobre DuckDB Gold/Silver para el Copiloto Agéntico."""
+"""Herramientas verificables para el Copiloto Ejecutivo."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import duckdb
 from app.core.config import settings
 from app.services.analytics import (
     _month_telemetry,
-    compute_forensic_breakdown,
     get_dashboard_payload,
     load_active_invoices,
 )
@@ -20,12 +19,13 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "get_monthly_forensic",
-        "description": "Consulta DuckDB y los recibos Kallpa para obtener la factura en soles, el Efecto Mercado externo, el Desperdicio 100% recuperable y la cobertura sub-medida de un mes (ej. '2026-08' o '2026-09').",
+        "description": "Obtiene la factura en soles, el alza externa de tarifa, el ahorro 100% recuperable y la cobertura por áreas de una sede y mes.",
         "parameters": {
             "type": "object",
             "properties": {
                 "month": {"type": "string", "description": "Mes en formato YYYY-MM (ej. 2026-08, 2026-09, 2026-07)"},
-                "tc": {"type": "number", "description": "Tipo de cambio S/ por US$ (default 3.75)"},
+                "tc": {"type": "number", "description": "Tipo de cambio referencial S/ por US$ (default 3.75)"},
+                "site_id": {"type": "string", "description": "Identificador de la sede activa (ej. salaverry, sim_jockey)"},
             },
             "required": ["month"],
         },
@@ -33,12 +33,13 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "query_circuit_metrics",
-        "description": "Consulta DuckDB (pareto_circuits.parquet) para obtener consumo kWh, costo en Soles, potencia nocturna (kW), pico en Hora Punta y factor de potencia de un tablero o circuito específico (ej. 'chiller', 'td-a2', 'tf-vm', 'td-fe', 'alumbrado').",
+        "description": "Consulta el consumo, costo en soles y gasto nocturno de una zona o equipo de tienda (ej. 'chiller', 'td-a2', 'tf-vm', 'td-fe', 'alumbrado').",
         "parameters": {
             "type": "object",
             "properties": {
-                "circuit_query": {"type": "string", "description": "Nombre o código del circuito/tablero (ej. 'chiller', 'td-a2', 'tf-vm', 'td-fe', 'hvac')"},
-                "month": {"type": "string", "description": "Mes YYYY-MM opcional; si se omite usa el último mes activo"},
+                "circuit_query": {"type": "string", "description": "Área o equipo a consultar"},
+                "month": {"type": "string", "description": "Mes YYYY-MM opcional"},
+                "site_id": {"type": "string", "description": "Identificador de la sede activa"},
             },
             "required": ["circuit_query"],
         },
@@ -46,28 +47,30 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "get_peak_and_night_incidents",
-        "description": "Consulta anomalías reales en DuckDB diferenciando PROBLEMAS SISTÉMICOS mensuales de INCIDENCIAS PUNTUALES (como arranques simultáneos de chillers en julio o luces encendidas toda la madrugada).",
+        "description": "Consulta incidencias diferenciando patrones mensuales recurrentes (SISTEMICO) de eventos puntuales diarios (PUNTUAL).",
         "parameters": {
             "type": "object",
             "properties": {
                 "category": {"type": "string", "description": "Filtrar por 'SISTEMICO', 'PUNTUAL' o 'ALL'"},
                 "month": {"type": "string", "description": "Mes YYYY-MM activo"},
+                "site_id": {"type": "string", "description": "Identificador de la sede activa"},
             },
         },
     },
     {
         "type": "function",
         "name": "simulate_executive_savings",
-        "description": "Calcula ahorros mensuales, anuales, multi-sede y payback al simular recorte de picos en Hora Punta (kW), reducción nocturna (%) y corrección de multa reactiva (%).",
+        "description": "Calcula ahorros mensuales, anuales por arquetipos y despliegue multi-sede (1-300 locales) al simular medidas de control.",
         "parameters": {
             "type": "object",
             "properties": {
-                "peak_shaving_kw": {"type": "number", "description": "kW a recortar en Hora Punta (0-120)"},
-                "night_reduction_pct": {"type": "number", "description": "% reducción consumo nocturno (0-100)"},
-                "reactive_fix_pct": {"type": "number", "description": "% corrección de multa reactiva (0-100)"},
-                "num_sites": {"type": "integer", "description": "Cantidad de tiendas/sedes (1-150)"},
+                "peak_shaving_kw": {"type": "number", "description": "kW de recorte de picos en horario crítico (0-120)"},
+                "night_reduction_pct": {"type": "number", "description": "% reducción de luces y cargas nocturnas (0-100)"},
+                "reactive_fix_pct": {"type": "number", "description": "% corrección de multa por ventilación descalibrada (0-100)"},
+                "num_sites": {"type": "integer", "description": "Cantidad de locales (1-300)"},
                 "month": {"type": "string", "description": "Mes YYYY-MM base"},
                 "tc": {"type": "number", "description": "Tipo de cambio S/ por US$"},
+                "site_id": {"type": "string", "description": "Identificador de la sede base"},
             },
             "required": ["peak_shaving_kw", "night_reduction_pct", "reactive_fix_pct"],
         },
@@ -80,20 +83,24 @@ def execute_tool(
     args: dict[str, Any],
     default_tc: float,
     default_month: str,
+    default_site_id: str = "salaverry",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Ejecuta una herramienta verificable contra DuckDB y retorna (resultado, trace_entry)."""
+    """Ejecuta una herramienta verificable contra registros auditados de la sede activa."""
     t0 = time.perf_counter()
     tc = float(args.get("tc") or default_tc)
     month = str(args.get("month") or default_month)
+    site_id = str(args.get("site_id") or default_site_id)
 
     if name == "get_monthly_forensic":
-        invoices = load_active_invoices()
-        base_inv = invoices[0]
-        inv = next((i for i in invoices if i["ym"] == month), invoices[-1])
-        tele = _month_telemetry(inv["ym"])
-        res = compute_forensic_breakdown(inv, base_inv, tele, tc)
-        source = "data/gold/monthly_metrics.parquet + invoices_active.json"
-        agent = "Agente Auditor Financiero"
+        dash = get_dashboard_payload(tc=tc, month=month, site_id=site_id)
+        res = {
+            "site_id": dash["site_id"],
+            "site_name": dash["site"]["branch"],
+            "data_status": dash["data_status"],
+            **dash["current_kpis"],
+        }
+        source = "Facturación y balance por áreas"
+        agent = "Auditor Financiero"
 
     elif name == "query_circuit_metrics":
         q = str(args.get("circuit_query") or "").strip().lower()
@@ -115,34 +122,33 @@ def execute_tool(
             [tele_ym, f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"],
         ).fetchall()
         res = {
+            "site_id": site_id,
             "ym": tele_ym,
             "query": q,
             "matches": [
                 {
                     "circuit_id": r[0],
                     "friendly_name": r[1],
-                    "dwg_code": r[2],
                     "area_negocio": r[3],
-                    "level": r[4],
                     "total_kwh": float(r[5]),
                     "night_avg_kw": float(r[6] or 0.0),
                     "night_kwh": float(r[7]),
                     "peak_hp_kw": float(r[8]),
-                    "avg_pf": float(r[9] or 1.0),
                 }
                 for r in rows
             ],
         }
-        source = "data/gold/pareto_circuits.parquet (DuckDB)"
-        agent = "Agente Topología Unifilar"
+        source = "Mapeo por zonas de tienda"
+        agent = "Mapeo de Áreas"
 
     elif name == "get_peak_and_night_incidents":
         cat = str(args.get("category") or "ALL").upper()
-        dash = get_dashboard_payload(tc=tc, month=month)
+        dash = get_dashboard_payload(tc=tc, month=month, site_id=site_id)
         anoms = dash["anomalies"]
         if cat in ("SISTEMICO", "PUNTUAL"):
             anoms = [a for a in anoms if a["category"] == cat]
         res = {
+            "site_id": dash["site_id"],
             "month": dash["selected_month"],
             "has_september": dash["has_september"],
             "incidents": [
@@ -150,7 +156,6 @@ def execute_tool(
                     "id": a["anomaly_id"],
                     "category": a["category"],
                     "billing_scope": a["billing_scope"],
-                    "dwg_code": a["dwg_code"],
                     "event_date": a["event_date"],
                     "est_impact_pen": a["est_impact_pen"],
                     "title": a["title"],
@@ -158,8 +163,8 @@ def execute_tool(
                 for a in anoms[:6]
             ],
         }
-        source = "data/gold/anomalies.parquet (DuckDB)"
-        agent = "Agente Detector Anomalías"
+        source = "Registro de hallazgos operativos"
+        agent = "Detector de Anomalías"
 
     elif name == "simulate_executive_savings":
         sim = run_simulation(
@@ -169,17 +174,19 @@ def execute_tool(
             night_reduction_pct=float(args.get("night_reduction_pct", 80.0)),
             reactive_fix_pct=float(args.get("reactive_fix_pct", 100.0)),
             num_sites=int(args.get("num_sites", 10)),
+            site_id=site_id,
         )
         res = {
+            "site_id": sim["site_id"],
             "breakdown_1_site": sim["breakdown_1_site"],
             "multi_site": sim["multi_site"],
             "assumptions": sim["assumptions"],
         }
-        source = "Motor Tarifario Kallpa + Simulador"
-        agent = "Agente Simulador Financiero"
+        source = "Modelo tarifario y arquetipos"
+        agent = "Simulador Financiero"
 
     else:
-        res = {"error": f"Tool desconocida: {name}"}
+        res = {"error": f"Herramienta no reconocida: {name}"}
         source = "none"
         agent = "Sistema"
 

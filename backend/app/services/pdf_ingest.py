@@ -1,4 +1,4 @@
-"""Servicio de ingesta automática en vivo de recibos PDF (Bronze -> Silver -> Gold -> Agente)."""
+"""Servicio de ingesta automática en vivo de recibos PDF con trazabilidad por etapas."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.services.analytics import get_dashboard_payload, load_active_invoices
+from app.services.custom_sites import reset_custom_state
 
 if str(settings.root_dir) not in sys.path:
     sys.path.insert(0, str(settings.root_dir))
@@ -29,16 +30,18 @@ def _save_active_invoices(invoices: list[dict[str, Any]]) -> None:
 
 
 def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None) -> dict[str, Any]:
-    """Ejecuta el flujo Medallón en vivo al subir un recibo Kallpa PDF."""
+    """Procesa un recibo PDF mensual y actualiza el panel ejecutivo."""
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
 
-    # 1. BRONZE: Parseo estructurado
+    # 1. Lectura estructurada del recibo
     try:
         parsed = parse_kallpa_pdf(file_bytes, filename=filename)
     except Exception as exc:
-        raise ValueError(f"PDF inválido o no corresponde al formato Kallpa Generación: {exc}") from exc
+        raise ValueError(
+            "El documento no corresponde a un recibo válido o no contiene los datos de facturación requeridos."
+        ) from exc
 
-    # 2. SILVER + 3. GOLD: Actualizar lista bajo lock atómico sin duplicar ym
+    # 2. Guardado atómico sin duplicar mes
     with _INVOICE_LOCK:
         invoices = [inv for inv in load_active_invoices() if inv["ym"] != parsed["ym"]]
         invoices.append(parsed)
@@ -47,33 +50,31 @@ def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None
     dashboard = get_dashboard_payload(tc=tc_val, month=parsed["ym"])
     k = dashboard["current_kpis"]
 
-    # 4. AGENTE: Insight ejecutivo automático sobre el mes recién ingerido
+    # 3. Síntesis ejecutiva sin jerga técnica
     agent_insight = (
-        f"Recibo {parsed['label']} procesado: Factura total S/ {k['total_bill_pen']:,.2f} "
-        f"(US$ {parsed['total_usd']:,.2f} + S/ {parsed['total_pen']:,.2f}). "
-        f"La tarifa efectiva en Hora Punta subió a US$ {parsed['pu_efectivo_hp_usd_mwh']:.2f}/MWh "
-        f"(vs US$ 38.59 en abril), explicando S/ {k['efecto_mercado_pen']:,.2f} de alza tarifaria externa "
-        f"pese a reducir consumo en MWh. Se detectaron S/ {k['desperdicio_total_pen']:,.2f}/mes en desperdicio 100% recuperable."
+        f"Recibo de {parsed['label']} procesado: factura total de S/ {k['total_bill_pen']:,.2f}. "
+        f"El alza externa de tarifa explica S/ {k['efecto_mercado_pen']:,.2f} frente a abril pese a menor volumen consumido, "
+        f"y se detectaron S/ {k['desperdicio_total_pen']:,.2f}/mes en desperdicio recuperable dentro de la tienda."
     )
 
     pipeline_steps = [
         {
-            "stage": "Bronze",
+            "stage": "Lectura de recibo",
             "status": "done",
-            "detail": f"PDF '{filename}' extraído: {parsed['mes']} · Suministro {parsed['suministro']} · Medidor {parsed['medidor_kwh']:,.0f} kWh.",
+            "detail": f"Archivo '{filename}' validado: {parsed['mes']} · Suministro {parsed['suministro']}.",
         },
         {
-            "stage": "Silver",
+            "stage": "Cruce por zonas",
             "status": "done",
-            "detail": f"Cruce con telemetría DuckDB (15-min): cobertura sub-medición {k['covered_pct']}% + {k['unmetered_pct']}% resto de sede.",
+            "detail": f"Consumo desagregado: {k['covered_pct']}% medido por área + {k['unmetered_pct']}% resto de sede.",
         },
         {
-            "stage": "Gold",
+            "stage": "Cálculo de ahorro",
             "status": "done",
-            "detail": f"Recálculo forense y Forecast 30d actualizados (TC S/ {tc_val:.2f}). Reactiva: S/ {parsed['reactiva_pen_con_igv']:,.2f}.",
+            "detail": f"Impacto financiero y proyección a 30 días actualizados (multa por ventilación: S/ {parsed['reactiva_pen_con_igv']:,.2f}).",
         },
         {
-            "stage": "Agente",
+            "stage": "Diagnóstico listo",
             "status": "done",
             "detail": agent_insight,
         },
@@ -88,19 +89,20 @@ def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None
 
 
 def load_september_sample(tc: float | None = None) -> dict[str, Any]:
-    """Lee el PDF real de Setiembre desde data_raw/recibos para demostración rápida en vivo."""
+    """Carga el recibo oficial de Setiembre para demostración ejecutiva en vivo."""
     sep_path = settings.data_raw / "recibos" / "SET 2026 - Kallpa (Salaverry) (1).pdf"
     if not sep_path.exists():
-        raise FileNotFoundError(f"No se encontró {sep_path}")
+        raise FileNotFoundError("No se encontró el recibo de muestra de Setiembre 2026.")
     return ingest_invoice_pdf(sep_path.read_bytes(), filename=sep_path.name, tc=tc)
 
 
 def reset_demo_invoices(tc: float | None = None) -> dict[str, Any]:
-    """Restaura invoices_active.json al seed de 5 meses (Abril-Agosto 2026)."""
+    """Restaura la vista inicial de 5 meses (Abril-Agosto 2026) y limpia sedes/aprobaciones de prueba."""
     seed_path = settings.data_bronze / "invoices_seed_5m.json"
     active_path = settings.data_gold / "invoices_active.json"
     with _INVOICE_LOCK:
         tmp_path = active_path.with_suffix(".tmp")
         shutil.copyfile(seed_path, tmp_path)
         Path(tmp_path).replace(active_path)
+    reset_custom_state()
     return get_dashboard_payload(tc=tc, month="2026-08")

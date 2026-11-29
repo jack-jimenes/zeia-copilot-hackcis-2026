@@ -80,3 +80,22 @@ input[type="checkbox"][switch].zeia-switch:focus-visible {
   outline-offset: 3px;
   border-radius: 9999px;
 }
+
+@media print {
+  aside,
+  header,
+  dialog,
+  .no-print {
+    display: none !important;
+  }
+  body,
+  main {
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  section {
+    break-inside: avoid;
+    box-shadow: none !important;
+  }
+}

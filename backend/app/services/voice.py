@@ -12,10 +12,14 @@ from app.services.analytics import get_dashboard_payload
 VOICE_CACHE_DIR = settings.data_gold / "voice_cache"
 
 
-def _build_script(tc: float | None = None, month: str | None = None) -> tuple[str, dict[str, Any]]:
-    data = get_dashboard_payload(tc=tc, month=month)
+def _build_script(
+    tc: float | None = None,
+    month: str | None = None,
+    site_id: str = "salaverry",
+) -> tuple[str, dict[str, Any]]:
+    data = get_dashboard_payload(tc=tc, month=month, site_id=site_id)
     k = data["current_kpis"]
-    top_anom = data["anomalies"][0] if data["anomalies"] else None
+    site_name = data["site"]["branch"]
 
     bill_str = f"{k['total_bill_pen']:,.0f}".replace(",", " ")
     waste_str = f"{k['desperdicio_total_pen']:,.0f}".replace(",", " ")
@@ -24,40 +28,42 @@ def _build_script(tc: float | None = None, month: str | None = None) -> tuple[st
 
     if k["efecto_mercado_pen"] > 5000:
         intro = (
-            f"Salaverry cerró {k['label']} en {bill_str} soles; "
-            f"{market_str} soles son alza externa de mercado."
+            f"{site_name} cerró {k['label']} en {bill_str} soles; "
+            f"{market_str} soles responden a alza externa de tarifa."
         )
     else:
-        intro = f"Salaverry cerró {k['label']} en {bill_str} soles."
+        intro = f"{site_name} cerró {k['label']} en {bill_str} soles."
 
+    top_decision = data.get("proactive_decision")
     focus = (
-        f"Prioridad: {top_anom['friendly_name']}."
-        if top_anom
-        else "Prioridad: alumbrado nocturno y Chillers."
+        f"Prioridad número uno: {top_decision['area_name'].lower()}."
+        if top_decision
+        else "Prioridad número uno: apagado nocturno e incremento por simultaneidad de aire acondicionado."
     )
 
     script = (
         f"Zeia Copilot. {intro} "
-        f"Detectamos {waste_str} soles al mes recuperables entre madrugadas, picos punta y reactiva. "
+        f"Detectamos {waste_str} soles al mes recuperables entre iluminación nocturna, climatización y multa por ventilación descalibrada. "
         f"{focus} Corregirlo ahorra {annual_str} soles al año en esta tienda."
     )
     return script, data
 
 
-def _cache_path(ym: str, tc: float) -> Path:
+def _cache_path(site_id: str, ym: str, tc: float) -> Path:
     VOICE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    return VOICE_CACHE_DIR / f"{ym}_{tc:.2f}.mp3"
+    safe_site = "".join(c for c in site_id if c.isalnum() or c in "-_") or "salaverry"
+    return VOICE_CACHE_DIR / f"{safe_site}_{ym}_{tc:.2f}.mp3"
 
 
-async def warm_voice_cache(tc: float, month: str) -> Path | None:
+async def warm_voice_cache(tc: float, month: str, site_id: str = "salaverry") -> Path | None:
     """Pre-genera en disco el MP3 de Sol AI para arranque instantáneo (<0.1 s)."""
     sol_key = settings.effective_sol_api_key
     if not sol_key:
         return None
-    script, data = _build_script(tc=tc, month=month)
+    script, data = _build_script(tc=tc, month=month, site_id=site_id)
     ym = data["selected_month"]
     tc_val = data["exchange_rate"]
-    target = _cache_path(ym, tc_val)
+    target = _cache_path(data["site_id"], ym, tc_val)
     if target.exists() and target.stat().st_size > 1000:
         return target
 
@@ -85,13 +91,15 @@ async def warm_voice_cache(tc: float, month: str) -> Path | None:
 async def generate_executive_briefing(
     tc: float | None = None,
     month: str | None = None,
+    site_id: str = "salaverry",
 ) -> dict[str, Any]:
     """Devuelve metadatos al instante (<20 ms) y URL de streaming HTTP audio/mpeg."""
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
-    script, data = _build_script(tc=tc_val, month=month)
+    script, data = _build_script(tc=tc_val, month=month, site_id=site_id)
     ym = data["selected_month"]
+    resolved_site = data["site_id"]
     sol_key = settings.effective_sol_api_key
-    cached_file = _cache_path(ym, data["exchange_rate"])
+    cached_file = _cache_path(resolved_site, ym, data["exchange_rate"])
     is_cached = cached_file.exists() and cached_file.stat().st_size > 1000
 
     if sol_key:
@@ -101,7 +109,7 @@ async def generate_executive_briefing(
             "estimated_seconds": 18,
             "cached": is_cached,
             "script": script,
-            "audio_url": f"/api/voice/briefing/stream?month={ym}&tc={data['exchange_rate']:.2f}",
+            "audio_url": f"/api/voice/briefing/stream?site_id={resolved_site}&month={ym}&tc={data['exchange_rate']:.2f}",
             "audio_base64": None,
             "mime_type": "audio/mpeg",
         }
@@ -121,12 +129,13 @@ async def generate_executive_briefing(
 async def stream_briefing_audio(
     tc: float | None = None,
     month: str | None = None,
+    site_id: str = "salaverry",
 ) -> AsyncIterator[bytes]:
     """Entrega MP3 instantáneo desde caché o hace streaming directo desde Sol AI."""
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
-    script, data = _build_script(tc=tc_val, month=month)
+    script, data = _build_script(tc=tc_val, month=month, site_id=site_id)
     ym = data["selected_month"]
-    target = _cache_path(ym, data["exchange_rate"])
+    target = _cache_path(data["site_id"], ym, data["exchange_rate"])
 
     if target.exists() and target.stat().st_size > 1000:
         raw = target.read_bytes()

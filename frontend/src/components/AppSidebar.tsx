@@ -5,7 +5,6 @@ import {
   GitBranch,
   LayoutDashboard,
   SlidersHorizontal,
-  Sparkles,
   Zap,
 } from "lucide-react";
 
@@ -19,14 +18,14 @@ interface AppSidebarProps {
   isSimulated: boolean;
   onResetSiteToSalaverry: () => void;
   coveredPct: number;
-  onOpenAgent: () => void;
+  siteCountBadge?: string;
 }
 
 const NAV_ITEMS: { id: NavView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "Resumen & Ahorros", icon: LayoutDashboard },
   { id: "portfolio", label: "Portafolio Multi-Sede", icon: Building2 },
   { id: "infrastructure", label: "Infraestructura de Tienda", icon: GitBranch },
-  { id: "simulator", label: "Simulador & Business Case", icon: SlidersHorizontal },
+  { id: "simulator", label: "Simulador de Ahorro", icon: SlidersHorizontal },
 ];
 
 export function AppSidebar({
@@ -37,11 +36,11 @@ export function AppSidebar({
   isSimulated,
   onResetSiteToSalaverry,
   coveredPct,
-  onOpenAgent,
+  siteCountBadge = "1+5",
 }: AppSidebarProps) {
   return (
     <>
-      <aside className="hidden lg:flex lg:w-[244px] lg:shrink-0 lg:flex-col lg:justify-between border-r border-zinc-200 bg-white">
+      <aside className="no-print hidden lg:flex lg:w-[244px] lg:shrink-0 lg:flex-col lg:justify-between border-r border-zinc-200 bg-white">
         <div className="p-3.5">
           <div className="flex items-center gap-2.5 px-2 py-1.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-950 text-white">
@@ -118,7 +117,7 @@ export function AppSidebar({
                     </span>
                     {item.id === "portfolio" && (
                       <span className="ml-1 rounded bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-700">
-                        1+5
+                        {siteCountBadge}
                       </span>
                     )}
                   </button>
@@ -133,34 +132,20 @@ export function AppSidebar({
             <div className="flex items-center justify-between text-zinc-700">
               <span className="flex items-center gap-1.5 font-medium">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                <span>Gemini 3.5 Flash Lite</span>
+                <span>Cruce por zonas activo</span>
               </span>
-              <span className="font-mono text-[10px] text-zinc-500">Live</span>
+              <span className="font-mono text-[10px] text-emerald-700">En línea</span>
             </div>
             <p className="mt-1 text-zinc-500 tabular-nums">
               Cobertura medida:{" "}
               <strong className="font-medium text-zinc-800">{coveredPct}%</strong>
             </p>
           </div>
-
-          <button
-            type="button"
-            onClick={onOpenAgent}
-            className="flex w-full items-center justify-between rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-900 shadow-2xs transition hover:border-zinc-300 hover:bg-zinc-50"
-          >
-            <span className="flex items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 text-[#0052CC]" />
-              <span>Copiloto Zeia IA</span>
-            </span>
-            <kbd className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
-              Ctrl K
-            </kbd>
-          </button>
         </div>
       </aside>
 
       {/* Navegación móvil/tablet */}
-      <div className="border-b border-zinc-200 bg-white px-3 py-1.5 lg:hidden">
+      <div className="no-print border-b border-zinc-200 bg-white px-3 py-1.5 lg:hidden">
         <div className="flex items-center gap-1 overflow-x-auto">
           {NAV_ITEMS.map((item) => {
             const active = activeView === item.id;
