@@ -186,7 +186,7 @@ export function LinearAgentDrawer({
     {
       id: "welcome",
       role: "assistant",
-      text: "Soy **Zeia Copilot**, tu asesor ejecutivo de energía. Pregúntame en lenguaje directo y en Soles qué área de la tienda gasta de más o qué medida aprobar primero.",
+      text: "¿Qué quieres entender de esta sede? Puedo explicar la factura, revisar el consumo de un circuito o detallar cómo se estimó una oportunidad de ahorro.",
       mode: "gemini",
       model: "zeia-assistant",
     },

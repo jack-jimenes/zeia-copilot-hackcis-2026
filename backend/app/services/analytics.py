@@ -1021,6 +1021,18 @@ def get_dashboard_payload(
     elif resolved_site_id == "salaverry" and (settings.root_dir / "frontend" / "public" / "unifilar_salaverry.png").exists():
         plan_asset_url = "/unifilar_salaverry.png"
 
+    circuit_profiles: dict[str, list[dict[str, float]]] = {}
+    if resolved_site_id == "salaverry" and tele_ym == selected_ym:
+        readings = str(settings.data_silver / "readings_15m.parquet")
+        rows = con.execute(
+            """SELECT circuit_id, hr, ROUND(AVG(avg_kw), 2)
+               FROM read_parquet(?) WHERE ym = ?
+               GROUP BY circuit_id, hr ORDER BY circuit_id, hr""",
+            [readings, selected_ym],
+        ).fetchall()
+        for circuit_id, hour, kw in rows:
+            circuit_profiles.setdefault(circuit_id, []).append({"hr": hour, "kw": kw})
+
     available_sites = [
         {
             "site_id": sid,
@@ -1056,6 +1068,8 @@ def get_dashboard_payload(
         "current_kpis": current_forensic,
         "monthly_forensic": monthly_forensic,
         "hourly_profile": hourly_profile,
+        "circuit_profiles": circuit_profiles,
+        "telemetry_month": tele_ym,
         "pareto_circuits": pareto_circuits,
         "anomalies": anomalies,
         "forecast_30d": forecast,

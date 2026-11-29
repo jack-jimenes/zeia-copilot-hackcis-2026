@@ -34,7 +34,6 @@ export function UnifilarModal({
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      setView(planAssetUrl ? "plan" : "schema");
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -215,7 +214,7 @@ export function UnifilarModal({
                     Luminarias comerciales por nivel
                   </text>
                   <text x="410" y="185" textAnchor="middle" fill="#e11d48" fontSize="10" fontWeight="600">
-                    Piso 2 líder de gasto nocturno
+                    Circuitos TD-A1 a TD-A4
                   </text>
 
                   <rect x="600" y="112" width="200" height="120" rx="6" fill="#fafafa" stroke="#e4e4e7" />
@@ -231,7 +230,7 @@ export function UnifilarModal({
                 </svg>
                 <p className="text-[11px] text-zinc-500">
                   Si deseas adjuntar un plano propio en imagen o PDF para otra sede, usa el botón{" "}
-                  <strong>+ Nueva sede</strong> desde la barra superior.
+                  <strong>Incorporar sede</strong> en el menú Herramientas.
                 </p>
               </div>
             )}
