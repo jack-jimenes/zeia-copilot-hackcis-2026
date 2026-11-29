@@ -279,7 +279,375 @@ def compute_forecast_30d(
     }
 
 
-def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> dict[str, Any]:
+SIMULATED_SITES_CATALOG: dict[str, dict[str, Any]] = {
+    "salaverry": {
+        "site_id": "salaverry",
+        "name": "Sede Salaverry",
+        "city": "Lima",
+        "format": "Tienda por Departamentos",
+        "data_status": "AUDITADO",
+        "is_simulated": False,
+        "scale": 1.0,
+        "night_mult": 1.0,
+        "peak_mult": 1.0,
+        "react_mult": 1.0,
+        "contracted_kw": 686,
+        "top_issue": "Luces encendidas en Piso 2 (00–07 h) y picos simultáneos de aire central",
+    },
+    "sim_jockey": {
+        "site_id": "sim_jockey",
+        "name": "Sede Jockey Plaza",
+        "city": "Lima",
+        "format": "Flagship Retail",
+        "data_status": "SIMULADO",
+        "is_simulated": True,
+        "scale": 1.24,
+        "night_mult": 0.88,
+        "peak_mult": 1.32,
+        "react_mult": 1.15,
+        "contracted_kw": 850,
+        "top_issue": "Picos de climatización en horario nocturno comercial (18–23 h)",
+    },
+    "sim_san_miguel": {
+        "site_id": "sim_san_miguel",
+        "name": "Sede Plaza San Miguel",
+        "city": "Lima",
+        "format": "Tienda por Departamentos",
+        "data_status": "SIMULADO",
+        "is_simulated": True,
+        "scale": 0.92,
+        "night_mult": 1.18,
+        "peak_mult": 0.94,
+        "react_mult": 0.92,
+        "contracted_kw": 620,
+        "top_issue": "Iluminación comercial residual fuera de horario en 3 niveles",
+    },
+    "sim_chiclayo": {
+        "site_id": "sim_chiclayo",
+        "name": "Sede Real Plaza Chiclayo",
+        "city": "Chiclayo",
+        "format": "Tienda Regional",
+        "data_status": "SIMULADO",
+        "is_simulated": True,
+        "scale": 0.78,
+        "night_mult": 1.25,
+        "peak_mult": 0.86,
+        "react_mult": 0.76,
+        "contracted_kw": 520,
+        "top_issue": "Consumo base continuo con tienda cerrada en zonas de exhibición",
+    },
+    "sim_trujillo": {
+        "site_id": "sim_trujillo",
+        "name": "Sede Mall Plaza Trujillo",
+        "city": "Trujillo",
+        "format": "Tienda Regional",
+        "data_status": "SIMULADO",
+        "is_simulated": True,
+        "scale": 0.81,
+        "night_mult": 0.94,
+        "peak_mult": 1.09,
+        "react_mult": 0.84,
+        "contracted_kw": 540,
+        "top_issue": "Encendido simultáneo de equipos de frío antes del cierre vespertino",
+    },
+    "sim_arequipa": {
+        "site_id": "sim_arequipa",
+        "name": "Sede Cayma Arequipa",
+        "city": "Arequipa",
+        "format": "Tienda Regional",
+        "data_status": "SIMULADO",
+        "is_simulated": True,
+        "scale": 0.74,
+        "night_mult": 0.70,
+        "peak_mult": 0.82,
+        "react_mult": 0.68,
+        "contracted_kw": 490,
+        "top_issue": "Operación estable con oportunidad moderada en extractores 24/7",
+    },
+}
+
+
+def _build_floor_comparison(
+    pareto_circuits: list[dict[str, Any]],
+    has_september: bool,
+    night_mult: float = 1.0,
+) -> list[dict[str, Any]]:
+    floor_ids = [
+        ("td_a1", "Piso 1", "Planta baja y vitrinas"),
+        ("td_a2", "Piso 2", "Moda y calzado"),
+        ("td_a3", "Piso 3", "Hogar y electro"),
+        ("td_a4", "Piso 4", "Áreas administrativas y soporte"),
+    ]
+    by_id = {c["circuit_id"]: c for c in pareto_circuits}
+    items = []
+    for cid, label, zone_desc in floor_ids:
+        c = by_id.get(cid)
+        if not c:
+            continue
+        night_kw = round(float(c["night_avg_kw"]) * night_mult, 1)
+        night_pen = round(float(c["est_night_pen"]) * night_mult, 2)
+        total_pen = round(float(c["est_cost_pen"]) * night_mult, 2)
+        items.append(
+            {
+                "circuit_id": cid,
+                "floor_label": label,
+                "zone_desc": zone_desc,
+                "night_avg_kw": night_kw,
+                "est_night_pen": night_pen,
+                "est_total_pen": total_pen,
+                "share_night_pct": 0.0,
+                "is_top_offender": False,
+                "technical_ref": c["dwg_code"],
+                "plain_note": "",
+            }
+        )
+
+    total_night_kw = sum(i["night_avg_kw"] for i in items) or 1.0
+    max_kw = max((i["night_avg_kw"] for i in items), default=0.0)
+    for item in items:
+        item["share_night_pct"] = round((item["night_avg_kw"] / total_night_kw) * 100.0, 1)
+        item["is_top_offender"] = item["night_avg_kw"] == max_kw and max_kw > 0
+        if item["is_top_offender"]:
+            item["plain_note"] = (
+                f"Mayor gasto con tienda cerrada ({item['share_night_pct']}% de la luz nocturna)"
+            )
+        elif item["circuit_id"] == "td_a1" and has_september and item["night_avg_kw"] >= 6.0:
+            item["plain_note"] = "Repunte reciente de encendido nocturno en Piso 1"
+        elif item["night_avg_kw"] >= 5.0:
+            item["plain_note"] = "Circuito comercial quedando parcialmente encendido"
+        else:
+            item["plain_note"] = "Iluminación mínima de seguridad / pasillos"
+    return items
+
+
+def _build_business_areas(
+    pareto_circuits: list[dict[str, Any]],
+    current_forensic: dict[str, Any],
+    alum_share: float,
+    scale: float = 1.0,
+    night_mult: float = 1.0,
+    peak_mult: float = 1.0,
+    react_mult: float = 1.0,
+) -> list[dict[str, Any]]:
+    by_id = {c["circuit_id"]: c for c in pareto_circuits}
+    total_bill = float(current_forensic["total_bill_pen"]) or 1.0
+
+    def _sub(cid: str, label: str, extra_scale: float = 1.0) -> dict[str, Any] | None:
+        c = by_id.get(cid)
+        if not c:
+            return None
+        cost = round(float(c["est_cost_pen"]) * extra_scale, 2)
+        night_kw = round(float(c["night_avg_kw"]) * extra_scale, 1)
+        bad_pf = 0 < float(c["avg_pf"]) < 0.85
+        return {
+            "id": cid,
+            "name": label,
+            "cost_pen": cost,
+            "night_avg_kw": night_kw,
+            "status": "critical" if (bad_pf or night_kw >= 8.0) else ("warning" if night_kw >= 3.0 else "ok"),
+            "technical_ref": c["dwg_code"],
+        }
+
+    vent_c = by_id.get("ventilacion_mec")
+    vent_cost = round(float(vent_c["est_cost_pen"]) * scale, 2) if vent_c else 0.0
+    hvac_feeder = by_id.get("tg_tr2_hvac")
+    hvac_total = round(max(float(hvac_feeder["est_cost_pen"]) * scale - vent_cost, 0.0), 2) if hvac_feeder else 0.0
+    alum_feeder = by_id.get("tg_tr1_alum")
+    alum_cost = round(float(alum_feeder["est_cost_pen"]) * scale, 2) if alum_feeder else 0.0
+    serv_feeder = by_id.get("tge_tr1")
+    serv_cost = round(float(serv_feeder["est_cost_pen"]) * scale, 2) if serv_feeder else 0.0
+
+    sub_sum = hvac_total + alum_cost + vent_cost + serv_cost
+    unmetered_cost = round(max(total_bill - sub_sum, total_bill * (float(current_forensic["unmetered_pct"]) / 100.0)), 2)
+
+    peak_save = round(float(current_forensic["desperdicio_picos_hp_pen"]) * peak_mult, 2)
+    illum_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * alum_share * night_mult, 2)
+    serv_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * (1.0 - alum_share) * night_mult, 2)
+    react_save = round(float(current_forensic["desperdicio_reactiva_pen"]) * react_mult, 2)
+
+    areas = [
+        {
+            "area_id": "climatizacion",
+            "name": "Aire Acondicionado y Frío",
+            "subtitle": "Chillers centrales, manejadoras y bombas de agua helada",
+            "cost_pen": hvac_total,
+            "share_pct": round((hvac_total / total_bill) * 100.0, 1),
+            "status": "warning",
+            "plain_headline": "Arranque simultáneo en hora punta eleva el cobro por potencia",
+            "plain_diagnosis": "Cuando los dos equipos principales coinciden entre las 6:00 p.m. y 11:00 p.m., se genera un pico de 15 minutos que encarece todo el mes.",
+            "plain_strategy": "Escalonar automáticamente el segundo enfriador 15–20 minutos en bloque crítico sin afectar la temperatura de tienda.",
+            "monthly_savings_pen": peak_save,
+            "annual_savings_pen": round(peak_save * 12, 2),
+            "technical_ref": "TG-TR2 / CHILL1 + CHILL2",
+            "equipment_list": [x for x in [
+                _sub("chiller_1", "Enfriador Central 1", scale),
+                _sub("chiller_2", "Enfriador Central 2", scale),
+                _sub("umas_1", "Climatización Pisos (UMAs 1)", scale),
+                _sub("umas_2", "Climatización Pisos (UMAs 2)", scale),
+                _sub("bahs", "Bombas de Agua Helada", scale),
+            ] if x],
+        },
+        {
+            "area_id": "iluminacion",
+            "name": "Iluminación de Tienda (Pisos 1–4)",
+            "subtitle": "Luces comerciales, exhibidores y zonas comunes por nivel",
+            "cost_pen": alum_cost,
+            "share_pct": round((alum_cost / total_bill) * 100.0, 1),
+            "status": "critical",
+            "plain_headline": "Consumo continuo con tienda cerrada (12:00 a.m. – 7:00 a.m.)",
+            "plain_diagnosis": "Piso 2 concentra la mayor carga nocturna de luminarias activas fuera de horario comercial, dejando margen inmediato de recorte.",
+            "plain_strategy": "Programar apagado automático desde las 10:15 p.m. dejando solo el circuito mínimo de seguridad y vigilancia.",
+            "monthly_savings_pen": illum_save,
+            "annual_savings_pen": round(illum_save * 12, 2),
+            "technical_ref": "TG-TR1 / TD-A1..TD-A4",
+            "equipment_list": [x for x in [
+                _sub("td_a2", "Iluminación Piso 2", night_mult * scale),
+                _sub("td_a1", "Iluminación Piso 1", night_mult * scale),
+                _sub("td_a3", "Iluminación Piso 3", night_mult * scale),
+                _sub("td_a4", "Iluminación Piso 4 y Áreas Comunes", night_mult * scale),
+            ] if x],
+        },
+        {
+            "area_id": "ventilacion",
+            "name": "Ventilación y Extractores 24/7",
+            "subtitle": "Motores de renovación de aire y extracción continua",
+            "cost_pen": vent_cost,
+            "share_pct": round((vent_cost / total_bill) * 100.0, 1),
+            "status": "critical",
+            "plain_headline": "Genera multa mensual por energía mal aprovechada (descalibración)",
+            "plain_diagnosis": "Opera de forma continua con muy baja eficiencia eléctrica, originando penalidades directas en la factura mensual.",
+            "plain_strategy": "Recalibrar equipo de compensación en cuarto eléctrico y apagar extracción no esencial en horario nocturno.",
+            "monthly_savings_pen": react_save,
+            "annual_savings_pen": round(react_save * 12, 2),
+            "technical_ref": "TF-VM / TG-TR2",
+            "equipment_list": [x for x in [
+                _sub("ventilacion_mec", "Extractores y Ventilación Mecánica", scale),
+            ] if x],
+        },
+        {
+            "area_id": "servicios",
+            "name": "Cajas, Escaleras y Servicios",
+            "subtitle": "Ascensores, escaleras mecánicas, cisterna y fuerza operativa",
+            "cost_pen": serv_cost,
+            "share_pct": round((serv_cost / total_bill) * 100.0, 1),
+            "status": "warning",
+            "plain_headline": "Cargas base nocturnas evitables al cierre de operación",
+            "plain_diagnosis": "Equipos auxiliares y vitrinas/servicios mantienen demanda nocturna por encima del mínimo operativo de madrugada.",
+            "plain_strategy": "Apagar circuitos no críticos al cierre diario conservando únicamente servidores, cámaras y seguridad.",
+            "monthly_savings_pen": serv_save,
+            "annual_savings_pen": round(serv_save * 12, 2),
+            "technical_ref": "TGE-TR1 / TDF-FZ",
+            "equipment_list": [x for x in [
+                _sub("td_f_fz", "Fuerza General y Estabilizados", night_mult * scale),
+                _sub("ascensores", "Ascensores de Tienda", scale),
+                _sub("escaleras_1", "Escaleras Mecánicas 1", scale),
+                _sub("ssee", "Cuarto Eléctrico y Cargas Base", scale),
+            ] if x],
+        },
+        {
+            "area_id": "no_medido",
+            "name": "Otros equipos sin medidor individual",
+            "subtitle": "Diferencia transparente contra medidor principal de facturación",
+            "cost_pen": unmetered_cost,
+            "share_pct": round(float(current_forensic["unmetered_pct"]), 1),
+            "status": "ok",
+            "plain_headline": f"Representa el {current_forensic['unmetered_pct']}% restante de la factura total",
+            "plain_diagnosis": "Corresponde a cargas menores o derivaciones sin sensor dedicado; Zeia las reporta explícitamente para garantizar cuadre exacto contra el recibo.",
+            "plain_strategy": "Si la gerencia desea desagregarlo en piloto fase 2, se añade 1 medidor adicional en tablero secundario.",
+            "monthly_savings_pen": 0.0,
+            "annual_savings_pen": 0.0,
+            "technical_ref": "Cargas no sub-medidas (~16%)",
+            "equipment_list": [],
+        },
+    ]
+    return areas
+
+
+def _build_savings_ledger(
+    current_forensic: dict[str, Any],
+    floor_comparison: list[dict[str, Any]],
+    alum_share: float,
+    data_status: str,
+    has_september: bool,
+) -> list[dict[str, Any]]:
+    top_floor = next((f for f in floor_comparison if f["is_top_offender"]), None)
+    floor_label = top_floor["floor_label"] if top_floor else "Piso 2"
+    floor_kw = top_floor["night_avg_kw"] if top_floor else 8.8
+    sep_suffix = " (con alza reciente en Piso 1)" if has_september else ""
+
+    illum_pen = round(float(current_forensic["desperdicio_nocturno_pen"]) * alum_share, 2)
+    serv_pen = round(float(current_forensic["desperdicio_nocturno_pen"]) * (1.0 - alum_share), 2)
+    peak_pen = round(float(current_forensic["desperdicio_picos_hp_pen"]), 2)
+    react_pen = round(float(current_forensic["desperdicio_reactiva_pen"]), 2)
+    kw_hp = float(current_forensic["kw_hp_pen"])
+
+    ledger = [
+        {
+            "action_id": "ACT_PEAK_CHILLERS",
+            "area_id": "climatizacion",
+            "area_name": "Aire Acondicionado y Frío",
+            "title": "Evitar encendido simultáneo de los 2 aires centrales en Hora Punta",
+            "tariff_axis": "DEMANDA_HORA_PUNTA_15M",
+            "tariff_badge": "Pico crítico 15 min (6–11 p.m.)",
+            "event_impact_text": f"Evitar 1 solo pico de 15 min ahorra ~S/ {kw_hp:,.0f}/kW en toda la factura del mes",
+            "automation_control": "Regla automática Zeia: escalonar 20 min el segundo enfriador cuando la sede supera 465 kW",
+            "monthly_savings_pen": peak_pen,
+            "annual_savings_pen": round(peak_pen * 12, 2),
+            "technical_ref": "TG-TR2 / CHILL1+CHILL2",
+            "data_status": data_status,
+        },
+        {
+            "action_id": "ACT_REACTIVA_VENT",
+            "area_id": "ventilacion",
+            "area_name": "Ventilación y Extractores",
+            "title": "Eliminar multa mensual por equipos de ventilación descalibrados 24/7",
+            "tariff_axis": "MULTA_ENERGIA_DESPERDICIADA",
+            "tariff_badge": "Multa mensual evitable",
+            "event_impact_text": f"Penalidad recurrente en recibo: S/ {react_pen:,.0f} todos los meses si no se corrige",
+            "automation_control": "Calibración de banco compensador + apagado de extracción no esencial tras el cierre",
+            "monthly_savings_pen": react_pen,
+            "annual_savings_pen": round(react_pen * 12, 2),
+            "technical_ref": "TF-VM / TG-TR2",
+            "data_status": data_status,
+        },
+        {
+            "action_id": "ACT_NOCTURNO_PISOS",
+            "area_id": "iluminacion",
+            "area_name": "Iluminación de Tienda",
+            "title": f"Corte automático nocturno liderado por {floor_label}{sep_suffix}",
+            "tariff_axis": "ENERGIA_NOCTURNA",
+            "tariff_badge": "Energía fuera de horario (00–07 h)",
+            "event_impact_text": f"~S/ {illum_pen / 30:,.0f} por noche desperdiciados · {floor_kw} kW continuos en {floor_label}",
+            "automation_control": "Encendido/apagado programado 10:15 p.m.–7:00 a.m. conservando solo luces de vigilancia",
+            "monthly_savings_pen": illum_pen,
+            "annual_savings_pen": round(illum_pen * 12, 2),
+            "technical_ref": "TG-TR1 / TD-A2",
+            "data_status": data_status,
+        },
+        {
+            "action_id": "ACT_SERVICIOS_BASE",
+            "area_id": "servicios",
+            "area_name": "Cajas y Servicios Generales",
+            "title": "Reducir carga residual en zonas operativas y fuerzas con tienda cerrada",
+            "tariff_axis": "ENERGIA_NOCTURNA",
+            "tariff_badge": "Energía fuera de horario (00–07 h)",
+            "event_impact_text": f"~S/ {serv_pen / 30:,.0f} por noche en circuitos operativos fuera de horario",
+            "automation_control": "Apagado escalonado de fuerza no esencial al cierre manteniendo TI, cámaras y frío crítico",
+            "monthly_savings_pen": serv_pen,
+            "annual_savings_pen": round(serv_pen * 12, 2),
+            "technical_ref": "TGE-TR1 / TDF-FZ",
+            "data_status": data_status,
+        },
+    ]
+    ledger.sort(key=lambda x: -x["monthly_savings_pen"])
+    return ledger
+
+
+def get_dashboard_payload(
+    tc: float | None = None,
+    month: str | None = None,
+    site_id: str = "salaverry",
+) -> dict[str, Any]:
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
     invoices = load_active_invoices()
     if not invoices:
@@ -442,8 +810,54 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
 
     forecast = compute_forecast_30d(invoices, tc_val)
 
+    profile = SIMULATED_SITES_CATALOG.get(site_id, SIMULATED_SITES_CATALOG["salaverry"])
+    scale = float(profile["scale"])
+    night_mult = float(profile["night_mult"])
+    peak_mult = float(profile["peak_mult"])
+    react_mult = float(profile["react_mult"])
+    is_sim = bool(profile["is_simulated"])
+    data_status = str(profile["data_status"])
+
+    site_meta = dict(load_topology()["site"])
+    if is_sim:
+        site_meta["branch"] = profile["name"]
+        site_meta["supply_id"] = f"SIMULADO-{profile['site_id'].replace('sim_', '').upper()}"
+        site_meta["contracted_power_hp_kw"] = profile["contracted_kw"]
+
+        scaled_kpis = dict(current_forensic)
+        scaled_kpis["total_bill_pen"] = round(current_forensic["total_bill_pen"] * scale, 2)
+        scaled_kpis["base_operativa_pen"] = round(current_forensic["base_operativa_pen"] * scale, 2)
+        scaled_kpis["efecto_mercado_pen"] = round(current_forensic["efecto_mercado_pen"] * scale, 2)
+        scaled_kpis["desperdicio_nocturno_pen"] = round(current_forensic["desperdicio_nocturno_pen"] * night_mult, 2)
+        scaled_kpis["desperdicio_picos_hp_pen"] = round(current_forensic["desperdicio_picos_hp_pen"] * peak_mult, 2)
+        scaled_kpis["desperdicio_reactiva_pen"] = round(current_forensic["desperdicio_reactiva_pen"] * react_mult, 2)
+        scaled_kpis["desperdicio_total_pen"] = round(
+            scaled_kpis["desperdicio_nocturno_pen"]
+            + scaled_kpis["desperdicio_picos_hp_pen"]
+            + scaled_kpis["desperdicio_reactiva_pen"],
+            2,
+        )
+        current_forensic = scaled_kpis
+
+    floor_comparison = _build_floor_comparison(pareto_circuits, has_september, night_mult=night_mult)
+    business_areas = _build_business_areas(
+        pareto_circuits,
+        current_forensic,
+        alum_share,
+        scale=scale,
+        night_mult=night_mult,
+        peak_mult=peak_mult,
+        react_mult=react_mult,
+    )
+    savings_ledger = _build_savings_ledger(
+        current_forensic, floor_comparison, alum_share, data_status, has_september
+    )
+
     return {
-        "site": load_topology()["site"],
+        "site_id": profile["site_id"],
+        "data_status": data_status,
+        "is_simulated": is_sim,
+        "site": site_meta,
         "exchange_rate": tc_val,
         "selected_month": selected_ym,
         "active_months": [{"ym": i["ym"], "label": i["label"]} for i in invoices],
@@ -454,6 +868,74 @@ def get_dashboard_payload(tc: float | None = None, month: str | None = None) -> 
         "pareto_circuits": pareto_circuits,
         "anomalies": anomalies,
         "forecast_30d": forecast,
+        "business_areas": business_areas,
+        "floor_comparison": floor_comparison,
+        "savings_ledger": savings_ledger,
+    }
+
+
+def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> dict[str, Any]:
+    """Devuelve ranking multi-sede con separación estricta entre Sede Salaverry AUDITADA y sedes SIMULADAS."""
+    base_dash = get_dashboard_payload(tc=tc, month=month, site_id="salaverry")
+    base_k = base_dash["current_kpis"]
+    sites = []
+
+    for sid, cfg in SIMULATED_SITES_CATALOG.items():
+        if not cfg["is_simulated"]:
+            bill = float(base_k["total_bill_pen"])
+            waste = float(base_k["desperdicio_total_pen"])
+            night_w = float(base_k["desperdicio_nocturno_pen"])
+            peak_w = float(base_k["desperdicio_picos_hp_pen"])
+            react_w = float(base_k["desperdicio_reactiva_pen"])
+            cov = float(base_k["covered_pct"])
+        else:
+            bill = round(float(base_k["total_bill_pen"]) * float(cfg["scale"]), 2)
+            night_w = round(float(base_k["desperdicio_nocturno_pen"]) * float(cfg["night_mult"]), 2)
+            peak_w = round(float(base_k["desperdicio_picos_hp_pen"]) * float(cfg["peak_mult"]), 2)
+            react_w = round(float(base_k["desperdicio_reactiva_pen"]) * float(cfg["react_mult"]), 2)
+            waste = round(night_w + peak_w + react_w, 2)
+            cov = 84.0
+
+        sites.append(
+            {
+                "site_id": sid,
+                "name": cfg["name"],
+                "city": cfg["city"],
+                "format": cfg["format"],
+                "data_status": cfg["data_status"],
+                "is_simulated": cfg["is_simulated"],
+                "monthly_bill_pen": bill,
+                "recoverable_waste_monthly_pen": waste,
+                "recoverable_waste_annual_pen": round(waste * 12, 2),
+                "night_waste_pen": night_w,
+                "peak_waste_pen": peak_w,
+                "reactive_waste_pen": react_w,
+                "waste_pct_of_bill": round((waste / bill) * 100.0, 1) if bill else 0.0,
+                "covered_pct": cov,
+                "top_issue": cfg["top_issue"],
+            }
+        )
+
+    # Ranking por excepción: mayor desperdicio evitable mensual arriba
+    sites.sort(key=lambda s: (-s["recoverable_waste_monthly_pen"], 0 if not s["is_simulated"] else 1))
+    salaverry_waste = float(base_k["desperdicio_total_pen"])
+    return {
+        "month": base_dash["selected_month"],
+        "month_label": base_k["label"],
+        "exchange_rate": base_dash["exchange_rate"],
+        "disclaimer": (
+            "Sede Salaverry presenta cifras 100% AUDITADAS de recibos Kallpa y telemetría 15-min real. "
+            "Las 5 sedes adicionales son perfiles SIMULADOS de referencia multi-sede para demostrar el ranking de red."
+        ),
+        "portfolio_kpis": {
+            "audited_sites": 1,
+            "simulated_preview_sites": len(sites) - 1,
+            "chain_scale_reference": 300,
+            "salaverry_monthly_waste_pen": round(salaverry_waste, 2),
+            "salaverry_annual_savings_pen": round(salaverry_waste * 12, 2),
+            "projected_300_annual_savings_pen": round(salaverry_waste * 12 * 300, 2),
+        },
+        "sites": sites,
     }
 
 
@@ -461,17 +943,21 @@ def get_peak_guard_replay(
     episode: str = "2026-07-25",
     tc: float | None = None,
 ) -> dict[str, Any]:
-    """Genera el replay 15-min real de un episodio de arranque simultáneo de Chillers."""
+    """Genera el replay 15-min real de episodios de coincidencia de aires centrales en Hora Punta."""
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
-    allowed = {"2026-07-25": "25 de Julio 2026 (18:15–18:45 h)", "2026-07-03": "03 de Julio 2026 (18:30–20:15 h)"}
+    allowed = {
+        "2026-07-25": "25 de Julio 2026 (6:15–6:45 p.m.)",
+        "2026-07-03": "03 de Julio 2026 (6:30–8:15 p.m.)",
+        "2026-09-15": "15 de Setiembre 2026 (6:45–7:30 p.m.)",
+    }
     ep_date = episode if episode in allowed else "2026-07-25"
 
     invoices = load_active_invoices()
-    # Usar factura de Julio si existe en bronze/all para valorar el episodio real de Julio
     all_path = settings.data_bronze / "invoices_all.json"
     all_invs = json.loads(all_path.read_text(encoding="utf-8")) if all_path.exists() else invoices
-    jul_inv = next((i for i in all_invs if i["ym"] == "2026-07"), invoices[-1])
-    kw_hp_pen = marginal_kw_hp_pen(jul_inv, tc_val, include_vad=False)
+    target_ym = "2026-09" if ep_date == "2026-09-15" else "2026-07"
+    ref_inv = next((i for i in all_invs if i["ym"] == target_ym), invoices[-1])
+    kw_hp_pen = marginal_kw_hp_pen(ref_inv, tc_val, include_vad=False)
 
     con = _con()
     silver_p = str(settings.data_silver / "readings_15m.parquet").replace("'", "''")
@@ -491,15 +977,15 @@ def get_peak_guard_replay(
         """
     ).fetchall()
 
-    cap_kw = 465.0
+    cap_kw = 415.0 if ep_date == "2026-09-15" else 465.0
+    ch1_min = 60.0 if ep_date == "2026-09-15" else 80.0
     series = []
     max_real_hp = 0.0
     max_guard_hp = 0.0
     for r in rows:
         hhmm, sum3, hvac, ch1, ch2, alum = r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])
         is_hp_slot = "18:00" <= hhmm <= "20:45"
-        # En Hora Punta (18:00-20:45), Peak-Guard escalona Chiller 2 si SUM3 supera 465 kW
-        if is_hp_slot and sum3 > cap_kw and ch1 > 80 and ch2 > 40:
+        if is_hp_slot and sum3 > cap_kw and ch1 > ch1_min and ch2 > 40:
             guarded = round(min(sum3 - max(ch2 * 0.72, sum3 - cap_kw), cap_kw), 1)
         else:
             guarded = sum3
@@ -521,21 +1007,27 @@ def get_peak_guard_replay(
     kw_shaved = round(max(max_real_hp - max_guard_hp, 0.0), 1)
     savings_pen = round(kw_shaved * kw_hp_pen, 2)
 
-    timeline = (
-        [
-            {"time": "18:02", "stage": "Detección", "detail": "Sensor Chiller 1 en 149.4 kW y arranque detectado en Chiller 2."},
-            {"time": "18:05", "stage": "Predicción", "detail": "Agente proyecta cruce sobre umbral 465 kW en bloque 18:15–18:45."},
-            {"time": "18:08", "stage": "Acción Autónoma", "detail": "Escalonamiento CHILL2 + alerta preventiva al operador de tienda."},
-            {"time": "18:30", "stage": "Impacto", "detail": f"Pico HP contenido en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} salvados."},
+    if ep_date == "2026-07-25":
+        timeline = [
+            {"time": "18:02", "stage": "Detección", "detail": "Aire central 1 en alta carga (149 kW) justo antes del arranque simultáneo del equipo 2."},
+            {"time": "18:05", "stage": "Predicción", "detail": f"Zeia proyecta cruce del límite de {cap_kw:.0f} kW en la ventana crítica 6:15–6:45 p.m."},
+            {"time": "18:08", "stage": "Control Automático", "detail": "Escalonamiento automático del segundo aire central manteniendo el confort en tienda."},
+            {"time": "18:30", "stage": "Ahorro Logrado", "detail": f"Demanda contenida en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
         ]
-        if ep_date == "2026-07-25"
-        else [
-            {"time": "18:15", "stage": "Detección", "detail": "Chiller 1 (114 kW) + Chiller 2 (78 kW) operan juntos antes del pico."},
-            {"time": "18:20", "stage": "Predicción", "detail": "Rampa hacia 519–527 kW en Hora Punta (lleva factura julio a 601 kW)."},
-            {"time": "18:22", "stage": "Acción Autónoma", "detail": "Bloqueo secuencial de CHILL2 por 30 min manteniendo confort térmico."},
-            {"time": "20:00", "stage": "Impacto", "detail": f"Pico HP contenido en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} salvados."},
+    elif ep_date == "2026-07-03":
+        timeline = [
+            {"time": "18:15", "stage": "Detección", "detail": "Los dos aires centrales operan en paralelo antes de la hora pico nocturna."},
+            {"time": "18:20", "stage": "Predicción", "detail": "La tienda sube hacia 519–527 kW (disparó el récord cobrado de 601 kW en julio)."},
+            {"time": "18:22", "stage": "Control Automático", "detail": "Turnado automático del segundo enfriador por 30 minutos sin afectar a los clientes."},
+            {"time": "20:00", "stage": "Ahorro Logrado", "detail": f"Demanda contenida en {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
         ]
-    )
+    else:
+        timeline = [
+            {"time": "18:45", "stage": "Detección", "detail": "Segundo enfriador entra en paralelo (78 kW adicionales) durante el horario tarifario caro."},
+            {"time": "19:00", "stage": "Predicción", "detail": f"Rampa alcanza {max_real_hp:.1f} kW por encima de la meta eficiente de {cap_kw:.0f} kW en setiembre."},
+            {"time": "19:05", "stage": "Control Automático", "detail": "Zeia regula secuencialmente la climatización por bloques de 15 minutos."},
+            {"time": "19:30", "stage": "Ahorro Logrado", "detail": f"Pico reducido a {max_guard_hp:.1f} kW (-{kw_shaved} kW): S/ {savings_pen:,.0f} recuperados en la factura de setiembre."},
+        ]
 
     return {
         "episode": ep_date,

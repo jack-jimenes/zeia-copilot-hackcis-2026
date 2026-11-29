@@ -15,8 +15,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { formatPEN } from "@/lib/api";
+import { PeakGuardReplay } from "@/components/PeakGuardReplay";
 import type { ForensicBreakdown, Forecast30d, HourlyPoint } from "@/lib/types";
 
 interface ForensicChartProps {
@@ -24,7 +25,8 @@ interface ForensicChartProps {
   current: ForensicBreakdown;
   hourly: HourlyPoint[];
   forecast: Forecast30d;
-  onNavigatePeakGuard: () => void;
+  tc: number;
+  onNavigateSimulator: () => void;
 }
 
 export function ForensicChart({
@@ -32,15 +34,16 @@ export function ForensicChart({
   current,
   hourly,
   forecast,
-  onNavigatePeakGuard,
+  tc,
+  onNavigateSimulator,
 }: ForensicChartProps) {
-  const [tab, setTab] = useState<"forensic" | "hourly" | "forecast">("forensic");
+  const [tab, setTab] = useState<"forensic" | "hourly" | "forecast" | "replay">("forensic");
 
   const monthlyChartData = monthly.map((m) => ({
     label: m.label,
-    "Base Operativa (S/)": Math.round(m.base_operativa_pen),
-    "Alza Mercado Externo (S/)": Math.max(Math.round(m.efecto_mercado_pen), 0),
-    "Desperdicio Recuperable (S/)": Math.round(m.desperdicio_total_pen),
+    "Consumo base normal (S/)": Math.round(m.base_operativa_pen),
+    "Subida tarifa externa (S/)": Math.max(Math.round(m.efecto_mercado_pen), 0),
+    "Gasto evitable en tienda (S/)": Math.round(m.desperdicio_total_pen),
   }));
 
   return (
@@ -49,24 +52,25 @@ export function ForensicChart({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
-              Descomposición Forense de Factura y Curva de Carga
+              Análisis Financiero y Operativo de la Tienda
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Auditado contra recibos Kallpa + telemetría 15-min de Sede Salaverry.
+              Diferencia entre alza tarifaria externa y gasto evitable interno.
             </p>
           </div>
 
-          <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
+          <div className="flex flex-wrap rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-[11px]">
             {[
-              { id: "forensic", label: "Mercado vs. Desperdicio" },
-              { id: "hourly", label: "Perfil 24h" },
-              { id: "forecast", label: "Forecast 30d" },
+              { id: "forensic", label: "¿Por qué subió la factura?" },
+              { id: "hourly", label: "Por hora del día" },
+              { id: "forecast", label: "Proyección 30 días" },
+              { id: "replay", label: "Control 15-min" },
             ].map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id as typeof tab)}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition ${
+                className={`rounded px-2.5 py-1 font-medium transition ${
                   tab === item.id
                     ? "bg-white text-zinc-950 shadow-2xs"
                     : "text-zinc-500 hover:text-zinc-950"
@@ -78,7 +82,7 @@ export function ForensicChart({
           </div>
         </div>
 
-        <div className="mt-5">
+        <div className="mt-4">
           {tab === "forensic" && (
             <div className="h-[290px] w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -103,10 +107,10 @@ export function ForensicChart({
                     formatter={(value) => formatPEN(Number(value ?? 0))}
                   />
                   <Legend wrapperStyle={{ fontSize: "12px" }} />
-                  <Bar dataKey="Base Operativa (S/)" stackId="bill" fill="#18181b" />
-                  <Bar dataKey="Alza Mercado Externo (S/)" stackId="bill" fill="#0052cc" />
+                  <Bar dataKey="Consumo base normal (S/)" stackId="bill" fill="#18181b" />
+                  <Bar dataKey="Subida tarifa externa (S/)" stackId="bill" fill="#0052cc" />
                   <Bar
-                    dataKey="Desperdicio Recuperable (S/)"
+                    dataKey="Gasto evitable en tienda (S/)"
                     stackId="bill"
                     fill="#e11d48"
                     radius={[4, 4, 0, 0]}
@@ -126,7 +130,7 @@ export function ForensicChart({
                     x="03:00"
                     stroke="transparent"
                     label={{
-                      value: "Puertas Cerradas (00–07h)",
+                      value: "Tienda Cerrada (12–7 a.m.)",
                       position: "insideTop",
                       fill: "#be123c",
                       fontSize: 10,
@@ -139,7 +143,7 @@ export function ForensicChart({
                     fill="#0052cc"
                     fillOpacity={0.08}
                     label={{
-                      value: "Hora Punta (18–23h)",
+                      value: "Horario Tarifario Caro (6–11 p.m.)",
                       position: "insideTop",
                       fill: "#0052cc",
                       fontSize: 10,
@@ -161,7 +165,7 @@ export function ForensicChart({
                   <Area
                     type="monotone"
                     dataKey="hvac_kw"
-                    name="Climatización (HVAC)"
+                    name="Aire Acondicionado y Ventilación"
                     stackId="1"
                     stroke="#0052cc"
                     fill="#0052cc"
@@ -170,7 +174,7 @@ export function ForensicChart({
                   <Area
                     type="monotone"
                     dataKey="tg_tr1_kw"
-                    name="Iluminación (TG-TR1)"
+                    name="Iluminación de Tienda (Pisos 1–4)"
                     stackId="1"
                     stroke="#e11d48"
                     fill="#e11d48"
@@ -179,7 +183,7 @@ export function ForensicChart({
                   <Area
                     type="monotone"
                     dataKey="tge_tr1_kw"
-                    name="Servicios y Fuerza (TGE-TR1)"
+                    name="Cajas, Escaleras y Servicios"
                     stackId="1"
                     stroke="#3f3f46"
                     fill="#71717a"
@@ -217,7 +221,7 @@ export function ForensicChart({
                   <Area
                     type="monotone"
                     dataKey="baseline_cum_pen"
-                    name="Proyección Sin Intervención (S/)"
+                    name="Gasto estimado sin cambios (S/)"
                     stroke="#71717a"
                     fill="#e4e4e7"
                     fillOpacity={0.45}
@@ -226,7 +230,7 @@ export function ForensicChart({
                   <Area
                     type="monotone"
                     dataKey="optimized_cum_pen"
-                    name="Proyección Con Simulador (S/)"
+                    name="Gasto optimizado con controles Zeia (S/)"
                     stroke="#0052cc"
                     fill="#0052cc"
                     fillOpacity={0.18}
@@ -236,58 +240,65 @@ export function ForensicChart({
               </ResponsiveContainer>
             </div>
           )}
-        </div>
-      </div>
 
-      {/* Desglose neutro + cobertura */}
-      <div className="mt-4 space-y-2.5 border-t border-zinc-100 pt-3.5">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
-            <span className="text-zinc-600">Desperdicio Nocturno</span>
-            <strong className="font-semibold text-zinc-950 tabular-nums">
-              {formatPEN(current.desperdicio_nocturno_pen)}/mes
-            </strong>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
-            <span className="text-zinc-600">Picos Hora Punta</span>
-            <strong className="font-semibold text-zinc-950 tabular-nums">
-              {formatPEN(current.desperdicio_picos_hp_pen)}/mes
-            </strong>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
-            <span className="text-zinc-600">Multa Reactiva</span>
-            <strong className="font-semibold text-zinc-950 tabular-nums">
-              {formatPEN(current.desperdicio_reactiva_pen)}/mes
-            </strong>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px]">
-          <div className="flex items-center gap-1.5 text-zinc-600">
-            <Info className="h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
-            <span>
-              <strong className="font-medium text-zinc-900">Cobertura ({current.label}):</strong>{" "}
-              <strong className="font-medium text-zinc-900">{current.covered_pct}% sub-medido</strong>{" "}
-              + {current.unmetered_pct}% Cargas No Sub-medidas ={" "}
-              {(current.medidor_kwh / 1000).toFixed(1)} MWh Kallpa.
-            </span>
-          </div>
-          {tab === "forecast" ? (
-            <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-[#0052CC] tabular-nums">
-              -{formatPEN(forecast.projected_savings_30d_pen)} ahorrados en 30d
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={onNavigatePeakGuard}
-              className="inline-flex items-center gap-1 font-medium text-[#0052CC] hover:underline"
-            >
-              <Activity className="h-3 w-3" />
-              <span>Abrir Replay Peak-Guard →</span>
-            </button>
+          {tab === "replay" && (
+            <PeakGuardReplay tc={tc} compact onNavigateSimulator={onNavigateSimulator} />
           )}
         </div>
       </div>
+
+      {tab !== "replay" && (
+        <div className="mt-4 space-y-2.5 border-t border-zinc-100 pt-3.5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
+              <span className="text-zinc-600">Luz / Cargas de noche</span>
+              <strong className="font-semibold text-zinc-950 tabular-nums">
+                {formatPEN(current.desperdicio_nocturno_pen)}/mes
+              </strong>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
+              <span className="text-zinc-600">Picos de aire (6–11 p.m.)</span>
+              <strong className="font-semibold text-zinc-950 tabular-nums">
+                {formatPEN(current.desperdicio_picos_hp_pen)}/mes
+              </strong>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs">
+              <span className="text-zinc-600">Multa mensual evitable</span>
+              <strong className="font-semibold text-zinc-950 tabular-nums">
+                {formatPEN(current.desperdicio_reactiva_pen)}/mes
+              </strong>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px]">
+            <div className="flex items-center gap-1.5 text-zinc-600">
+              <Info className="h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <span>
+                <strong className="font-medium text-zinc-900">
+                  Cobertura ({current.label}):
+                </strong>{" "}
+                <strong className="font-medium text-zinc-900">
+                  {current.covered_pct}% medido por áreas
+                </strong>{" "}
+                + {current.unmetered_pct}% otros equipos sin medidor individual.
+              </span>
+            </div>
+            {tab === "forecast" ? (
+              <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-[#0052CC] tabular-nums">
+                -{formatPEN(forecast.projected_savings_30d_pen)} ahorrados en 30d
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setTab("replay")}
+                className="font-medium text-[#0052CC] hover:underline"
+              >
+                Ver Replay Control 15-min →
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

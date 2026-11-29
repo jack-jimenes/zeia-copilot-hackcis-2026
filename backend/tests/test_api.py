@@ -193,3 +193,59 @@ def test_live_upload_september_and_restore():
     reset = client.post("/api/invoices/reset-demo?tc=3.75")
     assert reset.status_code == 200
     assert reset.json()["has_september"] is False
+
+
+def test_manager_business_areas_and_floor_comparison():
+    r = client.get("/api/dashboard?tc=3.75&month=2026-08&site_id=salaverry")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["site_id"] == "salaverry"
+    assert d["data_status"] == "AUDITADO"
+    assert d["is_simulated"] is False
+
+    areas = d["business_areas"]
+    assert len(areas) == 5
+    area_ids = [a["area_id"] for a in areas]
+    assert area_ids == ["climatizacion", "iluminacion", "ventilacion", "servicios", "no_medido"]
+
+    floors = d["floor_comparison"]
+    assert len(floors) == 4
+    assert [f["floor_label"] for f in floors] == ["Piso 1", "Piso 2", "Piso 3", "Piso 4"]
+    assert sum(1 for f in floors if f["is_top_offender"]) == 1
+
+    ledger = d["savings_ledger"]
+    assert len(ledger) == 4
+    assert all(item["data_status"] == "AUDITADO" for item in ledger)
+
+
+def test_portfolio_auditado_vs_simulado():
+    p = client.get("/api/portfolio?tc=3.75&month=2026-08")
+    assert p.status_code == 200
+    body = p.json()
+    sites = body["sites"]
+    assert len(sites) == 6
+    audited = [s for s in sites if s["data_status"] == "AUDITADO"]
+    simulated = [s for s in sites if s["data_status"] == "SIMULADO"]
+    assert len(audited) == 1
+    assert audited[0]["site_id"] == "salaverry"
+    assert len(simulated) == 5
+    assert body["portfolio_kpis"]["chain_scale_reference"] == 300
+
+    # Verificar dashboard dinámico sobre una sede simulada
+    sim_dash = client.get("/api/dashboard?tc=3.75&month=2026-08&site_id=sim_jockey")
+    assert sim_dash.status_code == 200
+    sd = sim_dash.json()
+    assert sd["data_status"] == "SIMULADO"
+    assert sd["is_simulated"] is True
+
+
+def test_replay_september_15_episode():
+    r = client.get("/api/peak-guard/replay?episode=2026-09-15&tc=3.75")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["episode"] == "2026-09-15"
+    assert body["cap_kw"] == 415.0
+    assert body["peak_real_kw"] > 450.0
+    assert body["peak_guarded_kw"] < body["peak_real_kw"]
+    assert body["kw_shaved"] >= 15.0
+    assert body["savings_pen"] > 900.0

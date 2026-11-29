@@ -141,16 +141,16 @@ export function BusinessCaseModal({
           <h3 className="font-semibold text-slate-900">Hoja de Ruta de Implementación Inmediata (Piloto Salaverry)</h3>
           <ul className="mt-2 space-y-1.5 text-slate-700">
             <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              <span><strong>Semana 1:</strong> Corte horario automático 22:00–07:00 h en tableros <code>TG-TR1</code> (<code>TD-A2</code>/<code>TD-A1</code>) y cargas no críticas de <code>TGE-TR1</code>.</span>
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <span><strong>Semana 1:</strong> Corte horario automático 10:15 p.m.–7:00 a.m. en Iluminación Comercial (Pisos 1–4) y servicios no críticos.</span>
             </li>
             <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              <span><strong>Semana 2:</strong> Enclavamiento Peak-Guard entre <code>CHILL1</code> y <code>CHILL2</code> en <code>TG-TR2</code> para evitar arranques simultáneos en 18:00–23:00 h.</span>
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <span><strong>Semana 2:</strong> Regulación preventiva Zeia entre los 2 aires centrales para evitar picos simultáneos de 6:00 p.m. a 11:00 p.m.</span>
             </li>
             <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              <span><strong>Semana 3–4:</strong> Mantenimiento de banco de condensadores en <code>TG-TR2</code> y compensación local en <code>TF-VM</code> y <code>TD-FE</code> para eliminar multa reactiva.</span>
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <span><strong>Semana 3–4:</strong> Calibración del compensador en cuarto eléctrico sobre ventilación 24/7 para eliminar la multa mensual.</span>
             </li>
           </ul>
           <p className="mt-3 border-t border-slate-200 pt-2 text-[11px] text-slate-500">

@@ -10,7 +10,11 @@ from pydantic import BaseModel, Field
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.agents.work_order import generate_work_order
 from app.core.config import settings
-from app.services.analytics import get_dashboard_payload, get_peak_guard_replay
+from app.services.analytics import (
+    get_dashboard_payload,
+    get_peak_guard_replay,
+    get_portfolio_summary,
+)
 from app.services.pdf_ingest import (
     ingest_invoice_pdf,
     load_september_sample,
@@ -72,9 +76,21 @@ def health() -> dict[str, str]:
 def api_dashboard(
     tc: float = Query(default=3.75, gt=0, le=15.0),
     month: str | None = Query(default=None),
+    site_id: str = Query(default="salaverry"),
 ) -> dict:
     try:
-        return get_dashboard_payload(tc=tc, month=month)
+        return get_dashboard_payload(tc=tc, month=month, site_id=site_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/portfolio")
+def api_portfolio(
+    tc: float = Query(default=3.75, gt=0, le=15.0),
+    month: str | None = Query(default=None),
+) -> dict:
+    try:
+        return get_portfolio_summary(tc=tc, month=month)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

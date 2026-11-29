@@ -1,0 +1,200 @@
+"use client";
+
+import { useId, useState } from "react";
+import { ArrowRight, Building2, Info } from "lucide-react";
+import { formatPEN } from "@/lib/api";
+import type { PortfolioPayload } from "@/lib/types";
+
+interface PortfolioViewProps {
+  portfolio: PortfolioPayload | null;
+  onSelectSite: (siteId: string) => void;
+  onNavigateSimulator: () => void;
+}
+
+export function PortfolioView({
+  portfolio,
+  onSelectSite,
+  onNavigateSimulator,
+}: PortfolioViewProps) {
+  const [onlyAudited, setOnlyAudited] = useState(false);
+  const toggleId = useId();
+
+  if (!portfolio) {
+    return (
+      <div className="flex h-64 items-center justify-center rounded-xl border border-zinc-200 bg-white text-xs text-zinc-500">
+        Cargando ranking multi-sede...
+      </div>
+    );
+  }
+
+  const visibleSites = onlyAudited
+    ? portfolio.sites.filter((s) => !s.is_simulated)
+    : portfolio.sites;
+
+  const k = portfolio.portfolio_kpis;
+
+  return (
+    <div className="space-y-4">
+      {/* KPIs de Portafolio Multi-Sede */}
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <article className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
+            <span>Sedes Auditadas Reales</span>
+            <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] text-zinc-700">
+              AUDITADO
+            </span>
+          </div>
+          <p className="mt-2 text-2xl font-semibold text-zinc-950 tabular-nums">
+            {k.audited_sites} sede piloto
+          </p>
+          <p className="mt-1 text-xs text-zinc-500">
+            Sede Salaverry ({portfolio.month_label}) · Desperdicio:{" "}
+            <strong className="font-medium text-rose-600 tabular-nums">
+              {formatPEN(k.salaverry_monthly_waste_pen)}/mes
+            </strong>
+          </p>
+        </article>
+
+        <article className="rounded-xl border border-dashed border-zinc-300 bg-white p-5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-600">
+            <span>Vista de Red (Ranking)</span>
+            <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-[#0052CC]">
+              {k.simulated_preview_sites} SIMULADAS
+            </span>
+          </div>
+          <p className="mt-2 text-2xl font-semibold text-zinc-950 tabular-nums">
+            {portfolio.sites.length} locales en consola
+          </p>
+          <p className="mt-1 text-xs text-zinc-500">
+            Ordenados automáticamente de mayor a menor pérdida evitable
+          </p>
+        </article>
+
+        <article className="rounded-xl border border-dashed border-zinc-300 bg-white p-5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-600">
+            <span>Potencial Cadena ({k.chain_scale_reference} locales)</span>
+            <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-[#0052CC]">
+              PROYECCIÓN · POR VALIDAR
+            </span>
+          </div>
+          <p className="mt-2 text-2xl font-semibold text-[#0052CC] tabular-nums">
+            {formatPEN(k.projected_300_annual_savings_pen)}
+            <span className="text-sm font-normal text-zinc-400">/año</span>
+          </p>
+          <button
+            type="button"
+            onClick={onNavigateSimulator}
+            className="mt-1 text-xs font-medium text-[#0052CC] hover:underline"
+          >
+            Ajustar supuestos en Simulador →
+          </button>
+        </article>
+      </section>
+
+      {/* Tabla Ranking por Excepción */}
+      <section className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Building2 className="h-4 w-4 text-[#0052CC]" />
+              <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+                Ranking de Locales por Desperdicio Evitable
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Haz clic en cualquier tienda para inspeccionar su infraestructura por áreas y pisos.
+            </p>
+          </div>
+
+          <label
+            htmlFor={toggleId}
+            className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-800"
+          >
+            <span>Solo Auditadas</span>
+            <input
+              id={toggleId}
+              type="checkbox"
+              role="switch"
+              {...({ switch: "" } as Record<string, string>)}
+              checked={onlyAudited}
+              onChange={(e) => setOnlyAudited(e.target.checked)}
+              className="zeia-switch"
+            />
+          </label>
+        </div>
+
+        <div className="mt-3 flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs text-zinc-600">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+          <span>{portfolio.disclaimer}</span>
+        </div>
+
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-zinc-200 text-[11px] font-medium text-zinc-500">
+                <th className="py-2.5 pr-3">Sede / Formato</th>
+                <th className="px-3 py-2.5">Estado de Datos</th>
+                <th className="px-3 py-2.5 text-right">Factura Mes</th>
+                <th className="px-3 py-2.5 text-right">Gasto Evitable</th>
+                <th className="px-3 py-2.5">Foco Principal Detectado</th>
+                <th className="py-2.5 pl-3 text-right">Acción</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-200">
+              {visibleSites.map((s) => (
+                <tr
+                  key={s.site_id}
+                  onClick={() => onSelectSite(s.site_id)}
+                  className="cursor-pointer transition hover:bg-zinc-50/90"
+                >
+                  <td className="py-3 pr-3">
+                    <div className="font-semibold text-zinc-950">{s.name}</div>
+                    <div className="text-[11px] text-zinc-500">
+                      {s.city} · {s.format}
+                    </div>
+                  </td>
+                  <td className="px-3 py-3">
+                    <span
+                      className={`inline-flex whitespace-nowrap rounded border px-2 py-0.5 text-[10px] font-medium ${
+                        s.is_simulated
+                          ? "border-blue-200 bg-blue-50 text-[#0052CC]"
+                          : "border-zinc-200 bg-zinc-100 text-zinc-900"
+                      }`}
+                    >
+                      {s.is_simulated ? "SIMULADO · MODELO MULTI-SEDE" : "AUDITADO"}
+                    </span>
+                  </td>
+                  <td className="px-3 py-3 text-right font-medium text-zinc-800 tabular-nums">
+                    {formatPEN(s.monthly_bill_pen)}
+                  </td>
+                  <td className="px-3 py-3 text-right tabular-nums">
+                    <span className="font-semibold text-rose-600">
+                      {formatPEN(s.recoverable_waste_monthly_pen)}/mes
+                    </span>
+                    <span className="block text-[10px] text-zinc-500">
+                      {s.waste_pct_of_bill}% del recibo
+                    </span>
+                  </td>
+                  <td className="max-w-xs px-3 py-3 text-[11px] text-zinc-600">{s.top_issue}</td>
+                  <td className="py-3 pl-3 text-right">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSite(s.site_id);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-900 hover:bg-zinc-950 hover:text-white"
+                    >
+                      <span>Inspeccionar</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

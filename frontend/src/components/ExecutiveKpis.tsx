@@ -8,9 +8,15 @@ interface ExecutiveKpisProps {
   kpis: ForensicBreakdown;
   simulation: SimulationResult | null;
   tc: number;
+  dataStatus?: string;
 }
 
-export function ExecutiveKpis({ kpis, simulation, tc }: ExecutiveKpisProps) {
+export function ExecutiveKpis({
+  kpis,
+  simulation,
+  tc,
+  dataStatus = "AUDITADO",
+}: ExecutiveKpisProps) {
   const numSites = simulation?.multi_site.num_sites ?? 1;
   const multiAnnual =
     simulation?.multi_site.annual_savings_pen ?? kpis.desperdicio_total_pen * 12;
@@ -20,12 +26,12 @@ export function ExecutiveKpis({ kpis, simulation, tc }: ExecutiveKpisProps) {
       aria-label="Indicadores ejecutivos clave"
       className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
     >
-      {/* 1. Factura Total */}
+      {/* 1. Factura del Mes */}
       <article className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-500">
-          <span>Factura Total ({kpis.label})</span>
+          <span>Factura del Mes ({kpis.label})</span>
           <span className="shrink-0 rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
-            AUDITADO
+            {dataStatus}
           </span>
         </div>
         <div className="mt-2.5 flex items-baseline justify-between">
@@ -35,17 +41,16 @@ export function ExecutiveKpis({ kpis, simulation, tc }: ExecutiveKpisProps) {
           <DollarSign className="h-4 w-4 text-zinc-400" />
         </div>
         <p className="mt-2 text-xs text-zinc-500 tabular-nums">
-          US$ {kpis.total_usd.toLocaleString("en-US", { minimumFractionDigits: 2 })} (×{tc.toFixed(2)}) +{" "}
-          {formatPEN(kpis.total_pen_raw)}
+          Consumo total medido: {(kpis.medidor_kwh / 1000).toFixed(1)} MWh (TC {tc.toFixed(2)})
         </p>
       </article>
 
-      {/* 2. Efecto Mercado Externo */}
+      {/* 2. Subida por Tarifa Externa */}
       <article className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-500">
-          <span>Efecto Mercado (vs Abr)</span>
+          <span>Subida por Tarifa Externa</span>
           <span className="shrink-0 rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
-            AUDITADO
+            {dataStatus}
           </span>
         </div>
         <div className="mt-2.5 flex items-baseline justify-between">
@@ -54,21 +59,17 @@ export function ExecutiveKpis({ kpis, simulation, tc }: ExecutiveKpisProps) {
           </span>
           <TrendingUp className="h-4 w-4 text-[#0052CC]" />
         </div>
-        <p className="mt-2 text-xs text-zinc-500 tabular-nums">
-          Tarifa HP efectiva:{" "}
-          <strong className="font-medium text-zinc-800">
-            US$ {kpis.pu_efectivo_hp_usd_mwh.toFixed(2)}/MWh
-          </strong>{" "}
-          (vs US$ 38.59 Abr)
+        <p className="mt-2 text-xs text-zinc-500">
+          Alza de precio de mercado vs. abril (externo a la tienda)
         </p>
       </article>
 
-      {/* 3. Desperdicio Recuperable */}
+      {/* 3. Gasto Evitable en Tienda */}
       <article className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-500">
-          <span>Desperdicio Recuperable</span>
+          <span>Gasto Evitable en Tienda</span>
           <span className="shrink-0 rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
-            AUDITADO
+            {dataStatus}
           </span>
         </div>
         <div className="mt-2.5 flex items-baseline justify-between">
@@ -79,7 +80,7 @@ export function ExecutiveKpis({ kpis, simulation, tc }: ExecutiveKpisProps) {
           <AlertTriangle className="h-4 w-4 text-rose-600" />
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-500 tabular-nums">
-          <span>Nocturno {formatPEN(kpis.desperdicio_nocturno_pen)}</span>
+          <span>Noche {formatPEN(kpis.desperdicio_nocturno_pen)}</span>
           <span aria-hidden="true" className="text-zinc-300">
             ·
           </span>
@@ -87,11 +88,11 @@ export function ExecutiveKpis({ kpis, simulation, tc }: ExecutiveKpisProps) {
           <span aria-hidden="true" className="text-zinc-300">
             ·
           </span>
-          <span>Reactiva {formatPEN(kpis.desperdicio_reactiva_pen)}</span>
+          <span>Multa {formatPEN(kpis.desperdicio_reactiva_pen)}</span>
         </div>
       </article>
 
-      {/* 4. Escalamiento Multi-Sede (Proyección) */}
+      {/* 4. Proyección Multi-Sede */}
       <article className="overflow-hidden rounded-xl border border-dashed border-zinc-300 bg-white p-5 shadow-2xs">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-600">
           <span className="flex min-w-0 items-center gap-1.5 truncate">

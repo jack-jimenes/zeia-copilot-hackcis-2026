@@ -23,20 +23,20 @@ interface HeaderBarProps {
 
 const VIEW_META: Record<NavView, { title: string; subtitle: string }> = {
   overview: {
-    title: "Resumen Ejecutivo",
-    subtitle: "Desglose Mercado Externo vs. Desperdicio Interno Auditado",
+    title: "Resumen & Ahorros",
+    subtitle: "Qué subió por tarifa externa, qué se desperdicia en tienda y cuánto recuperar",
   },
-  peakguard: {
-    title: "Peak-Guard & Telemetría",
-    subtitle: "Simulación de intervención autónoma sobre rampa real 15-min",
+  portfolio: {
+    title: "Portafolio Multi-Sede",
+    subtitle: "Ranking por gasto evitable (Sede Salaverry auditada + 5 sedes simuladas de red)",
   },
-  unifilar: {
-    title: "Gemelo Unifilar & Alertas",
-    subtitle: "Topología eléctrica, problemas sistémicos y despacho a campo",
+  infrastructure: {
+    title: "Infraestructura de Tienda",
+    subtitle: "Consumo por áreas de negocio, comparativa por pisos y respaldo del plano",
   },
   simulator: {
     title: "Simulador & Business Case",
-    subtitle: "Intervenciones por tablero, retorno de inversión y escala multi-sede",
+    subtitle: "Acciones concretas de ahorro, retorno de inversión y escala 1–300 locales",
   },
 };
 
@@ -70,13 +70,10 @@ export function HeaderBar({
               {site.client}
             </span>
           </div>
-          <p className="hidden truncate text-[11px] text-zinc-500 md:block">
-            {meta.subtitle}
-          </p>
+          <p className="hidden truncate text-[11px] text-zinc-500 md:block">{meta.subtitle}</p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {/* Selector de Mes */}
           <label className="flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-600 shadow-2xs">
             <span className="hidden sm:inline text-zinc-400">Mes</span>
             <select
@@ -93,9 +90,11 @@ export function HeaderBar({
             </select>
           </label>
 
-          {/* Tipo de Cambio */}
-          <label className="flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-600 shadow-2xs">
-            <span className="text-zinc-400">TC</span>
+          <label
+            title="Tipo de cambio referencial S/ por US$"
+            className="hidden h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-xs text-zinc-500 shadow-2xs sm:flex"
+          >
+            <span className="text-[11px] text-zinc-400">TC</span>
             <input
               type="number"
               aria-label="Tipo de cambio en Soles por Dólar"
@@ -107,11 +106,10 @@ export function HeaderBar({
                 const v = parseFloat(e.target.value);
                 if (!Number.isNaN(v) && v > 0) onChangeTc(v);
               }}
-              className="w-12 bg-transparent text-right font-mono font-medium text-zinc-950 tabular-nums outline-none"
+              className="w-11 bg-transparent text-right font-mono text-xs font-medium text-zinc-900 tabular-nums outline-none"
             />
           </label>
 
-          {/* Audio Ejecutivo */}
           <button
             type="button"
             onClick={onToggleVoice}
@@ -137,7 +135,6 @@ export function HeaderBar({
             )}
           </button>
 
-          {/* Ingesta PDF */}
           <button
             type="button"
             onClick={onOpenUpload}
@@ -159,7 +156,6 @@ export function HeaderBar({
             </button>
           )}
 
-          {/* Abrir Copiloto IA Drawer estilo Linear */}
           <button
             type="button"
             onClick={onOpenAgent}

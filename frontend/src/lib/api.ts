@@ -2,6 +2,7 @@ import type {
   ChatResponse,
   DashboardPayload,
   PeakGuardReplay,
+  PortfolioPayload,
   SimulationResult,
   ToolTraceStep,
   UploadInvoiceResponse,
@@ -24,10 +25,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export function fetchDashboard(tc: number, month?: string): Promise<DashboardPayload> {
-  const params = new URLSearchParams({ tc: String(tc) });
+export function fetchDashboard(
+  tc: number,
+  month?: string,
+  siteId: string = "salaverry"
+): Promise<DashboardPayload> {
+  const params = new URLSearchParams({ tc: String(tc), site_id: siteId });
   if (month) params.set("month", month);
   return request<DashboardPayload>(`/api/dashboard?${params.toString()}`);
+}
+
+export function fetchPortfolio(tc: number, month?: string): Promise<PortfolioPayload> {
+  const params = new URLSearchParams({ tc: String(tc) });
+  if (month) params.set("month", month);
+  return request<PortfolioPayload>(`/api/portfolio?${params.toString()}`);
 }
 
 export function fetchPeakGuardReplay(episode: string, tc: number): Promise<PeakGuardReplay> {

@@ -1,25 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowRight, Flame, Send, Sparkles, Volume2 } from "lucide-react";
+import { AlertCircle, Volume2 } from "lucide-react";
 import {
   fetchDashboard,
-  formatPEN,
+  fetchPortfolio,
   postSimulate,
   postVoiceBriefing,
-  postWorkOrder,
   resetDemoSeed,
 } from "@/lib/api";
 import type {
   DashboardPayload,
+  PortfolioPayload,
   SimulationResult,
-  WorkOrderResponse,
 } from "@/lib/types";
 import { AppSidebar, type NavView } from "@/components/AppSidebar";
 import { HeaderBar } from "@/components/HeaderBar";
 import { ExecutiveKpis } from "@/components/ExecutiveKpis";
 import { ForensicChart } from "@/components/ForensicChart";
-import { PeakGuardReplay } from "@/components/PeakGuardReplay";
+import { SavingsLedgerPanel } from "@/components/SavingsLedgerPanel";
+import { PortfolioView } from "@/components/PortfolioView";
 import { CircuitParetoMap } from "@/components/CircuitParetoMap";
 import { PeakShavingSim } from "@/components/PeakShavingSim";
 import { LinearAgentDrawer } from "@/components/LinearAgentDrawer";
@@ -30,14 +30,17 @@ import { BusinessCaseModal } from "@/components/BusinessCaseModal";
 export default function HomePage() {
   const [tc, setTc] = useState<number>(3.75);
   const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
+  const [siteId, setSiteId] = useState<string>("salaverry");
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [portfolio, setPortfolio] = useState<PortfolioPayload | null>(null);
   const [simulation, setSimulation] = useState<SimulationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Navegación Samsara / shadcn
+  // Navegación ejecutiva
   const [activeView, setActiveView] = useState<NavView>("overview");
+  const [selectedAreaId, setSelectedAreaId] = useState<string | undefined>(undefined);
 
-  // Simulador por tableros
+  // Simulador multi-sede
   const [peakShavingKw, setPeakShavingKw] = useState<number>(45);
   const [nightReductionPct, setNightReductionPct] = useState<number>(80);
   const [reactiveFixPct, setReactiveFixPct] = useState<number>(100);
@@ -45,8 +48,6 @@ export default function HomePage() {
 
   // Copiloto Linear Drawer
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
-  const [agentTab, setAgentTab] = useState<"executive" | "field">("executive");
-  const [workOrder, setWorkOrder] = useState<WorkOrderResponse | null>(null);
 
   // Voz & Modales
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -59,7 +60,6 @@ export default function HomePage() {
   const [businessCaseOpen, setBusinessCaseOpen] = useState(false);
   const [bannerInsight, setBannerInsight] = useState<string | null>(null);
 
-  // Atajo global Ctrl+K / Cmd+K para Copiloto Linear
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -72,12 +72,16 @@ export default function HomePage() {
   }, []);
 
   const loadAll = useCallback(
-    async (nextTc: number, month?: string, signal?: AbortSignal) => {
+    async (nextTc: number, month: string | undefined, nextSiteId: string, signal?: AbortSignal) => {
       try {
         setError(null);
-        const data = await fetchDashboard(nextTc, month);
+        const [data, port] = await Promise.all([
+          fetchDashboard(nextTc, month, nextSiteId),
+          fetchPortfolio(nextTc, month),
+        ]);
         if (signal?.aborted) return;
         setDashboard(data);
+        setPortfolio(port);
         setSelectedMonth(data.selected_month);
       } catch (err) {
         if (signal?.aborted) return;
@@ -93,9 +97,9 @@ export default function HomePage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    loadAll(tc, selectedMonth, controller.signal);
+    loadAll(tc, selectedMonth, siteId, controller.signal);
     return () => controller.abort();
-  }, [tc, selectedMonth, loadAll]);
+  }, [tc, selectedMonth, siteId, loadAll]);
 
   useEffect(() => {
     if (!dashboard) return;
@@ -175,25 +179,15 @@ export default function HomePage() {
     }
   }
 
-  async function handleGenerateWorkOrder(targetId: string) {
-    if (!dashboard) return;
-    const wo = await postWorkOrder({
-      target_id: targetId,
-      tc,
-      month: dashboard.selected_month,
-    });
-    setWorkOrder(wo);
-    setAgentTab("field");
-    setAgentDrawerOpen(true);
-  }
-
   async function handleResetDemo() {
     const data = await resetDemoSeed(tc);
+    setSiteId("salaverry");
     setDashboard(data);
     setSelectedMonth(data.selected_month);
     setBannerInsight(null);
     setVoiceScript(null);
     setVoiceBadge(null);
+    fetchPortfolio(tc, data.selected_month).then(setPortfolio).catch(() => {});
   }
 
   if (error) {
@@ -206,7 +200,7 @@ export default function HomePage() {
         <p className="mt-1 text-xs text-zinc-500">{error}</p>
         <button
           type="button"
-          onClick={() => loadAll(tc, selectedMonth)}
+          onClick={() => loadAll(tc, selectedMonth, siteId)}
           className="mt-4 rounded-md bg-zinc-950 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800"
         >
           Reintentar conexión
@@ -218,25 +212,22 @@ export default function HomePage() {
   if (!dashboard) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#FAFAFA] text-xs font-medium text-zinc-500">
-        Cargando FisiOps · Zeia Telemetry...
+        Cargando Consola Ejecutiva Zeia...
       </main>
     );
   }
 
-  const topPriorities = dashboard.anomalies.slice(0, 3);
-
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAFA] text-zinc-950 lg:flex-row">
       <AppSidebar
-        site={dashboard.site}
         activeView={activeView}
         onSelectView={setActiveView}
-        anomalyCount={dashboard.anomalies.length}
+        activeSiteName={dashboard.site.branch}
+        dataStatus={dashboard.data_status}
+        isSimulated={dashboard.is_simulated}
+        onResetSiteToSalaverry={() => setSiteId("salaverry")}
         coveredPct={dashboard.current_kpis.covered_pct}
-        onOpenAgent={() => {
-          setAgentTab("executive");
-          setAgentDrawerOpen(true);
-        }}
+        onOpenAgent={() => setAgentDrawerOpen(true)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -257,10 +248,7 @@ export default function HomePage() {
           voiceLoading={voiceLoading}
           onToggleVoice={handleToggleVoice}
           onOpenUpload={() => setUploadOpen(true)}
-          onOpenAgent={() => {
-            setAgentTab("executive");
-            setAgentDrawerOpen(true);
-          }}
+          onOpenAgent={() => setAgentDrawerOpen(true)}
           onResetDemo={handleResetDemo}
         />
 
@@ -292,6 +280,7 @@ export default function HomePage() {
                 kpis={dashboard.current_kpis}
                 simulation={simulation}
                 tc={tc}
+                dataStatus={dashboard.data_status}
               />
 
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -301,100 +290,47 @@ export default function HomePage() {
                     current={dashboard.current_kpis}
                     hourly={dashboard.hourly_profile}
                     forecast={dashboard.forecast_30d}
-                    onNavigatePeakGuard={() => setActiveView("peakguard")}
+                    tc={tc}
+                    onNavigateSimulator={() => setActiveView("simulator")}
                   />
                 </div>
 
-                {/* Top 3 Prioridades Operativas (sin saturar la pantalla principal) */}
-                <section className="flex h-full flex-col justify-between rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs xl:col-span-4">
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Flame className="h-4 w-4 text-rose-600" />
-                        <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
-                          Prioridades de Ahorro
-                        </h2>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveView("unifilar")}
-                        className="text-xs font-medium text-[#0052CC] hover:underline"
-                      >
-                        Ver {dashboard.anomalies.length} →
-                      </button>
-                    </div>
-                    <p className="mt-0.5 text-xs text-zinc-500">
-                      Principales tableros auditados listos para intervención técnica.
-                    </p>
-
-                    <div className="mt-4 divide-y divide-zinc-200 rounded-lg border border-zinc-200">
-                      {topPriorities.map((a) => (
-                        <div key={a.anomaly_id} className="p-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-800">
-                              {a.dwg_code}
-                            </code>
-                            <span className="text-xs font-semibold text-rose-600 tabular-nums">
-                              {formatPEN(a.est_impact_pen)}
-                              <span className="font-normal text-zinc-500">
-                                {a.billing_scope === "MENSUAL" ? "/mes" : " (ev.)"}
-                              </span>
-                            </span>
-                          </div>
-                          <p className="mt-1.5 line-clamp-2 text-xs font-medium text-zinc-900">
-                            {a.title}
-                          </p>
-                          <div className="mt-2 flex items-center justify-between">
-                            <span className="text-[10px] uppercase tracking-wide text-zinc-400">
-                              {a.category === "SISTEMICO" ? "Sistémico" : "Evento Puntual"}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleGenerateWorkOrder(a.anomaly_id)}
-                              className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-800 transition hover:bg-zinc-950 hover:text-white"
-                            >
-                              <Send className="h-3 w-3" />
-                              <span>Orden WhatsApp</span>
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="mt-4 space-y-2 border-t border-zinc-100 pt-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAgentTab("executive");
-                        setAgentDrawerOpen(true);
-                      }}
-                      className="flex w-full items-center justify-between rounded-md bg-zinc-950 px-3.5 py-2.5 text-xs font-medium text-white transition hover:bg-zinc-800"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Sparkles className="h-3.5 w-3.5 text-blue-400" />
-                        <span>Preguntar al Copiloto Agéntico (DuckDB)</span>
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5 text-zinc-400" />
-                    </button>
-                  </div>
-                </section>
+                <div className="xl:col-span-4">
+                  <SavingsLedgerPanel
+                    items={dashboard.savings_ledger}
+                    onInspectArea={(areaId) => {
+                      setSelectedAreaId(areaId);
+                      setActiveView("infrastructure");
+                    }}
+                    onOpenSimulator={() => setActiveView("simulator")}
+                  />
+                </div>
               </div>
             </>
           )}
 
-          {activeView === "peakguard" && (
-            <PeakGuardReplay tc={tc} onTriggerWorkOrder={handleGenerateWorkOrder} />
+          {activeView === "portfolio" && (
+            <PortfolioView
+              portfolio={portfolio}
+              onSelectSite={(nextSiteId) => {
+                setSiteId(nextSiteId);
+                setActiveView("infrastructure");
+              }}
+              onNavigateSimulator={() => setActiveView("simulator")}
+            />
           )}
 
-          {activeView === "unifilar" && (
+          {activeView === "infrastructure" && (
             <CircuitParetoMap
-              circuits={dashboard.pareto_circuits}
-              anomalies={dashboard.anomalies}
-              coveredPct={dashboard.current_kpis.covered_pct}
-              unmeteredPct={dashboard.current_kpis.unmetered_pct}
-              onGenerateWorkOrder={handleGenerateWorkOrder}
+              siteName={dashboard.site.branch}
+              dataStatus={dashboard.data_status}
+              isSimulated={dashboard.is_simulated}
+              areas={dashboard.business_areas}
+              floors={dashboard.floor_comparison}
+              selectedAreaId={selectedAreaId}
               onOpenUnifilarModal={() => setUnifilarOpen(true)}
+              onNavigateSimulator={() => setActiveView("simulator")}
+              onResetToSalaverry={() => setSiteId("salaverry")}
             />
           )}
 
@@ -413,7 +349,6 @@ export default function HomePage() {
               }}
               simulation={simulation}
               onOpenBusinessCase={() => setBusinessCaseOpen(true)}
-              onGenerateWorkOrder={handleGenerateWorkOrder}
             />
           )}
         </main>
@@ -422,13 +357,13 @@ export default function HomePage() {
       <LinearAgentDrawer
         open={agentDrawerOpen}
         onClose={() => setAgentDrawerOpen(false)}
-        activeTab={agentTab}
-        onTabChange={setAgentTab}
         tc={tc}
         selectedMonth={dashboard.selected_month}
         monthLabel={dashboard.current_kpis.label}
-        workOrder={workOrder}
-        onSelectWorkOrder={handleGenerateWorkOrder}
+        onNavigateInfrastructure={() => {
+          setAgentDrawerOpen(false);
+          setActiveView("infrastructure");
+        }}
         onNavigateSimulator={() => {
           setAgentDrawerOpen(false);
           setActiveView("simulator");
@@ -440,21 +375,23 @@ export default function HomePage() {
         tc={tc}
         onClose={() => setUploadOpen(false)}
         onSuccess={(nextDash, insight) => {
+          setSiteId("salaverry");
           setDashboard(nextDash);
           setSelectedMonth(nextDash.selected_month);
           setBannerInsight(insight);
           setVoiceScript(null);
           setVoiceBadge(null);
+          fetchPortfolio(tc, nextDash.selected_month).then(setPortfolio).catch(() => {});
         }}
       />
 
       <UnifilarModal
         open={unifilarOpen}
-        circuits={dashboard.pareto_circuits}
+        siteName={dashboard.site.branch}
+        areas={dashboard.business_areas}
         coveredPct={dashboard.current_kpis.covered_pct}
         unmeteredPct={dashboard.current_kpis.unmetered_pct}
         onClose={() => setUnifilarOpen(false)}
-        onGenerateWorkOrder={handleGenerateWorkOrder}
       />
 
       <BusinessCaseModal

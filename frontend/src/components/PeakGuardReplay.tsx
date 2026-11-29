@@ -12,17 +12,22 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { CheckCircle2, Play, RotateCcw, ShieldAlert, Zap } from "lucide-react";
+import { ArrowRight, CheckCircle2, Play, RotateCcw, ShieldAlert, Zap } from "lucide-react";
 import { fetchPeakGuardReplay, formatPEN } from "@/lib/api";
 import type { PeakGuardReplay as PeakGuardReplayData } from "@/lib/types";
 
 interface PeakGuardReplayProps {
   tc: number;
-  onTriggerWorkOrder: (targetId: string) => void;
+  onNavigateSimulator: () => void;
+  compact?: boolean;
 }
 
-export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps) {
-  const [episode, setEpisode] = useState<"2026-07-25" | "2026-07-03">("2026-07-25");
+export function PeakGuardReplay({
+  tc,
+  onNavigateSimulator,
+  compact = false,
+}: PeakGuardReplayProps) {
+  const [episode, setEpisode] = useState<"2026-07-25" | "2026-07-03" | "2026-09-15">("2026-07-25");
   const [data, setData] = useState<PeakGuardReplayData | null>(null);
   const [stepIdx, setStepIdx] = useState<number>(16);
   const [playing, setPlaying] = useState(false);
@@ -51,7 +56,7 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
     }
     const timer = setTimeout(() => {
       setStepIdx((prev) => prev + 1);
-    }, 240);
+    }, 220);
     return () => clearTimeout(timer);
   }, [playing, stepIdx, data]);
 
@@ -63,8 +68,8 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
 
   if (!data) {
     return (
-      <div className="flex h-[360px] items-center justify-center rounded-xl border border-zinc-200 bg-white text-xs text-zinc-500">
-        Cargando episodio real de telemetría 15-min...
+      <div className="flex h-[280px] items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 text-xs text-zinc-500">
+        Cargando episodio real de telemetría 15-min (Salaverry)...
       </div>
     );
   }
@@ -72,50 +77,42 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
   const visibleSeries = data.series.slice(0, stepIdx);
 
   return (
-    <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
-            Piloto Automático Peak-Guard — Telemetría Real 15-min (Hora Punta 18:00–20:45 h)
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-500">
-            Detecta la rampa simultánea de Chillers y bloquea el segundo compresor antes del cierre 15-min de Kallpa.
-          </p>
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-[11px]">
+            {[
+              { id: "2026-07-25", label: "25 Jul (555 kW)" },
+              { id: "2026-07-03", label: "03 Jul (601 kW)" },
+              { id: "2026-09-15", label: "15 Set (456 kW)" },
+            ].map((ep) => (
+              <button
+                key={ep.id}
+                type="button"
+                onClick={() => setEpisode(ep.id as typeof episode)}
+                className={`rounded px-2 py-1 font-medium transition ${
+                  episode === ep.id
+                    ? "bg-white text-zinc-950 shadow-2xs"
+                    : "text-zinc-500 hover:text-zinc-950"
+                }`}
+              >
+                {ep.label}
+              </button>
+            ))}
+          </div>
+          <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
+            Datos auditados Salaverry (15-min)
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setEpisode("2026-07-25")}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition ${
-                episode === "2026-07-25"
-                  ? "bg-white text-zinc-950 shadow-2xs"
-                  : "text-zinc-500 hover:text-zinc-950"
-              }`}
-            >
-              25 Jul (555.2 kW)
-            </button>
-            <button
-              type="button"
-              onClick={() => setEpisode("2026-07-03")}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition ${
-                episode === "2026-07-03"
-                  ? "bg-white text-zinc-950 shadow-2xs"
-                  : "text-zinc-500 hover:text-zinc-950"
-              }`}
-            >
-              03 Jul (Pico 601 kW)
-            </button>
-          </div>
-
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={startReplay}
             className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800"
           >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            <span>{playing ? "Simulando..." : "Simular Peak-Guard"}</span>
+            <Play className="h-3 w-3 fill-current" />
+            <span>{playing ? "Simulando..." : "Simular Control"}</span>
           </button>
 
           <button
@@ -124,20 +121,20 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
             className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
           >
             <RotateCcw className="h-3 w-3" />
-            <span>{guardActive ? "Ocultar Corte" : "Mostrar Corte"}</span>
+            <span>{guardActive ? "Ocultar Ahorro" : "Mostrar Ahorro"}</span>
           </button>
         </div>
       </div>
 
-      <div className="h-[310px] w-full">
+      <div className={compact ? "h-[225px] w-full" : "h-[280px] w-full"}>
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={visibleSeries} margin={{ top: 12, right: 16, left: 0, bottom: 0 }}>
+          <AreaChart data={visibleSeries} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" vertical={false} />
             <XAxis dataKey="hhmm" stroke="#71717a" fontSize={11} tickLine={false} />
             <YAxis
               stroke="#71717a"
               fontSize={11}
-              domain={[300, 580]}
+              domain={[260, 580]}
               unit=" kW"
               tickLine={false}
               axisLine={false}
@@ -151,23 +148,23 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
                 color: "#09090b",
               }}
             />
-            <Legend wrapperStyle={{ fontSize: "12px" }} />
+            <Legend wrapperStyle={{ fontSize: "11px" }} />
             <ReferenceLine
               y={data.cap_kw}
               stroke="#18181b"
               strokeDasharray="4 4"
               label={{
-                value: `Límite Peak-Guard ${data.cap_kw} kW`,
+                value: `Meta eficiente ${data.cap_kw} kW`,
                 position: "insideTopLeft",
                 fill: "#18181b",
-                fontSize: 11,
+                fontSize: 10,
                 fontWeight: 600,
               }}
             />
             <Area
               type="monotone"
               dataKey="sum3_kw"
-              name="Demanda Real Sin Control (kW)"
+              name="Demanda real sin regulación (kW)"
               stroke="#e11d48"
               fill="#e11d48"
               fillOpacity={0.14}
@@ -178,7 +175,7 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
               <Area
                 type="monotone"
                 dataKey="peak_guard_kw"
-                name="Con Piloto Automático Peak-Guard (kW)"
+                name="Con regulación preventiva Zeia (kW)"
                 stroke="#0052cc"
                 fill="#0052cc"
                 fillOpacity={0.18}
@@ -190,11 +187,11 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
         </ResponsiveContainer>
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
         {data.timeline.map((step, i) => (
           <div
             key={i}
-            className="rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2.5 text-xs"
+            className="rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-[11px]"
           >
             <div className="flex items-center gap-1.5 font-semibold text-zinc-950">
               {i === 3 ? (
@@ -206,31 +203,32 @@ export function PeakGuardReplay({ tc, onTriggerWorkOrder }: PeakGuardReplayProps
                 {step.time} · {step.stage}
               </span>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-zinc-600">{step.detail}</p>
+            <p className="mt-0.5 leading-snug text-zinc-600">{step.detail}</p>
           </div>
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs">
         <div className="flex items-center gap-2 text-zinc-800">
-          <ShieldAlert className="h-4 w-4 text-[#0052CC]" />
+          <ShieldAlert className="h-4 w-4 shrink-0 text-[#0052CC]" />
           <span>
-            <strong className="font-semibold text-zinc-950">Recorte simulado en 15 min:</strong> -
-            {data.kw_shaved} kW ({data.peak_real_kw} → {data.peak_guarded_kw} kW) ={" "}
-            <strong className="font-semibold text-[#0052CC] tabular-nums">
-              {formatPEN(data.savings_pen)} salvados
-            </strong>{" "}
-            <span className="text-zinc-500">(a {formatPEN(data.kw_hp_pen)}/kW-mes).</span>
+            <strong>Recorte en bloque crítico de 15 min:</strong> -{data.kw_shaved} kW (
+            {data.peak_real_kw} → {data.peak_guarded_kw} kW) ={" "}
+            <strong className="text-[#0052CC] tabular-nums">
+              {formatPEN(data.savings_pen)} ahorrados en la factura
+            </strong>
+            .
           </span>
         </div>
         <button
           type="button"
-          onClick={() => onTriggerWorkOrder("PICO_HP_20260725_1830")}
-          className="rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800"
+          onClick={onNavigateSimulator}
+          className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-zinc-800"
         >
-          Despachar Bloqueo Chiller →
+          <span>Proyectar en Simulador</span>
+          <ArrowRight className="h-3 w-3" />
         </button>
       </div>
-    </section>
+    </div>
   );
 }

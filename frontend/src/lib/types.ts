@@ -116,7 +116,97 @@ export interface Forecast30d {
   series: ForecastPoint[];
 }
 
+export interface BusinessAreaEquipment {
+  id: string;
+  name: string;
+  cost_pen: number;
+  night_avg_kw: number;
+  status: "ok" | "warning" | "critical" | string;
+  technical_ref: string;
+}
+
+export interface BusinessAreaCard {
+  area_id: string;
+  name: string;
+  subtitle: string;
+  cost_pen: number;
+  share_pct: number;
+  status: "ok" | "warning" | "critical" | string;
+  plain_headline: string;
+  plain_diagnosis: string;
+  plain_strategy: string;
+  monthly_savings_pen: number;
+  annual_savings_pen: number;
+  technical_ref: string;
+  equipment_list: BusinessAreaEquipment[];
+}
+
+export interface FloorComparisonItem {
+  circuit_id: string;
+  floor_label: string;
+  zone_desc: string;
+  night_avg_kw: number;
+  est_night_pen: number;
+  est_total_pen: number;
+  share_night_pct: number;
+  is_top_offender: boolean;
+  technical_ref: string;
+  plain_note: string;
+}
+
+export interface SavingsLedgerItem {
+  action_id: string;
+  area_id: string;
+  area_name: string;
+  title: string;
+  tariff_axis: "ENERGIA_NOCTURNA" | "DEMANDA_HORA_PUNTA_15M" | "MULTA_ENERGIA_DESPERDICIADA" | string;
+  tariff_badge: string;
+  event_impact_text: string;
+  automation_control: string;
+  monthly_savings_pen: number;
+  annual_savings_pen: number;
+  technical_ref: string;
+  data_status: "AUDITADO" | "SIMULADO" | string;
+}
+
+export interface PortfolioSite {
+  site_id: string;
+  name: string;
+  city: string;
+  format: string;
+  data_status: "AUDITADO" | "SIMULADO" | string;
+  is_simulated: boolean;
+  monthly_bill_pen: number;
+  recoverable_waste_monthly_pen: number;
+  recoverable_waste_annual_pen: number;
+  night_waste_pen: number;
+  peak_waste_pen: number;
+  reactive_waste_pen: number;
+  waste_pct_of_bill: number;
+  covered_pct: number;
+  top_issue: string;
+}
+
+export interface PortfolioPayload {
+  month: string;
+  month_label: string;
+  exchange_rate: number;
+  disclaimer: string;
+  portfolio_kpis: {
+    audited_sites: number;
+    simulated_preview_sites: number;
+    chain_scale_reference: number;
+    salaverry_monthly_waste_pen: number;
+    salaverry_annual_savings_pen: number;
+    projected_300_annual_savings_pen: number;
+  };
+  sites: PortfolioSite[];
+}
+
 export interface DashboardPayload {
+  site_id: string;
+  data_status: "AUDITADO" | "SIMULADO" | string;
+  is_simulated: boolean;
   site: SiteInfo;
   exchange_rate: number;
   selected_month: string;
@@ -128,6 +218,9 @@ export interface DashboardPayload {
   pareto_circuits: CircuitPareto[];
   anomalies: AnomalyItem[];
   forecast_30d: Forecast30d;
+  business_areas: BusinessAreaCard[];
+  floor_comparison: FloorComparisonItem[];
+  savings_ledger: SavingsLedgerItem[];
 }
 
 export interface SimulationResult {
