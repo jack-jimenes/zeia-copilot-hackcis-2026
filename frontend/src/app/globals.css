@@ -101,6 +101,11 @@ body {
 .circuit-stats { display: flex; gap: 28px; flex-wrap: wrap; margin: 20px 0; }
 .circuit-stats small,.system-list small { display: block; }
 .circuit-stats strong { font-size: 21px; font-weight: 600; }
+.circuit-stats { align-items: baseline; }
+.circuit-stats strong.monthly-cost { font-size: clamp(32px,3vw,44px); letter-spacing: -.035em; line-height: 1.2; color: var(--green); }
+.evidence-panel .chart-unit { font-size: 12px; margin-top: 2px; }
+.cost-method { border-top: 1px solid var(--rule); margin-top: 18px; padding-top: 12px; font-size: 13px; }
+.cost-method summary { color: var(--green); }
 .evidence-panel figcaption { color: var(--ink); font-size: 14px; font-weight: 600; }
 .curve-chart { height: 180px; margin-top: 5px; }
 .coverage-note,.back-link { margin-block: 16px; }
@@ -140,8 +145,8 @@ body {
   .context-row { gap: 4px; }
 }
 @media(max-width: 430px) {
-  .floor text { font-size: 18px; }
-  .floor text + text { font-size: 16px; }
+  .floor text { font-size: 16px; }
+  .floor text + text { font-size: 19px; }
   .context-control select { max-width: 135px; }
   .context-control + .context-control { padding-left: 4px; }
   .context-control svg { display: none; }

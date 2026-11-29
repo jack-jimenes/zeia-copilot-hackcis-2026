@@ -248,7 +248,7 @@ export interface DashboardPayload {
   current_kpis: ForensicBreakdown;
   monthly_forensic: ForensicBreakdown[];
   hourly_profile: HourlyPoint[];
-  circuit_profiles?: Record<string, { hr: number; kw: number }[]>;
+  circuit_profiles?: Record<string, { hr: number; kw: number; cost_pen?: number }[]>;
   telemetry_month?: string;
   pareto_circuits: CircuitPareto[];
   anomalies: AnomalyItem[];

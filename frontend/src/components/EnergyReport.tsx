@@ -24,7 +24,7 @@ export function EnergyReport({ data, onInspect, onMonth }: {
   const months = data.monthly_forensic;
   const previous = months[months.findIndex(row => row.ym === current.ym) - 1];
   const maxBill = Math.max(1, ...months.map(row => row.total_bill_pen));
-  const highestFloor = data.floor_comparison.find(floor => floor.is_top_offender);
+  const highestFloor = [...data.floor_comparison].sort((a, b) => b.est_night_pen - a.est_night_pen)[0];
   const measured = data.site_id === "salaverry" && (!data.telemetry_month || data.telemetry_month === data.selected_month);
   const change = previous && previous.total_bill_pen > 0 ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1) : null;
   const available = data.savings_ledger.filter(item => item.monthly_savings_pen > 0 && item.area_id in opportunities);
@@ -34,9 +34,9 @@ export function EnergyReport({ data, onInspect, onMonth }: {
         <h2>{data.is_simulated ? "Factura proyectada" : "Factura del mes"}</h2>
         <div className="bill-amount">{formatPEN(current.total_bill_pen)}</div>
         {change !== null && previous && <p className="comparison"><strong>{change > 0 ? "+" : ""}{number(change)} %</strong> frente a {previous.label}</p>}
-        <p className="bill-note">{previous
-          ? `El consumo pasó de ${number(previous.medidor_kwh / 1000)} a ${number(current.medidor_kwh / 1000)} MWh. La tarifa en hora punta pasó de US$ ${number(previous.pu_efectivo_hp_usd_mwh, 2)} a US$ ${number(current.pu_efectivo_hp_usd_mwh, 2)} por MWh.`
-          : `El medidor principal registra ${number(current.medidor_kwh / 1000)} MWh en el primer período disponible.`}</p>
+        {previous && <p className="bill-note">{current.total_bill_pen === previous.total_bill_pen
+          ? "La factura mantuvo el mismo importe que el período anterior."
+          : `La factura ${current.total_bill_pen > previous.total_bill_pen ? "subió" : "bajó"} ${formatPEN(Math.abs(current.total_bill_pen - previous.total_bill_pen))}. El precio de la energía en hora punta ${current.pu_efectivo_hp_usd_mwh === previous.pu_efectivo_hp_usd_mwh ? "se mantuvo" : current.pu_efectivo_hp_usd_mwh > previous.pu_efectivo_hp_usd_mwh ? "aumentó" : "disminuyó"} respecto al mes anterior.`}</p>}
         <small>Tipo de cambio utilizado · S/ {number(data.exchange_rate, 2)} por dólar</small>
       </div>
       <div className="bill-history"><h3>Historial de la factura</h3><span className="muted">Miles de soles</span>
@@ -56,7 +56,7 @@ export function EnergyReport({ data, onInspect, onMonth }: {
         return <button className="opportunity" key={item.action_id} onClick={() => onInspect(item.area_id)}>
           <span className="area-icon"><Icon size={22}/></span>
           <span className="action-text"><strong>{action.title}</strong><span>{item.area_id === "iluminacion" && measured && highestFloor
-            ? `${highestFloor.floor_label} registra la mayor potencia de iluminación de madrugada. Revisar qué luces deben seguir encendidas.` : action.detail}</span></span>
+            ? `${highestFloor.floor_label} concentra el mayor gasto de iluminación de madrugada: ${formatPEN(highestFloor.est_night_pen)} en el mes. Revisar qué luces deben seguir encendidas.` : action.detail}</span></span>
           <span className="op-amount"><strong>{formatPEN(item.monthly_savings_pen)}</strong><small>{areaTitles[item.area_id]} · al mes</small></span>
           <span className="op-arrow">Ver por qué <ArrowUpRight size={15} aria-hidden="true"/></span>
         </button>;

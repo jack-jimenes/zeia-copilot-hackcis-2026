@@ -1,26 +1,37 @@
 import { useState } from "react";
 import { Area, AreaChart, CartesianGrid, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChevronRight, FileText, Network } from "lucide-react";
+import { formatPEN } from "@/lib/api";
 import { areaTitles, number } from "./EnergyReport";
 import type { DashboardPayload, FloorComparisonItem } from "@/lib/types";
+
+function monthlyEnergyCost(profile?: { cost_pen?: number }[]): number | null {
+  if (!profile?.length) return null;
+  let cost = 0;
+  for (const hour of profile) {
+    if (hour.cost_pen === undefined) return null;
+    cost += hour.cost_pen;
+  }
+  return cost;
+}
 
 function FloorSection({ floors, selected, onSelect }: {
   floors: FloorComparisonItem[]; selected?: string; onSelect: (id: string) => void;
 }) {
   const topDown = [...floors].reverse();
-  const max = Math.max(1, ...floors.map(f => f.night_avg_kw));
+  const max = Math.max(1, ...floors.map(f => f.est_night_pen));
   return <svg viewBox={`0 0 440 ${70 + 53 * floors.length}`} className="floor-section" role="group" aria-label="Corte esquemático, seleccionar piso de iluminación">
     <defs><pattern id="plan-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#c5d5ca" strokeWidth=".55"/></pattern></defs>
     <rect width="100%" height="100%" fill="url(#plan-grid)" />
     {topDown.map((f, i) => {
       const y = 46 + i * 53;
       const active = f.circuit_id === selected;
-      const shade = 95 - 35 * f.night_avg_kw / max;
+      const shade = 95 - 35 * f.est_night_pen / max;
       return <g key={f.circuit_id} role="button" tabIndex={0} aria-pressed={active}
-        aria-label={`${f.floor_label}, ${number(f.night_avg_kw)} kW de madrugada`}
+        aria-label={`${f.floor_label}, ${formatPEN(f.est_night_pen)} de madrugada en el mes`}
         onClick={() => onSelect(f.circuit_id)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(f.circuit_id); } }}
         className={active ? "floor selected" : "floor"} transform={`translate(0 ${y})`}>
-        <title>{f.floor_label} · {number(f.night_avg_kw)} kW</title>
+        <title>{f.floor_label} · {formatPEN(f.est_night_pen)} de madrugada en el mes</title>
         <rect x="17" y="-19" width="408" height="51" fill="transparent"/>
         <g stroke={active ? "#145b46" : "#658579"} strokeWidth={active ? 1.6 : 1} strokeLinejoin="round">
           <path d="M31 0 L76 -21 H273 L226 0 Z" fill="#f1f5ed"/>
@@ -30,8 +41,8 @@ function FloorSection({ floors, selected, onSelect }: {
           <path d="M31 26 H226 L273 5 V10 L226 32 H31Z" fill="#ebf0e8"/>
         </g>
         <path d="M276 -6 H294" stroke={active ? "#145b46" : "#81988c"}/>
-        <text x="303" y="-2" fontSize="15" fontWeight="650" fill="#183c30">{f.floor_label}</text>
-        <text x="303" y="17" fontSize="13" fill="#315846">{number(f.night_avg_kw)} kW</text>
+        <text x="303" y="-2" fontSize="13" fill="#315846">{f.floor_label}</text>
+        <text x="303" y="18" fontSize="17" fontWeight="650" fill="#183c30">{formatPEN(f.est_night_pen)}</text>
         {active && <circle cx="292" cy="-6" r="3.5" fill="#145b46"/>}
       </g>;
     })}
@@ -47,13 +58,14 @@ export function BuildingExplorer({ data, areaId, onArea, onPlan }: {
   const audited = data.site_id === "salaverry";
   const ownMonth = audited && (!data.telemetry_month || data.telemetry_month === data.selected_month);
   const floors = data.floor_comparison;
-  const floor = floors.find(f => f.circuit_id === selection) ?? floors.find(f => f.is_top_offender) ?? floors[0];
+  const floor = floors.find(f => f.circuit_id === selection) ?? [...floors].sort((a,b) => b.est_night_pen - a.est_night_pen)[0];
   const equipment = area?.equipment_list.find(e => e.id === selection) ?? area?.equipment_list[0];
   const circuitId = lighting ? floor?.circuit_id : equipment?.id;
   const circuit = data.pareto_circuits.find(c => c.circuit_id === circuitId);
-  const profile = circuitId && data.circuit_profiles?.[circuitId];
-  const hours = new Map(profile ? profile.map(p => [p.hr, p.kw]) : []);
-  const curve = Array.from({ length: 24 }, (_, hr) => ({hr, kw: hours.get(hr) ?? null}));
+  const profile = circuitId ? data.circuit_profiles?.[circuitId] : undefined;
+  const hours = new Map(profile?.map(point => [point.hr, point.cost_pen]));
+  const monthlyCost = monthlyEnergyCost(profile);
+  const curve = Array.from({ length: 24 }, (_, hr) => ({hr, soles: hours.get(hr) ?? null}));
   if (!area) return <p>Esta sede aún no tiene infraestructura registrada.</p>;
   if (!audited) return <section className="evidence-panel"><Network/><h2>Infraestructura pendiente de verificar</h2><p>Esta sede dispone de una estimación de gasto. Para ubicar equipos y comparar pisos se necesitan mediciones vinculadas a su diagrama unifilar.</p>{data.plan_asset_url && <a className="simple-link" href={data.plan_asset_url} target="_blank" rel="noreferrer">Abrir plano de la sede</a>}</section>;
   return <>
@@ -63,23 +75,31 @@ export function BuildingExplorer({ data, areaId, onArea, onPlan }: {
     <div className="infrastructure-grid">
       <section className="drawing-panel"><h2>{lighting ? "Iluminación por piso" : areaTitles[area.area_id] ?? area.name}</h2>
         {lighting && floors.length > 0 ? <>
-          <p>Potencia media por piso entre las 00 y las 07 h.</p>
+          <p>Gasto estimado de iluminación entre medianoche y las 7 a. m., acumulado en el mes.</p>
           <FloorSection floors={floors} selected={floor?.circuit_id} onSelect={setSelection}/>
           <small>Corte esquemático de la sede · Selecciona un piso</small>
-        </> : <><p>{area.subtitle}</p><div className="system-list">{area.equipment_list.map(eq => <button key={eq.id} onClick={() => setSelection(eq.id)} aria-pressed={equipment?.id === eq.id}><span>{eq.name}<small>{eq.technical_ref}</small></span><ChevronRight size={16}/></button>)}</div>
+        </> : <><p>{area.subtitle}</p><div className="system-list">{area.equipment_list.map(eq => {
+          const cost = monthlyEnergyCost(data.circuit_profiles?.[eq.id]);
+          return <button key={eq.id} onClick={() => setSelection(eq.id)} aria-pressed={equipment?.id === eq.id}><span>{eq.name}<small>{cost === null ? eq.technical_ref : `${formatPEN(cost)} en energía durante el mes`}</small></span><ChevronRight size={16}/></button>;
+        })}</div>
           {!area.equipment_list.length && <p>Esta parte del consumo está incluida en el medidor principal y pendiente de identificar por circuito.</p>}</>}
       </section>
-      <section className="evidence-panel" aria-live="polite"><h2>{lighting ? `Consumo de iluminación · ${floor?.floor_label ?? "sin piso"}` : equipment?.name ?? "Consumo sin identificar"}</h2>
-        {circuit ? <><p className="circuit-ref">Tablero {data.pareto_circuits.find(c => c.circuit_id === circuit.parent_id)?.dwg_code ?? "general"} <ChevronRight size={13}/> {circuit.dwg_code}</p>
-          <div className="circuit-stats"><div><small>Consumo del mes{ownMonth ? "" : " de referencia"}</small><strong>{number(circuit.total_kwh,0)} kWh</strong></div><div><small>Media de madrugada</small><strong>{number(circuit.night_avg_kw)} kW</strong></div></div>
-          {hours.size ? <figure><figcaption>Potencia media por hora <span>· kW</span></figcaption>
+      <section className="evidence-panel" aria-live="polite"><h2>{lighting ? `Gasto de iluminación · ${floor?.floor_label ?? "sin piso"}` : equipment?.name ?? "Gasto sin identificar"}</h2>
+        {circuit ? <>
+          <div className="circuit-stats"><div><small>Energía del mes · costo estimado</small><strong className="monthly-cost">{monthlyCost !== null ? formatPEN(monthlyCost) : "Sin estimación"}</strong></div><div><small>De madrugada{ownMonth ? "" : " · referencia"}</small><strong>{formatPEN(circuit.est_night_pen)}</strong></div></div>
+          {monthlyCost !== null ? <figure><figcaption>¿A qué horas se concentra el gasto?</figcaption><p className="chart-unit">Soles acumulados durante el mes por hora del día</p>
             <div className="curve-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={curve} margin={{top:12,right:14,bottom:0,left:0}}>
               <CartesianGrid vertical={false} stroke="#e3e8e2"/><XAxis type="number" dataKey="hr" domain={[0,23]} ticks={[0,6,12,18,23]} tickFormatter={v => `${v} h`} tick={{fontSize:11}} axisLine={false} tickLine={false}/>
-              <YAxis width={34} tick={{fontSize:11}} axisLine={false} tickLine={false}/><Tooltip labelFormatter={v => `${v}:00 h`}/>
-              <ReferenceArea x1={0} x2={7} fill="#f1e3c4" fillOpacity={.7}/><Area dataKey="kw" name="Potencia" unit=" kW" stroke="#247052" fill="#93b7a0" fillOpacity={.24} strokeWidth={2.4} isAnimationActive={false}/>
+              <YAxis width={52} tickFormatter={v => number(v, 0)} tick={{fontSize:11}} axisLine={false} tickLine={false}/><Tooltip labelFormatter={v => `De ${v}:00 a ${Number(v) + 1}:00`} formatter={v => [`S/ ${number(Number(v), 2)}`, "Gasto del mes"]}/>
+              <ReferenceArea x1={0} x2={7} fill="#f1e3c4" fillOpacity={.7}/><Area dataKey="soles" name="Gasto estimado" stroke="#247052" fill="#93b7a0" fillOpacity={.24} strokeWidth={2.4} isAnimationActive={false}/>
             </AreaChart></ResponsiveContainer></div><small>Franja sombreada · madrugada, de 00 a 07 h.</small>
-          </figure> : <p>Sin perfil horario disponible para este circuito en el mes elegido.</p>}
-        </> : <p>{number(data.current_kpis.unmetered_pct)} % del consumo del medidor principal carece de medición desglosada. No se puede atribuir a un equipo específico.</p>}
+          </figure> : <p>Sin desglose de gasto por hora para el mes elegido.</p>}
+          <details className="cost-method"><summary>Cómo se calcula y qué se midió</summary>
+            <p>El gasto variable se estima con las lecturas de 15 minutos y la tarifa de energía vigente en cada franja. Los cargos fijos y por potencia se contabilizan en la factura de la sede.</p>
+            <p className="circuit-ref">Tablero {data.pareto_circuits.find(c => c.circuit_id === circuit.parent_id)?.dwg_code ?? "general"} <ChevronRight size={13}/> {circuit.dwg_code}</p>
+            <p>{number(circuit.total_kwh,0)} kWh en el período · {number(circuit.night_avg_kw)} kW de media de madrugada.</p>
+          </details>
+        </> : <p>Se estima que {formatPEN(area.cost_pen)} de la factura corresponden a equipos sin medición individual.</p>}
       </section>
     </div>
     <section className="distribution">
@@ -87,7 +107,7 @@ export function BuildingExplorer({ data, areaId, onArea, onPlan }: {
       <p>Distribución estimada del importe de la factura por sistema.</p>
       <div className="distribution-bar" aria-hidden="true">{data.business_areas.map(a =>
         <span key={a.area_id} data-system={a.area_id} style={{ flexGrow: Math.max(0,a.share_pct) }}/>)}</div>
-      <ul>{data.business_areas.map(a => <li key={a.area_id}><i data-system={a.area_id}/>{areaTitles[a.area_id] ?? a.name} <strong>{number(a.share_pct)} %</strong></li>)}</ul>
+      <ul>{data.business_areas.map(a => <li key={a.area_id}><i data-system={a.area_id}/>{areaTitles[a.area_id] ?? a.name} <strong>{formatPEN(a.cost_pen)}</strong> ({number(a.share_pct)} %)</li>)}</ul>
       <p className="coverage-note">Los circuitos identificados cubren el {number(data.current_kpis.covered_pct)} % del consumo{ownMonth ? " del mes" : " de referencia"}. El resto solo se registra en el medidor principal.</p>
     </section>
   </>;

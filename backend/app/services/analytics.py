@@ -32,6 +32,7 @@ if str(settings.root_dir) not in sys.path:
 from pipelines.parse_kallpa_pdf import (  # noqa: E402
     marginal_kw_hp_pen,
     marginal_kwh_hfp_pen,
+    marginal_kwh_hp_pen,
 )
 
 
@@ -1025,13 +1026,16 @@ def get_dashboard_payload(
     if resolved_site_id == "salaverry" and tele_ym == selected_ym:
         readings = str(settings.data_silver / "readings_15m.parquet")
         rows = con.execute(
-            """SELECT circuit_id, hr, ROUND(AVG(avg_kw), 2)
+            """SELECT circuit_id, hr, ROUND(AVG(avg_kw), 2),
+                      ROUND(SUM(kwh_15m_est * CASE WHEN is_hp THEN ? ELSE ? END), 2)
                FROM read_parquet(?) WHERE ym = ?
                GROUP BY circuit_id, hr ORDER BY circuit_id, hr""",
-            [readings, selected_ym],
+            [marginal_kwh_hp_pen(selected_inv, tc_val), kwh_hfp_pen, readings, selected_ym],
         ).fetchall()
-        for circuit_id, hour, kw in rows:
-            circuit_profiles.setdefault(circuit_id, []).append({"hr": hour, "kw": kw})
+        for circuit_id, hour, kw, cost_pen in rows:
+            circuit_profiles.setdefault(circuit_id, []).append(
+                {"hr": hour, "kw": kw, "cost_pen": cost_pen}
+            )
 
     available_sites = [
         {
