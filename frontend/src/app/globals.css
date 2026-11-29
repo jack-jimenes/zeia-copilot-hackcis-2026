@@ -45,12 +45,17 @@ body {
 .context-control { gap: 6px; color: var(--quiet); font-size: 14px; }
 .context-control select,.explorer-controls select { color: var(--ink); background: transparent; font-weight: 550; max-width: 270px; padding: 6px 2px; }
 .context-control + .context-control { border-left: 1px solid var(--rule); padding-left: 12px; }
-.tools-menu { position: relative; margin-left: auto; color: var(--quiet); font-size: 14px; }
+.context-actions { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+.listen-button { display: grid; place-items: center; width: 44px; height: 44px; color: var(--green); border-radius: 7px; }
+.listen-button:hover { background: #e5efde; }
+.listen-button:disabled { opacity: .6; }
+.tools-menu { position: relative; color: var(--quiet); font-size: 14px; }
 .tools-menu summary { padding: 6px; }
 .tools-menu > div { position: absolute; right: 0; top: 100%; z-index: 5; background: white; border: 1px solid var(--rule); min-width: 215px; padding: 8px; border-radius: 8px; }
-.tools-menu button,.tools-menu label { display: block; text-align: left; width: 100%; padding: 8px; }
+.tools-menu button { display: block; text-align: left; width: 100%; padding: 8px; }
 .tools-menu button:hover { background: #edf3eb; }
-.tools-menu input { width: 65px; border: 1px solid var(--rule); padding: 1px 4px; }
+.bill-conversion { margin-top: 14px; font-size: 13px; color: var(--quiet); }
+.bill-conversion p { margin: 6px 0; }
 .report-title { margin: 25px 0; }
 .report-title h1 { font-size: clamp(31px,4.5vw,53px); font-weight: 575; letter-spacing: -.04em; line-height: 1.12; }
 .report-title p,.section-intro p,.drawing-panel p,.evidence-panel p,.muted,.energy-app small,.coverage-note { color: var(--quiet); }

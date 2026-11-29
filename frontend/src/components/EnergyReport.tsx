@@ -37,7 +37,10 @@ export function EnergyReport({ data, onInspect, onMonth }: {
         {previous && <p className="bill-note">{current.total_bill_pen === previous.total_bill_pen
           ? "La factura mantuvo el mismo importe que el período anterior."
           : `La factura ${current.total_bill_pen > previous.total_bill_pen ? "subió" : "bajó"} ${formatPEN(Math.abs(current.total_bill_pen - previous.total_bill_pen))}. El precio de la energía en hora punta ${current.pu_efectivo_hp_usd_mwh === previous.pu_efectivo_hp_usd_mwh ? "se mantuvo" : current.pu_efectivo_hp_usd_mwh > previous.pu_efectivo_hp_usd_mwh ? "aumentó" : "disminuyó"} respecto al mes anterior.`}</p>}
-        <small>Tipo de cambio utilizado · S/ {number(data.exchange_rate, 2)} por dólar</small>
+        <details className="bill-conversion">
+          <summary>Cómo se calcula el total en soles</summary>
+          <p>Los cargos en dólares se convirtieron a S/ {number(data.exchange_rate, 4)} por US$ 1 y se sumaron a los cargos en soles.</p>
+        </details>
       </div>
       <div className="bill-history"><h3>Historial de la factura</h3><span className="muted">Miles de soles</span>
         <div className="bill-bars" role="group" aria-label="Elegir mes por factura">

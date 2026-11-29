@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, Layers3, MessageCircle, Volume2 } from "lucide-react";
+import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, Layers3, LoaderCircle, MessageCircle, Square, Volume2 } from "lucide-react";
 import {
   fetchDashboard,
   fetchPortfolio,
@@ -23,8 +23,9 @@ import { PdfUploadModal } from "@/components/PdfUploadModal";
 import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
 
+const tc = 3.75;
+
 export default function HomePage() {
-  const [tc, setTc] = useState<number>(3.75);
   const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
   const [siteId, setSiteId] = useState<string>("salaverry");
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
@@ -49,6 +50,7 @@ export default function HomePage() {
 
   // Voz & Modales
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceRequest = useRef(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceScript, setVoiceScript] = useState<string | null>(null);
@@ -90,7 +92,7 @@ export default function HomePage() {
         );
       });
     return () => controller.abort();
-  }, [tc, selectedMonth, siteId, retry]);
+  }, [selectedMonth, siteId, retry]);
 
   useEffect(() => {
     if (!dashboard || extra !== "simulator") return;
@@ -111,31 +113,35 @@ export default function HomePage() {
     return () => {
       active = false;
     };
-  }, [dashboard, extra, tc, siteId, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
+  }, [dashboard, extra, siteId, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
+
+  function stopVoice() {
+    voiceRequest.current++;
+    audioRef.current?.pause();
+    audioRef.current = null;
+    window.speechSynthesis?.cancel();
+    setVoiceLoading(false);
+    setIsSpeaking(false);
+    setVoiceScript(null);
+    setVoiceBadge(null);
+  }
 
   async function handleToggleVoice() {
     if (isSpeaking) {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.currentTime = 0;
-        audioRef.current = null;
-      }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-      setIsSpeaking(false);
-      setVoiceScript(null);
-      setVoiceBadge(null);
+      stopVoice();
       return;
     }
     if (!dashboard) return;
+    const request = ++voiceRequest.current;
     setVoiceLoading(true);
+    setVoiceBadge(null);
     try {
       const res = await postVoiceBriefing({
         tc,
         month: dashboard.selected_month,
         site_id: siteId,
       });
+      if (request !== voiceRequest.current) return;
       setVoiceScript(res.script);
       setVoiceBadge(
         res.provider === "sol_ai"
@@ -151,11 +157,14 @@ export default function HomePage() {
         const audio = new Audio(src);
         audioRef.current = audio;
         audio.onended = () => {
+          if (request !== voiceRequest.current) return;
           audioRef.current = null;
           setIsSpeaking(false);
         };
         audio.onerror = () => {
+          if (request !== voiceRequest.current) return;
           audioRef.current = null;
+          setVoiceBadge("Audio no disponible");
           setIsSpeaking(false);
         };
         setIsSpeaking(true);
@@ -165,13 +174,18 @@ export default function HomePage() {
         const utter = new SpeechSynthesisUtterance(res.script);
         utter.lang = res.lang || "es-PE";
         utter.rate = 1.03;
-        utter.onend = () => setIsSpeaking(false);
-        utter.onerror = () => setIsSpeaking(false);
+        utter.onend = () => { if (request === voiceRequest.current) setIsSpeaking(false); };
+        utter.onerror = () => { if (request === voiceRequest.current) {setIsSpeaking(false); setVoiceBadge("Audio no disponible");} };
         setIsSpeaking(true);
         window.speechSynthesis.speak(utter);
       }
+    } catch {
+      if (request === voiceRequest.current) {
+        setIsSpeaking(false);
+        setVoiceBadge("No se pudo reproducir el resumen. Vuelve a intentarlo.");
+      }
     } finally {
-      setVoiceLoading(false);
+      if (request === voiceRequest.current) setVoiceLoading(false);
     }
   }
 
@@ -182,8 +196,7 @@ export default function HomePage() {
     setDashboard(data);
     setSelectedMonth(data.selected_month);
     setBannerInsight(null);
-    setVoiceScript(null);
-    setVoiceBadge(null);
+    stopVoice();
     fetchPortfolio(tc, data.selected_month).then(setPortfolio).catch(() => {});
   }
 
@@ -223,14 +236,11 @@ export default function HomePage() {
   function changeContext(nextSite: string, month: string | undefined) {
     setSiteId(nextSite);
     setSelectedMonth(month);
-    setVoiceScript(null);
-    setVoiceBadge(null);
+    stopVoice();
     setBannerInsight(null);
-    audioRef.current?.pause();
-    window.speechSynthesis?.cancel();
-    setIsSpeaking(false);
   }
   const pending = siteId !== dashboard.site_id || (selectedMonth && selectedMonth !== dashboard.selected_month);
+  const voiceLabel = voiceLoading ? "Preparando resumen" : isSpeaking ? "Detener lectura" : "Escuchar resumen";
   return (
     <div className="energy-app">
       <header className="report-header"><div className="header-inner">
@@ -253,19 +263,23 @@ export default function HomePage() {
           <label className="context-control"><CalendarDays size={16}/><span className="sr-only">Período</span><select aria-label="Período" value={selectedMonth ?? dashboard.selected_month} onChange={e => changeContext(siteId,e.target.value)}>
             {dashboard.active_months.map(m => <option key={m.ym} value={m.ym}>{m.label}</option>)}
           </select></label>
+          <div className="context-actions">
+          <button type="button" className="listen-button" title={voiceLabel} aria-label={voiceLabel}
+            disabled={voiceLoading || Boolean(pending) || tc !== dashboard.exchange_rate} onClick={handleToggleVoice}>
+            {voiceLoading ? <LoaderCircle className="animate-spin motion-reduce:animate-none" size={18}/> : isSpeaking ? <Square size={16}/> : <Volume2 size={19}/>}
+          </button>
           <details className="tools-menu"><summary>Herramientas</summary><div onClick={e => {
             if (e.target instanceof HTMLButtonElement) e.currentTarget.closest("details")?.removeAttribute("open");
           }}>
             <button onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo</button>
             <button onClick={() => {setUploadTab("onboard"); setUploadOpen(true)}}>Incorporar sede</button>
             <button onClick={() => {setActiveView("overview"); setExtra("simulator")}}>Simular ahorro</button>
-            <button disabled={voiceLoading} onClick={handleToggleVoice}>{isSpeaking ? "Detener lectura" : "Escuchar resumen"}</button>
-            <label>Tipo de cambio <input type="number" min="0.01" step="0.01" key={tc} defaultValue={tc} onBlur={e => {const v = e.currentTarget.valueAsNumber; if (v > 0) setTc(v); else e.currentTarget.value = String(tc)}}/></label>
             <button onClick={handleResetDemo}>Restablecer datos de demo</button>
           </div></details>
+          </div>
         </div>
         {bannerInsight && <p role="status" className="status-note">{bannerInsight}</p>}
-        {voiceScript && <p className="status-note"><Volume2 size={16}/> {voiceScript} {voiceBadge && <small> · {voiceBadge}</small>}</p>}
+        {(voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
         {pending ? <p role="status">Cargando la sede y el período…</p> : <>
           <div className="report-title"><h1>{activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
             <p>{extra === "portfolio" ? "Comparación de locales" : dashboard.site.branch} · {dashboard.current_kpis.label}</p>
@@ -326,15 +340,13 @@ export default function HomePage() {
           setDashboard(nextDash);
           setSelectedMonth(nextDash.selected_month);
           setBannerInsight(insight);
-          setVoiceScript(null);
-          setVoiceBadge(null);
+          stopVoice();
           fetchPortfolio(tc, nextDash.selected_month).then(setPortfolio).catch(() => {});
         }}
         onOnboardSuccess={(newSiteId, message) => {
           setSiteId(newSiteId);
           setBannerInsight(message);
-          setVoiceScript(null);
-          setVoiceBadge(null);
+          stopVoice();
         }}
       />
 
