@@ -495,7 +495,8 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
             ? "Las lecturas del período aparecen en Infraestructura. Las oportunidades de ahorro siguen siendo estimaciones."
             : "Las estimaciones por área usan un perfil de referencia."}</p>}
           {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}/>}
-          {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId} onPlan={() => setUnifilarOpen(true)}/>}
+          {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId}
+            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry}/>}
           {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
           {extra === "portfolio" && <PortfolioView portfolio={portfolio} onSelectSite={id => {changeContext(id, selectedMonth); setExtra(null)}} onNavigateSimulator={() => setExtra("simulator")} onOpenOnboard={() => {setUploadTab("onboard"); setUploadOpen(true)}}/>}
           {extra === "simulator" && (

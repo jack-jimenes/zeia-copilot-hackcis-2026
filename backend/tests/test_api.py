@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import jwt
 import pytest
@@ -63,6 +64,7 @@ def text_pdf(text: str) -> bytes:
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "root", tmp_path)
     monkeypatch.setattr(storage, "client", None)
+    monkeypatch.setattr(settings, "FLOORPLAN_IMAGE_MODE", "auto")
     for key in ("GEMINI_API_KEY", "SOL_API_KEY", "SOL_AI_API_KEY"):
         monkeypatch.setattr(settings, key, "")
     with TestClient(app) as test_client:
@@ -521,6 +523,94 @@ def test_floor_image_request_anonymizes_prompt_and_falls_back_on_timeout(client,
     floors = dashboard(client, manager, site_id)["floors"]
     mime_types = [client.get(floor["image_url"], headers=manager[1]).headers["content-type"] for floor in floors]
     assert mime_types == ["image/png", "image/svg+xml", "image/svg+xml"]
+
+
+def test_architectural_svg_escapes_labels_and_skips_gemini_in_svg_mode(client, manager, monkeypatch):
+    from app.services import floorplan_generator
+
+    floor = {"floor_number": 1, "label": 'Piso <1> & "Sala"'}
+    circuits = [
+        {"raw_code": f"L-{index}&<", "friendly_name": "Luz > A & B", "equipment_type": "iluminacion"}
+        for index in range(1, 8)
+    ]
+    svg = floorplan_generator.render_floor_svg(floor, circuits, multifloor=True)
+    root = ElementTree.fromstring(svg)
+    assert root.attrib["viewBox"] == "0 0 1200 760"
+    assert {element.tag.split("}")[1] for element in root.iter()} <= {
+        "svg", "defs", "pattern", "g", "rect", "path", "line", "circle", "text",
+    }
+    assert b"<foreignObject" not in svg and b"@import" not in svg
+    assert b"Piso &lt;1&gt; &amp; &quot;Sala&quot;" in svg and b"L-1&amp;&lt;" in svg
+    labels = [element.text for element in root.findall(".//{http://www.w3.org/2000/svg}text")]
+    assert floor["label"] in labels and "L-1&< · Luz > A & B" in labels
+    assert [label.split(" · ")[0] for label in labels if label.startswith("L-")] == [f"L-{i}&<" for i in range(1, 5)]
+    assert {"+3 equipos", "7 equipos", "Acceso", "Escalera", "Ascensor", "N", "Escala referencial"} <= set(labels)
+    assert svg == floorplan_generator.render_floor_svg(floor, list(reversed(circuits)), multifloor=True)
+
+    monkeypatch.setattr(settings, "FLOORPLAN_IMAGE_MODE", "svg")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fixture")
+
+    def unexpected_call(_):
+        pytest.fail("El modo SVG llamó a Gemini")
+
+    monkeypatch.setattr(floorplan_generator, "_gemini_image", unexpected_call)
+    site = onboard(client, manager[1], with_plan=False)
+    floor_url = dashboard(client, manager, site["site_id"])["floors"][0]["image_url"]
+    response = client.get(floor_url, headers=manager[1])
+    assert response.status_code == 200 and response.headers["content-type"] == "image/svg+xml"
+    text = "".join(ElementTree.fromstring(response.content).itertext())
+    assert all(label in text for label in ("Acceso", "Cuarto eléctrico", "Área operativa", "0 equipos"))
+    assert "Ascensor" not in text
+
+
+def test_history_regenerates_existing_and_new_floor_images(client, manager, monkeypatch):
+    from app.services import floorplan_generator
+
+    png = io.BytesIO()
+    Image.new("RGB", (20, 20), "white").save(png, "PNG")
+    monkeypatch.setattr(floorplan_generator, "_gemini_image", lambda _: png.getvalue())
+    owner, headers = manager[0]["user"]["id"], manager[1]
+    site_id = onboard(client, headers, with_plan=False)["site_id"]
+    url = f"/api/sites/{site_id}"
+    first_path = storage.floors(owner, site_id)[0]["image_storage_path"]
+    assert first_path.endswith(".png")
+
+    def unexpected_call(_):
+        pytest.fail("La regeneración de históricos llamó a Gemini")
+
+    monkeypatch.setattr(floorplan_generator, "_gemini_image", unexpected_call)
+
+    def upload(extra=""):
+        csv = ("timestamp,circuit,kW\n2026-08-01 00:00,TD-A1,20\n"
+               "2026-08-01 00:00,TD-A2,15\n" + extra)
+        return client.post(url + "/ingest-history", headers=headers, files={"file": ("lecturas.csv", csv)})
+
+    response = upload()
+    assert response.status_code == 200, response.text
+    floors = response.json()["dashboard"]["floors"]
+    assert len(floors) == 2 and all(floor["image_url"] for floor in floors)
+    paths = [floor["image_storage_path"] for floor in storage.floors(owner, site_id)]
+    assert paths != [first_path] and all(path.endswith(".svg") for path in paths)
+    first, second = [storage.get_asset(path) for path in paths]
+    assert b"TD-A1" in first and b"TD-A2" in second and b"Ascensor" in first
+
+    response = upload("2026-08-01 00:00,CHILLER-1,10\n")
+    assert response.status_code == 200, response.text
+    assert [floor["image_storage_path"] for floor in storage.floors(owner, site_id)] == paths
+    updated = client.get(floors[0]["image_url"] + "?rev=2", headers=headers)
+    assert updated.status_code == 200 and updated.headers["cache-control"] == "private, no-store"
+    assert updated.content != first and b"TD-A1" in updated.content and b"CHILLER-1" in updated.content
+    assert storage.get_asset(paths[1]) == second
+
+    def fail_commit(_):
+        raise OSError("fallo sintético de persistencia")
+
+    monkeypatch.setattr(storage, "_write", fail_commit)
+    with pytest.raises(OSError, match="fallo sintético"):
+        upload("2026-08-01 00:00,CHILLER-2,12\n2026-08-01 00:00,TD-A3,5\n")
+    assert [floor["image_storage_path"] for floor in storage.floors(owner, site_id)] == paths
+    assert storage.get_asset(paths[0]) == updated.content and storage.get_asset(paths[1]) == second
+    assert storage.get_asset(floorplan_generator.floor_plan_key(owner, site_id, 3)) is None
 
 
 def test_history_medallion_and_measured_metrics(client, manager):

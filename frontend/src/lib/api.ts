@@ -263,8 +263,8 @@ export function fetchIotStatus(siteId: string, signal?: AbortSignal): Promise<Io
   return request<IotStatus>(`/api/iot/status?${query}`, { signal });
 }
 
-export async function fetchFloorPlanBlobUrl(siteId: string, floorNumber: number, signal?: AbortSignal): Promise<string> {
-  const blob = await fetchProtectedAsset(`/api/sites/${encodeURIComponent(siteId)}/floors/${floorNumber}/image`, signal);
+export async function fetchFloorPlanBlobUrl(siteId: string, floorNumber: number, revision: number, signal?: AbortSignal): Promise<string> {
+  const blob = await fetchProtectedAsset(`/api/sites/${encodeURIComponent(siteId)}/floors/${floorNumber}/image?rev=${revision}`, signal);
   signal?.throwIfAborted();
   return URL.createObjectURL(blob);
 }

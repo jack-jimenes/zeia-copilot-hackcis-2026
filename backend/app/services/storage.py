@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
@@ -15,6 +17,7 @@ from uuid import uuid4
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+FloorPlanUpdates = Callable[[list[dict], list[dict]], tuple[list[dict], dict[str, bytes]]]
 
 
 class SiteNotFound(Exception):
@@ -225,10 +228,32 @@ class Storage:
             state["iot_live_state"] = [row for row in state["iot_live_state"] if not self._matches(row, owner, site_id)]
             self._write(state)
 
+    @contextmanager
+    def _history_assets(self, path: str, parquet: bytes, images: dict[str, bytes]) -> Iterator[Callable[[], None]]:
+        assets = [(key, svg, "image/svg+xml") for key, svg in images.items()]
+        assets.append((path, parquet, "application/octet-stream"))
+        previous = []
+        try:
+            for key, content, mime in assets:
+                previous.append((key, self.get_asset(key, fresh=True), mime))
+                self.put_asset(key, content, mime, overwrite=True)
+            yield previous.clear
+        except Exception:
+            for key, content, mime in reversed(previous):
+                try:
+                    if content is None:
+                        self.discard_asset(key)
+                    else:
+                        self.put_asset(key, content, mime, overwrite=True)
+                except Exception:
+                    logger.exception("Falló la restauración de un archivo durante la ingesta del histórico.")
+            raise
+
     def save_history(self, owner: str, site_id: str, summary: dict, parquet: bytes,
-                     floors: list[dict], circuits: list[dict]) -> None:
+                     circuits: list[dict], render_floors: FloorPlanUpdates | None) -> None:
         path = f"sites/{owner}/{site_id}/silver/readings_15m.parquet"
         if self.client:
+            from httpx import TransportError
             from postgrest.exceptions import APIError
 
             claim = {"p_owner": owner, "p_site": site_id, "p_write": str(uuid4())}
@@ -237,25 +262,25 @@ class Storage:
                 raise SiteBusy
             applied = False
             try:
-                previous = self.get_asset(path)
-                self.put_asset(path, parquet, "application/octet-stream", overwrite=True)
-                try:
+                floors, images = render_floors(self.floors(owner, site_id), self.circuits(owner, site_id)) if render_floors else ([], {})
+                with self._history_assets(path, parquet, images) as keep_assets:
                     rpc = "zeia_apply_history"
                     params = {**claim, "p_path": path, "p_summary": summary}
                     if floors or circuits:
                         rpc = "zeia_apply_history_catalog"
                         params.update(p_floors=floors, p_circuits=circuits)
-                    applied = self.client.rpc(rpc, params).execute().data
+                    try:
+                        applied = self.client.rpc(rpc, params).execute().data
+                    except TransportError:
+                        # La transacción podría haberse confirmado antes del corte de red.
+                        keep_assets()
+                        raise
                     if not applied:
                         raise SiteBusy
-                except (APIError, SiteBusy) as exc:
-                    if previous is None:
-                        self.discard_asset(path)
-                    else:
-                        self.put_asset(path, previous, "application/octet-stream", overwrite=True)
-                    if isinstance(exc, APIError) and exc.code == "40001":
-                        raise SiteBusy from exc
-                    raise
+            except APIError as exc:
+                if exc.code == "40001":
+                    raise SiteBusy from exc
+                raise
             finally:
                 if not applied:
                     (self.client.table("sites").update({"history_write_id": None, "history_write_until": None})
@@ -269,12 +294,15 @@ class Storage:
                                if self._matches(row, owner, site_id) and row.get("floor_number")}
             existing_circuits = {row["normalized_code"]: row for row in state["circuit_catalog"]
                                  if self._matches(row, owner, site_id)}
+            floors, images = render_floors(list(existing_floors.values()), list(existing_circuits.values())) if render_floors else ([], {})
             for floor in floors:
                 existing = existing_floors.get(floor["floor_number"])
                 if existing is None:
                     state["site_floors"].append({**floor, **scope})
                 elif existing["label"] != floor["label"]:
                     raise SiteBusy
+                elif floor.get("image_storage_path") is not None:
+                    existing["image_storage_path"] = floor["image_storage_path"]
             for circuit in circuits:
                 existing = existing_circuits.get(circuit["normalized_code"])
                 if existing is None:
@@ -286,17 +314,9 @@ class Storage:
                     row.update(silver_parquet_path=path, history_summary=summary, data_status="AUDITADO · HISTÓRICO")
             for floor in state["site_floors"]:
                 if self._matches(floor, owner, site_id):
-                    floor["metrics"] = summary["floors"].get(str(floor["floor_number"]), {})
-            previous = self.get_asset(path)
-            self.put_asset(path, parquet, "application/octet-stream")
-            try:
+                    floor["metrics"] = summary["floors"].get(str(floor.get("floor_number")), {})
+            with self._history_assets(path, parquet, images):
                 self._write(state)
-            except OSError:
-                if previous is None:
-                    self.discard_asset(path)
-                else:
-                    self.put_asset(path, previous, "application/octet-stream")
-                raise
 
     def invoices(self, owner: str, site_id: str) -> list[dict]:
         if self.client:
@@ -373,12 +393,13 @@ class Storage:
             with self.lock:
                 _atomic_write(self._asset_path(key), content)
 
-    def get_asset(self, key: str) -> bytes | None:
+    def get_asset(self, key: str, *, fresh: bool = False) -> bytes | None:
         if self.client:
             from storage3.exceptions import StorageApiError
 
             try:
-                return self.client.storage.from_(self.bucket).download(key)
+                bucket = self.client.storage.from_(self.bucket)
+                return bucket.download(key, query_params={"cacheNonce": uuid4().hex}) if fresh else bucket.download(key)
             except StorageApiError as exc:
                 if str(exc.status) != "404":
                     raise

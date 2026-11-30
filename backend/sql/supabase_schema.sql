@@ -186,16 +186,17 @@ begin
         return false;
     end if;
 
-    insert into public.site_floors (owner_id, site_id, floor_id, floor_number, label, metrics)
-    select p_owner, p_site, f.floor_number::text, f.floor_number, f.label,
+    insert into public.site_floors (owner_id, site_id, floor_id, floor_number, label, image_storage_path, metrics)
+    select p_owner, p_site, f.floor_number::text, f.floor_number, f.label, f.image_storage_path,
         coalesce(p_summary->'floors'->f.floor_number::text, '{}'::jsonb)
-    from jsonb_to_recordset(p_floors) as f(floor_number integer, label text)
-    on conflict (owner_id, site_id, floor_id) do nothing;
+    from jsonb_to_recordset(p_floors) as f(floor_number integer, label text, image_storage_path text)
+    on conflict (owner_id, site_id, floor_number) do update
+        set image_storage_path = coalesce(excluded.image_storage_path, site_floors.image_storage_path);
 
     if exists (
         select 1 from jsonb_to_recordset(p_floors) as f(floor_number integer, label text)
         join public.site_floors existing on existing.owner_id = p_owner and existing.site_id = p_site
-            and existing.floor_id = f.floor_number::text
+            and existing.floor_number = f.floor_number
         where existing.label is distinct from f.label
     ) then
         raise exception 'Site floors changed during history processing' using errcode = '40001';

@@ -17,49 +17,51 @@ function Consumption({ metrics }: { metrics: HistoryMetrics }) {
   </dl>;
 }
 
-function FloorExplorer({ data, areaId, onPlan }: { data: DashboardPayload; areaId: string; onPlan: () => void }) {
+function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerProps, "onArea">) {
   const [selectedFloor, setSelectedFloor] = useState(data.floors[0].floor_number);
   const floor = data.floors.find(item => item.floor_number === selectedFloor) ?? data.floors[0];
   const [catalog, setCatalog] = useState<SiteCircuit[]>();
   const [catalogError, setCatalogError] = useState(false);
   const [selection, setSelection] = useState<string>();
-  const [image, setImage] = useState<{ floor: number; source: string | null }>();
+  const [image, setImage] = useState<{ floor: number; revision: number; source: string | null }>();
   const { floor_number: floorNumber, image_url: floorImage } = floor;
 
   useEffect(() => {
     const controller = new AbortController();
     fetchSiteCircuits(data.site_id, controller.signal).then(result => {
-      if (!controller.signal.aborted) setCatalog(result.circuits);
+      if (controller.signal.aborted) return;
+      setCatalog(result.circuits);
+      setCatalogError(false);
     }).catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
     return () => controller.abort();
-  }, [data.site_id]);
+  }, [data.site_id, catalogRevision]);
 
   useEffect(() => {
     if (!floorImage) return;
     const controller = new AbortController();
     let url: string | undefined;
-    fetchFloorPlanBlobUrl(data.site_id, floorNumber, controller.signal).then(source => {
+    fetchFloorPlanBlobUrl(data.site_id, floorNumber, catalogRevision, controller.signal).then(source => {
       if (controller.signal.aborted) {
         URL.revokeObjectURL(source);
         return;
       }
       url = source;
-      setImage({ floor: floorNumber, source });
+      setImage({ floor: floorNumber, revision: catalogRevision, source });
     }).catch(() => {
-      if (!controller.signal.aborted) setImage({ floor: floorNumber, source: null });
+      if (!controller.signal.aborted) setImage({ floor: floorNumber, revision: catalogRevision, source: null });
     });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [data.site_id, floorNumber, floorImage]);
+  }, [data.site_id, floorNumber, floorImage, catalogRevision]);
 
   const circuits = catalog?.filter(item => item.floor_number === floorNumber) ?? [];
   const selected = circuits.find(item => item.normalized_code === selection) ??
     circuits.find(item => item.area_id === areaId) ?? circuits[0];
   const usage = selected ? data.historical_circuit_metrics?.[selected.normalized_code] : undefined;
   const liveCircuit = selected ? floor.live?.readings.find(item => item.normalized_code === selected.normalized_code) : undefined;
-  const displayedImage = image?.floor === floorNumber ? image : undefined;
+  const displayedImage = image?.floor === floorNumber && image.revision === catalogRevision ? image : undefined;
   return <div className="space-y-4">
     <div className="explorer-controls">
       <div role="group" aria-label="Seleccionar piso" className="flex flex-wrap gap-2">
@@ -161,11 +163,13 @@ function FloorSection({ floors, selected, onSelect }: {
 
 type ExplorerProps = {
   data: DashboardPayload; areaId: string; onArea: (id: string) => void; onPlan: () => void;
+  catalogRevision: number;
 };
 
 export function BuildingExplorer(props: ExplorerProps) {
   return props.data.floors?.length
-    ? <FloorExplorer key={props.data.site_id} data={props.data} areaId={props.areaId} onPlan={props.onPlan}/>
+    ? <FloorExplorer key={props.data.site_id} data={props.data} areaId={props.areaId} onPlan={props.onPlan}
+        catalogRevision={props.catalogRevision}/>
     : <LegacyBuildingExplorer key={`${props.data.site_id}/${props.data.selected_month}/${props.areaId}`} {...props}/>;
 }
 

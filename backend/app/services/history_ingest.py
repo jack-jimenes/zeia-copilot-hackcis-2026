@@ -5,12 +5,15 @@ from __future__ import annotations
 import csv
 import io
 import re
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import duckdb
 
+from app.services.floorplan_generator import floor_plan_key, render_floor_svg
 from app.services.plan_extractor import EQUIPMENT_LABELS, MAX_FLOORS, _CODE, _equipment, _levels, normalize_code
+from app.services.storage import storage
 
 _MAIN = {"tgtr2", "tgtr1", "tgetr1"}
 _KNOWN_TOP = {"tgtr2tfaa": "tgtr2", "tfaa": "tgtr2",
@@ -318,3 +321,32 @@ def process_history_csv(content: bytes, circuits: list[dict], floors: list[dict]
             return summary, target.read_bytes(), new_floors, new_circuits
     except (duckdb.Error, csv.Error) as exc:
         raise ValueError("No pudimos leer el histórico. Revisa el formato de las fechas y las columnas del archivo.") from exc
+
+
+def _render_affected_floors(owner: str, site_id: str, new_floors: list[dict], new_circuits: list[dict],
+                            existing_floors: list[dict], existing_circuits: list[dict]) -> tuple[list[dict], dict[str, bytes]]:
+    floors = {row["floor_number"]: row for row in existing_floors if row.get("floor_number")}
+    previous_count = len(floors)
+    floors.update({row["floor_number"]: row for row in new_floors})
+    affected = {row["floor_number"] for row in new_floors + new_circuits}
+    multifloor = len(floors) > 1
+    if multifloor and previous_count <= 1:
+        affected.update(floors)
+    catalogue = {row["normalized_code"]: row for row in new_circuits + existing_circuits}
+    updates, images = [], {}
+    for number in sorted(affected):
+        floor = floors[number]
+        equipment = [row for row in catalogue.values() if row["floor_number"] == number]
+        key = floor_plan_key(owner, site_id, number)
+        images[key] = render_floor_svg(floor, equipment, multifloor=multifloor)
+        updates.append({"floor_number": number, "label": floor["label"], "image_storage_path": key})
+    return updates, images
+
+
+def ingest_history_csv(owner: str, site_id: str, content: bytes) -> dict:
+    summary, parquet, new_floors, new_circuits = process_history_csv(
+        content, storage.circuits(owner, site_id), storage.floors(owner, site_id),
+    )
+    render_floors = partial(_render_affected_floors, owner, site_id, new_floors, new_circuits) if new_floors or new_circuits else None
+    storage.save_history(owner, site_id, summary, parquet, new_circuits, render_floors)
+    return summary

@@ -21,7 +21,7 @@ from app.core.config import settings
 from app.services import auth
 from app.services.analytics import get_dashboard_payload, get_portfolio_summary, public_floor
 from app.services.custom_sites import onboard_new_site, onboard_site_events
-from app.services.history_ingest import process_history_csv
+from app.services.history_ingest import ingest_history_csv
 from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
 from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
 from app.services.simulator import run_simulation
@@ -270,18 +270,16 @@ def api_floor_image(site_id: UUID, floor_number: int, user: CurrentUser) -> Resp
     storage.get_site(owner, site)
     floor = next((row for row in storage.floors(owner, site) if row.get("floor_number") == floor_number), {})
     key = floor.get("image_storage_path")
-    asset = storage.get_asset(key) if key else None
+    asset = storage.get_asset(key, fresh=True) if key else None
     if asset is None:
         raise HTTPException(404, detail="Este piso no tiene un plano disponible.")
     return Response(asset, media_type="image/svg+xml" if key.endswith(".svg") else "image/png",
-                    headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
+                    headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+                             "Cache-Control": "private, no-store"})
 
 
 def _ingest_history(owner: str, site: str, content: bytes, tc: float) -> dict:
-    summary, parquet, new_floors, new_circuits = process_history_csv(
-        content, storage.circuits(owner, site), storage.floors(owner, site),
-    )
-    storage.save_history(owner, site, summary, parquet, new_floors, new_circuits)
+    summary = ingest_history_csv(owner, site, content)
     dashboard = get_dashboard_payload(tc=tc, site_id=site, month=max(summary["months"]), owner_id=owner)
     return {"ok": True, "message": "Diagnóstico actualizado. Ya puedes revisar los consumos del histórico.",
             "dashboard": dashboard}
