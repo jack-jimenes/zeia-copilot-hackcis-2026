@@ -1,89 +1,61 @@
-# FisiOps · Zeia Copilot — Centro de Mando Ejecutivo IA & Energía
+# FisiOps · Zeia Copilot
 
-> **HACK[CIS] UNI 2026 · Track IA & Energía (Sponsor: Zeia)**  
-> **Caso Real:** *Cliente de prueba S.A. — Sede Salaverry* (Suministro `0000000`, Kallpa Generación, 686 kW contratados).
+Panel ejecutivo para entender la factura eléctrica, localizar oportunidades por área y evaluar escenarios de ahorro de 1 a 300 sedes. El código utiliza Next.js, FastAPI y DuckDB.
 
-Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerga eléctrica**: necesita saber en 5 segundos **(1)** cuánto de su factura subió por tarifa externa vs. gasto evitable en tienda, **(2)** qué área o piso está quemando dinero, **(3)** aprobar medidas 100% desde la web (o activar nuevas sedes desde cualquier recibo PDF/imagen + plano), y **(4)** proyectar el ahorro en **1 a 300 locales** segmentado por arquetipos de tienda.
+[Demo pública con datos sintéticos](https://zeia-energia-demo.vercel.app). La demo estática también se puede ejecutar en local desde `frontend/public/demo/index.html` mediante un servidor HTTP sencillo.
 
----
+## Getting started
 
-## Hallazgos Reales Descubiertos (Abr–Set 2026)
+1. Solicita al responsable del equipo acceso al **paquete privado**. Prepáralo fuera del repositorio o colócalo en las rutas locales ignoradas:
 
-1. **Efecto Mercado vs. Efecto Desperdicio:** Entre mayo y setiembre el consumo de la sede bajó **-11.7%** (de `238.4 MWh` a `210.4 MWh` en medidor), pero la factura en dólares subió **+154%** (`US$ 15,419.85` → `US$ 39,209.65`) debido al alza del precio efectivo de energía en Hora Punta (`US$ 38.59` → `US$ 168.07/MWh`), llevando setiembre a **~S/ 204,391** (TC `3.75`).
-2. **Consumo Fantasma "Puertas Cerradas" (`00:00–06:59`):** Alumbrado `TG-TR1` (liderado por Piso 2 `TD-A2` y repunte en Piso 1 `TD-A1`) más carga base `TGE-TR1` mantienen consumo continuo de madrugada, con incidencias puntuales como el `19/05` y `20/06` (hasta `124.8 kW`).
-3. **Picos 15-min en Hora Punta (`18:00–23:00`):** Arranque simultáneo de `Chiller 1` + `Chiller 2` (`03/07` y `25/07`), elevando la demanda coincidente a `601 kW` en julio (cada kW adicional cuesta **>S/ 75/mes** inc. IGV).
-4. **Multas Crónicas por Reactiva Inductiva (`S/ 6,540.36 + IGV` en 6 meses):** Atribuibles a `TG-TR2` (`TF-VM` con factor de potencia `0.14` operando 24/7, `Chiller 1/2`, `UMAS 1/2`) y `TD-FE` (`PF 0.45`).
-5. **Reconciliación Honesta (`83.8%` / `16.2%`):** Los 3 alimentadores principales (`SUM3 = TG-TR2 + TG-TR1 + TGE-TR1`) cubren `82.4%–84.8%` del medidor principal Kallpa; el `~16.2%` restante se reporta explícitamente como *Cargas No Sub-medidas*.
+   | Ruta dentro del paquete | Contenido |
+   | --- | --- |
+   | `data/bronze/` | Índice de recibos y estado inicial de la demo |
+   | `data/silver/` y `data/gold/` | Parquet generados e `invoices_active.json` |
+   | `docs/topology_map.json` | Mapa de circuitos |
+   | `data_raw/unifilar_salaverry.png` | Plano opcional para la vista autenticada |
+   | `data_raw/recibos/` | Recibos originales para regenerar datos o cargar el ejemplo local |
 
----
+   Usa `PRIVATE_DATA_ROOT` en el `.env` de la raíz si el paquete está fuera del repositorio. Guarda el DWG, los zooms, el plan de trabajo, las visualizaciones y los audios con los entregables privados del equipo. Para regenerar con `pipelines/run_medallion.py`, coloca los insumos en la raíz del proyecto como espera el pipeline, incluido el CSV privado. Este paso escribe los derivados y restablece el archivo de facturas activas.
 
-## Arquitectura Medallón + Multi-Agente
+2. En PowerShell, desde la raíz:
 
-```text
-data_raw/ (CSV 754.6 MB · 4.5M filas + 6 PDFs Kallpa + DWG)
-   │
-   ▼  DuckDB (streaming sin cargar Pandas en RAM) + pdfplumber
-data/silver/readings_15m.parquet (6.95 MB, MW→kW, VAr→kVAr, anti-gaps, sin doble conteo)
-   │
-   ▼  Motor Tarifario Kallpa + Forecasting + Detección Sistémico vs. Puntual
-data/gold/*.parquet + invoices_active.json (<20 ms por consulta)
-   │
-   ├──► FastAPI Backend (backend/)
-   │      ├── Agente Ejecutivo con Tool Calling real sobre DuckDB (Gemini SDK `google-genai` + SSE streaming + traza auditable + `site_id`)
-   │      ├── Aprobación Web de Plan de Acción (`POST /api/actions/toggle` + franja proactiva Decisión #1 del mes)
-   │      ├── Alta Dinámica Universal (`POST /api/sites/onboard` — cualquier recibo PDF/imagen + plano opcional)
-   │      ├── Replay Piloto Automático Peak-Guard (episodios reales 25 Jul, 03 Jul y 15 Set tras carga)
-   │      ├── Simulador Multi-Sede Segmentado por Arquetipos (1–300 locales) + Forecasting 30d + Business Case PDF
-   │      ├── Briefing Ejecutivo por Voz instantáneo (caché disco Sol AI `<0.2 s` + streaming MP3 + fallback Web Speech `es-PE`)
-   │      └── Ingesta PDF Drag & Drop thread-safe (validación `%PDF-`, máx. 5 MB)
-   │
-   └──► Next.js Executive Command Center (frontend/) — Corporativo Claro (Samsara + shadcn/ui + Linear Drawer, `AUDITADO` vs `PROYECCIÓN · POR VALIDAR`)
-```
+   ```powershell
+   Copy-Item .env.example .env
+   python -m venv .venv
+   .\.venv\Scripts\python -m pip install -r backend/requirements.txt
+   .\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8001
+   ```
 
-Especificación completa SDD y contratos agénticos en [`SPECS.md`](SPECS.md).
+   Si ya tienes un `.env`, conserva ese archivo y añade solo las variables que te falten.
 
----
+3. En otra terminal:
 
-## Cómo Ejecutar Localmente
+   ```powershell
+   cd frontend
+   npm ci
+   npm run dev
+   ```
 
-### 1. Variables de entorno (opcional; funciona 100% en modo fallback determinístico)
-```bash
-cp .env.example .env
-# Opcional: añadir GEMINI_API_KEY y credenciales SOL_AI_*
-```
+   Abre [localhost:3000](http://localhost:3000). Para compilar producción, ejecuta `npm run build`. La compilación usa Webpack con el cargador de Tailwind incluido en el proyecto.
 
-### 2. Backend (FastAPI + DuckDB)
-```bash
-python -m venv .venv
-# Windows:
-.\.venv\Scripts\pip install -r backend\requirements.txt
-# Regenerar Silver/Gold desde el CSV (solo si se tiene data_raw/*.csv):
-.\.venv\Scripts\python pipelines\run_medallion.py
-.\.venv\Scripts\python pipelines\validate_reconciliation.py
-# Levantar API (puerto 8001 libre de conflictos Docker/WSL):
-.\.venv\Scripts\uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8001
-```
+Los PDF e imágenes requieren un total máximo de 4 MiB por operación. Gemini es opcional para el agente. Cuando está configurado, las imágenes de recibos y los PDF que no se pueden leer localmente pueden enviarse a Gemini para extraer sus campos. Sol AI recibe el texto del resumen si se solicita voz con la integración activa. Habilita esas credenciales solo con autorización para procesar los datos mediante esos proveedores.
 
-### 3. Frontend (Next.js Corporativo Claro + Proxy `/api/*`)
-```bash
-cd frontend
-npm install
-npm run dev
-# Abrir http://localhost:3000 (incluye proxy automático hacia 127.0.0.1:8001, Selector Global de Sede, Alta Dinámica Recibo+Plano y Simulador 1–300 por arquetipos)
-```
+## Despliegue privado
 
-### 4. Tests
-```bash
-.\.venv\Scripts\pytest backend\tests\test_api.py -v
-# 15 passed
-```
+1. Publica FastAPI en un host HTTPS con almacenamiento persistente. Crea la imagen desde la raíz con `docker build -f backend/Dockerfile -t zeia-backend .`. Monta el paquete privado en `/private`. Usa una sola instancia y un solo worker mientras el estado se guarde en archivos. Haz copias de seguridad del volumen.
+2. Añade `BACKEND_API_TOKEN` al backend con un valor aleatorio de al menos 32 caracteres. La imagen usa `APP_ENV=production`, que deshabilita reset, carga de muestra y documentación interactiva. Mantén las claves de Gemini y Sol AI en el servidor.
+3. En Vercel, selecciona el preset Next.js y el directorio raíz `frontend`. Configura `BACKEND_INTERNAL_URL` con la URL HTTPS de FastAPI, copia `BACKEND_API_TOKEN` y añade `DASHBOARD_PASSWORD` con un valor aleatorio de al menos 16 caracteres. El usuario del piloto es `zeia`. Crea primero un Preview con datos autorizados.
+4. Antes de abrir el acceso, comprueba el inicio de sesión, el rechazo de solicitudes sin credenciales, los planes, la navegación por mes, el simulador, y el chat y audio si están habilitados. El acceso compartido sirve para un piloto de un solo equipo. Para varios clientes, implementa cuentas, roles y aislamiento de datos por organización.
 
----
+[Variables de entorno en Vercel](https://vercel.com/docs/environment-variables) · [Límites de funciones](https://vercel.com/docs/functions/limitations)
 
-## Equipo FisiOps & Ramas de Trabajo
-- **`feat/etl-duckdb` — Jack:** Pipeline Medallón DuckDB/Parquet, parser Kallpa y reconciliación.
-- **`feat/frontend-ui` — Eli:** Consola Ejecutiva Next.js (Samsara/shadcn/Linear Drawer), alta dinámica y simulador 1–300.
-- **`feat/multiagent-ai` — Jack / Eli:** Agente Ejecutivo Tool Calling, Aprobación Web de Medidas y Voz Sol AI.
-- **`docs/topology-business-deliverables` — Juan Pablo y Matías:** Diccionario del plano `.dwg`, deck PDF (≤7 láminas) y Video Demo (≤60 s).
+## Datos y cálculos
 
-Licencia: **MIT** ([LICENSE](LICENSE)).
+Salaverry utiliza lecturas y recibos del paquete privado. Las sedes incorporadas muestran el período extraído del recibo y estimaciones basadas en el modelo de referencia. El simulador aplica escenarios de ahorro y sus resultados dependen de los controles activos.
+
+Antes de actualizar una copia antigua del repositorio, guarda el paquete privado fuera de la carpeta de Git. La actualización que retira los archivos rastreados puede borrar esas rutas al cambiar de commit. Para revisar la extracción y los derivados en tu equipo, ejecuta `python -m pipelines.audit_sources` desde la raíz con los datos privados disponibles. El script genera los derivados de comparación en una carpeta temporal.
+
+Los archivos de una versión anterior pueden seguir accesibles en el historial público. Coordina con los administradores del repositorio la limpieza del historial y la revisión de ramas, etiquetas y forks.
+
+[Especificación](SPECS.md) · [Licencia MIT](LICENSE)

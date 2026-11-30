@@ -318,11 +318,13 @@ def test_universal_site_onboarding_and_plan_serving():
     body = res.json()
     assert body["ok"] is True
     site_id = body["site"]["site_id"]
-    assert body["site"]["source_badge"] == "AUDITADO · RECIBO + PLANO"
+    assert body["site"]["source_badge"] == "RECIBO EXTRAÍDO · AHORRO ESTIMADO"
+    assert body["site"]["year_month"] == "2026-09"
 
     dash = client.get(f"/api/dashboard?tc=3.75&site_id={site_id}")
     assert dash.status_code == 200
     assert dash.json()["plan_asset_url"] == f"/api/sites/{site_id}/plan"
+    assert dash.json()["selected_month"] == "2026-09"
 
     plan = client.get(f"/api/sites/{site_id}/plan")
     assert plan.status_code == 200

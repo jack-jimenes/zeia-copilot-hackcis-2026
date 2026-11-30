@@ -38,11 +38,11 @@ export function BusinessCaseModal({
       aria-labelledby="bc-modal-title"
       closedby="any"
       onClose={() => onClose()}
-      className="fixed inset-0 m-auto max-h-[85vh] w-[min(94vw,820px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl"
+      className="case-print fixed inset-0 m-auto max-h-[85vh] w-[min(94vw,820px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl"
     >
       <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-white px-6 py-4 text-zinc-950">
         <div className="flex items-center gap-2.5">
-          <FileCheck2 className="h-5 w-5 text-[#0052CC]" />
+          <FileCheck2 className="h-5 w-5 text-[#185640]" />
           <div>
             <h1 id="bc-modal-title" className="text-sm font-semibold">
               Business Case Ejecutivo — Zeia Copilot para {dashboard.site.client}
@@ -56,7 +56,7 @@ export function BusinessCaseModal({
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#185640] px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-900"
           >
             <Printer className="h-3.5 w-3.5" />
             <span>Imprimir / PDF</span>
@@ -79,10 +79,10 @@ export function BusinessCaseModal({
           <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-950">
-                1. Diagnóstico Auditado ({k.label})
+                Diagnóstico del período ({k.label})
               </h2>
               <span className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-700">
-                CONFIRMADO
+                {dashboard.data_status}
               </span>
             </div>
             <dl className="mt-3 space-y-2 text-xs">
@@ -111,7 +111,7 @@ export function BusinessCaseModal({
               <h2 className="whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-zinc-950">
                 2. Caso de Negocio ({multi?.num_sites ?? 1} locales)
               </h2>
-              <span className="shrink-0 whitespace-nowrap rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[9.5px] font-medium text-[#0052CC]">
+              <span className="shrink-0 whitespace-nowrap rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-[#185640]">
                 PROYECCIÓN · POR VALIDAR
               </span>
             </div>
@@ -141,15 +141,15 @@ export function BusinessCaseModal({
           <h3 className="font-semibold text-slate-900">Hoja de Ruta de Implementación Inmediata ({dashboard.site.branch})</h3>
           <ul className="mt-2 space-y-1.5 text-slate-700">
             <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#185640]" />
               <span><strong>Semana 1:</strong> Corte horario automático 10:15 p.m.–7:00 a.m. en Iluminación Comercial (Pisos 1–4) y servicios no críticos.</span>
             </li>
             <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#185640]" />
               <span><strong>Semana 2:</strong> Regulación preventiva Zeia entre los 2 aires centrales para evitar picos simultáneos de 6:00 p.m. a 11:00 p.m.</span>
             </li>
             <li className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0052CC]" />
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#185640]" />
               <span><strong>Semana 3–4:</strong> Calibración del compensador en cuarto eléctrico sobre ventilación 24/7 para eliminar la multa mensual.</span>
             </li>
           </ul>

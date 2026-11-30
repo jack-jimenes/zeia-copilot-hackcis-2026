@@ -31,6 +31,7 @@ export function PeakGuardReplay({
 }: PeakGuardReplayProps) {
   const [episode, setEpisode] = useState<string>("2026-07-25");
   const [data, setData] = useState<PeakGuardReplayData | null>(null);
+  const [error, setError] = useState(false);
   const [stepIdx, setStepIdx] = useState<number>(16);
   const [playing, setPlaying] = useState(false);
   const [guardActive, setGuardActive] = useState(true);
@@ -41,13 +42,19 @@ export function PeakGuardReplay({
       .then((res) => {
         if (active) {
           setData(res);
+          setError(false);
           setStepIdx(res.series.length);
           if (res.episode !== episode) {
             setEpisode(res.episode);
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) {
+          setData(null);
+          setError(true);
+        }
+      });
     return () => {
       active = false;
     };
@@ -74,7 +81,7 @@ export function PeakGuardReplay({
   if (!data) {
     return (
       <div className="flex h-[280px] items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 text-xs text-zinc-500">
-        Cargando registro operativo cada 15 minutos...
+        {error ? "No se pudo cargar el registro de demanda." : "Cargando registro operativo cada 15 minutos..."}
       </div>
     );
   }
@@ -220,7 +227,7 @@ export function PeakGuardReplay({
             <strong>Recorte en bloque crítico de 15 min:</strong> -{data.kw_shaved} kW (
             {data.peak_real_kw} → {data.peak_guarded_kw} kW) ={" "}
             <strong className="text-[#0052CC] tabular-nums">
-              {formatPEN(data.savings_pen)} ahorrados en la factura
+              {formatPEN(data.savings_pen)} de ahorro estimado
             </strong>
             .
           </span>

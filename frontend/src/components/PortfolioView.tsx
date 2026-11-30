@@ -30,7 +30,7 @@ export function PortfolioView({
   }
 
   const visibleSites = onlyAudited
-    ? portfolio.sites.filter((s) => !s.is_simulated)
+    ? portfolio.sites.filter((s) => s.data_status === "AUDITADO")
     : portfolio.sites;
 
   const k = portfolio.portfolio_kpis;

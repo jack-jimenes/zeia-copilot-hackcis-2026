@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import sys
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pdfplumber
+from PIL import Image
 
 from app.core.config import settings
 
@@ -33,8 +35,37 @@ ARCHETYPE_BENCHMARKS = {
     "compacto": {"label": "Formato Compacto", "multiplier": 0.76},
 }
 
-ALLOWED_PLAN_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
 ALLOWED_BILL_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
+MONTHS = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
+RECEIPT_STATUS = "RECIBO EXTRAÍDO · AHORRO ESTIMADO"
+
+
+def _billing_period(label: str) -> str | None:
+    match = re.fullmatch(r"([a-z]+)\.?\s+(20\d{2})", label.strip().lower())
+    if not match:
+        return None
+    name, year = match.groups()
+    if name in ("set", "setiembre"):
+        name = "sep"
+    for idx, month in enumerate(MONTHS, 1):
+        if name in (month, month[:3]):
+            return f"{year}-{idx:02d}"
+    return None
+
+
+def _validate_document(content: bytes, extension: str) -> None:
+    if extension == ".pdf" and content.startswith(b"%PDF-"):
+        return
+    if extension in IMAGE_FORMATS:
+        try:
+            with Image.open(io.BytesIO(content), formats=[IMAGE_FORMATS[extension]]) as image:
+                if image.width * image.height <= 20_000_000:
+                    image.load()
+                    return
+        except (OSError, ValueError, Image.DecompressionBombError):
+            pass
+    raise ValueError("El contenido no coincide con el formato del archivo o excede las dimensiones permitidas.")
 
 
 def _slugify(value: str) -> str:
@@ -61,7 +92,7 @@ def _write_json(path: Path, data: Any) -> None:
 def load_custom_sites() -> list[dict[str, Any]]:
     with _STATE_LOCK:
         rows = _read_json(CUSTOM_SITES_PATH, [])
-        return rows if isinstance(rows, list) else []
+        return [{**row, "source_badge": RECEIPT_STATUS} for row in rows] if isinstance(rows, list) else []
 
 
 def get_custom_site(site_id: str) -> dict[str, Any] | None:
@@ -146,7 +177,7 @@ def _extract_generic_bill_from_text(txt: str, tc: float) -> dict[str, Any] | Non
         r"(?:total\s+a\s+pagar|importe\s+total|total\s+mes|total\s+facturado|total\s+recibo)\s*[:\-]?\s*(?:S\/\.?|PEN)\s*([\d,\.]+)",
         txt,
         re.IGNORECASE,
-    ) or re.search(r"(?:S\/\.?|PEN)\s*([\d,\.]{3,})", txt, re.IGNORECASE)
+    )
     usd_match = re.search(
         r"(?:total\s+a\s+pagar|importe\s+total|sub\s*total)\s*[:\-]?\s*(?:US\$|USD|\$)\s*([\d,\.]+)",
         txt,
@@ -188,11 +219,14 @@ def _extract_generic_bill_from_text(txt: str, tc: float) -> dict[str, Any] | Non
         reactive_pen = round(reactive_pen * tc, 2)
 
     month_match = re.search(
-        r"(?:mes|periodo|facturaci[óo]n)\s*[:\-]?\s*([A-Za-zÁÉÍÓÚáéíóúñÑ]+\s+202\d)",
+        r"(?:mes|per[ií]odo|facturaci[óo]n)\s*[:\-]?\s*([A-Za-z]+\.?\s+20\d{2})",
         txt,
         re.IGNORECASE,
     )
-    month_label = month_match.group(1).strip() if month_match else datetime.now().strftime("%b %Y")
+    month_label = month_match.group(1).strip() if month_match else ""
+    period = _billing_period(month_label)
+    if not period:
+        return None
 
     supplier_match = re.search(
         r"(Kallpa|Luz del Sur|Enel|Pluz|Engie|Electroper[uú]|Celepsa|Statkraft)",
@@ -203,7 +237,7 @@ def _extract_generic_bill_from_text(txt: str, tc: float) -> dict[str, Any] | Non
 
     return {
         "month_label": month_label,
-        "year_month": datetime.now().strftime("%Y-%m"),
+        "year_month": period,
         "total_pen": round(total_pen, 2),
         "total_usd": round(total_usd, 2),
         "energy_kwh": round(energy_kwh, 1),
@@ -222,7 +256,7 @@ def _extract_bill_with_gemini(bill_bytes: bytes, mime_type: str, tc: float) -> d
         client = genai.Client(api_key=settings.GEMINI_API_KEY)
         prompt = (
             "Extrae los datos principales de este recibo eléctrico en JSON puro (sin markdown):\n"
-            '{"month_label": "Ago 2026", "total_pen": 0.0, "total_usd": 0.0, '
+            '{"month_label": "mes en español AAAA", "total_pen": 0.0, "total_usd": 0.0, '
             '"energy_kwh": 0.0, "reactive_pen": 0.0, "supplier": "Proveedor"}\n'
             f"Si el monto está solo en USD, convierte con tipo de cambio {tc:.2f}. "
             "Si algún dato menor falta, estima 0.0 sin inventar el total a pagar."
@@ -245,16 +279,18 @@ def _extract_bill_with_gemini(bill_bytes: bytes, mime_type: str, tc: float) -> d
             total_pen = round(total_usd * tc, 2)
         if total_usd <= 0 and total_pen > 0:
             total_usd = round(total_pen / tc, 2)
-        if total_pen <= 0:
+        label = str(parsed.get("month_label") or "")
+        period = _billing_period(label)
+        if total_pen <= 0 or not period:
             return None
         energy_kwh = float(parsed.get("energy_kwh") or 0) or round(total_pen / 0.52, 1)
         return {
-            "month_label": str(parsed.get("month_label") or datetime.now().strftime("%b %Y")),
-            "year_month": datetime.now().strftime("%Y-%m"),
+            "month_label": label,
+            "year_month": period,
             "total_pen": round(total_pen, 2),
             "total_usd": round(total_usd, 2),
             "energy_kwh": round(energy_kwh, 1),
-            "reactive_pen": round(float(parsed.get("reactive_pen") or total_pen * 0.015), 2),
+            "reactive_pen": round(float(parsed["reactive_pen"]) if parsed.get("reactive_pen") is not None else total_pen * 0.015, 2),
             "supplier": str(parsed.get("supplier") or "Recibo validado"),
         }
     except Exception:
@@ -278,6 +314,10 @@ def onboard_new_site(
     bill_ext = Path(bill_filename or "").suffix.lower()
     if bill_ext not in ALLOWED_BILL_EXTS:
         raise ValueError("El recibo debe ser un archivo PDF o imagen (PNG, JPG, WEBP).")
+    _validate_document(bill_bytes, bill_ext)
+    plan_ext = Path(plan_filename or "").suffix.lower()
+    if plan_filename:
+        _validate_document(plan_bytes or b"", plan_ext)
 
     arch_key = archetype.lower().strip()
     if arch_key not in ARCHETYPE_BENCHMARKS:
@@ -290,14 +330,14 @@ def onboard_new_site(
             raise ValueError("El archivo PDF seleccionado no tiene un formato válido.")
         try:
             k_data = parse_kallpa_pdf(bill_bytes, filename=bill_filename)
-            total_pen = round(float(k_data["total_usd"]) * tc, 2)
+            total_pen = round(float(k_data["total_usd"]) * tc + float(k_data["total_pen"]), 2)
             extracted = {
-                "month_label": k_data["month_label"],
-                "year_month": k_data["year_month"],
+                "month_label": k_data["label"],
+                "year_month": k_data["ym"],
                 "total_pen": total_pen,
                 "total_usd": round(float(k_data["total_usd"]), 2),
-                "energy_kwh": round(float(k_data["total_energia_mwh"]) * 1000.0, 1),
-                "reactive_pen": round(float(k_data.get("reactiva_pen") or 0.0), 2),
+                "energy_kwh": round(float(k_data["medidor_kwh"]), 1),
+                "reactive_pen": round(float(k_data["reactiva_pen_con_igv"]), 2),
                 "supplier": "Kallpa Generación",
             }
         except Exception:
@@ -310,43 +350,29 @@ def onboard_new_site(
             if not extracted:
                 extracted = _extract_bill_with_gemini(bill_bytes, "application/pdf", tc=tc)
     else:
-        mime = bill_content_type or ("image/png" if bill_ext == ".png" else "image/jpeg")
+        if not settings.GEMINI_API_KEY:
+            raise ValueError("La lectura de imágenes requiere habilitar Gemini. Puedes cargar un PDF con texto seleccionable.")
+        mime = f"image/{IMAGE_FORMATS[bill_ext].lower()}"
         extracted = _extract_bill_with_gemini(bill_bytes, mime, tc=tc)
 
-    if not extracted or extracted["total_pen"] <= 0:
+    if not extracted or extracted["total_pen"] <= 0 or any(
+        not math.isfinite(extracted[key]) or extracted[key] < 0
+        for key in ("total_pen", "total_usd", "energy_kwh", "reactive_pen")
+    ):
         raise ValueError(
-            "No pudimos leer el monto total ni el consumo de ese archivo. Verifica que el recibo sea legible."
+            "No pudimos verificar el importe o período de facturación. Comprueba que ambos sean legibles."
         )
 
-    existing = load_custom_sites()
-    base_slug = _slugify(clean_name)
-    site_id = f"custom-{base_slug}"
-    suffix = 2
-    existing_ids = {s["site_id"] for s in existing}
-    while site_id in existing_ids:
-        site_id = f"custom-{base_slug}-{suffix}"
-        suffix += 1
-
-    saved_plan_name: str | None = None
-    has_plan = False
-    if plan_bytes and plan_filename:
-        plan_ext = Path(plan_filename).suffix.lower()
-        if plan_ext not in ALLOWED_PLAN_EXTS:
-            raise ValueError("El plano debe estar en formato imagen (PNG, JPG, WEBP) o PDF.")
-        SITE_PLANS_DIR.mkdir(parents=True, exist_ok=True)
-        saved_plan_name = f"{site_id}{plan_ext}"
-        (SITE_PLANS_DIR / saved_plan_name).write_bytes(plan_bytes)
-        has_plan = True
+    has_plan = bool(plan_bytes and plan_filename)
 
     total_pen = extracted["total_pen"]
     # Escala proporcional frente a Salaverry base (~S/ 75,000)
     ratio = max(0.35, min(2.5, total_pen / 75320.0))
     reactive_pen = extracted["reactive_pen"]
     monthly_savings_pen = round(total_pen * 0.145 + reactive_pen * 0.65, 2)
-    status_badge = "AUDITADO · RECIBO + PLANO" if has_plan else "AUDITADO · RECIBO"
+    status_badge = RECEIPT_STATUS
 
     record: dict[str, Any] = {
-        "site_id": site_id,
         "name": f"Tienda {clean_name}" if not clean_name.lower().startswith("tienda") else clean_name,
         "district": clean_name,
         "archetype": arch_key,
@@ -354,7 +380,6 @@ def onboard_new_site(
         "status": "real",
         "source_badge": status_badge,
         "has_plan": has_plan,
-        "plan_filename_saved": saved_plan_name,
         "supplier": extracted["supplier"],
         "month_label": extracted["month_label"],
         "year_month": extracted["year_month"],
@@ -371,8 +396,26 @@ def onboard_new_site(
         rows = _read_json(CUSTOM_SITES_PATH, [])
         if not isinstance(rows, list):
             rows = []
+        base_id = f"custom-{_slugify(clean_name)}"
+        site_id = base_id
+        suffix = 2
+        existing_ids = {row["site_id"] for row in rows}
+        while site_id in existing_ids:
+            site_id = f"{base_id}-{suffix}"
+            suffix += 1
+        record["site_id"] = site_id
+        plan_path = SITE_PLANS_DIR / f"{site_id}{plan_ext}" if has_plan else None
+        record["plan_filename_saved"] = plan_path.name if plan_path else None
         rows.append(record)
-        _write_json(CUSTOM_SITES_PATH, rows)
+        try:
+            if plan_path and plan_bytes:
+                plan_path.parent.mkdir(parents=True, exist_ok=True)
+                plan_path.write_bytes(plan_bytes)
+            _write_json(CUSTOM_SITES_PATH, rows)
+        except OSError:
+            if plan_path:
+                plan_path.unlink(missing_ok=True)
+            raise
 
     return {
         "ok": True,

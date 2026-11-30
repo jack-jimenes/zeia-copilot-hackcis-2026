@@ -28,6 +28,7 @@ export function EnergyReport({ data, onInspect, onMonth }: {
   const measured = data.site_id === "salaverry" && (!data.telemetry_month || data.telemetry_month === data.selected_month);
   const change = previous && previous.total_bill_pen > 0 ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1) : null;
   const available = data.savings_ledger.filter(item => item.monthly_savings_pen > 0 && item.area_id in opportunities);
+  const totalOpportunity = available.reduce((sum, item) => sum + item.monthly_savings_pen, 0);
   return <>
     <section className="bill-panel" aria-label="Resumen de facturación">
       <div className="bill-copy">
@@ -52,7 +53,7 @@ export function EnergyReport({ data, onInspect, onMonth }: {
       </div>
     </section>
     <section className="opportunities">
-      <div className="section-intro"><div><h2>Oportunidades de ahorro</h2><p>Estimación mensual por área, ordenada por impacto.</p></div></div>
+      <div className="section-intro"><div><h2>Oportunidades de ahorro</h2><p>{available.length ? `${formatPEN(totalOpportunity)} al mes en oportunidades identificadas. Los controles del simulador aplican otros supuestos.` : "Estimación mensual por área."}</p></div></div>
       {available.map(item => {
         const action = opportunities[item.area_id as keyof typeof opportunities];
         const Icon = action.icon;

@@ -484,6 +484,8 @@ def _build_business_areas(
     serv_save = round(float(current_forensic["desperdicio_nocturno_pen"]) * (1.0 - alum_share), 2)
     react_save = round(float(current_forensic["desperdicio_reactiva_pen"]), 2)
 
+    stabilized = _sub("td_fe", "Fuerza Estabilizada, Cajas y TI", equip_bill_mult)
+
     areas = [
         {
             "area_id": "climatizacion",
@@ -558,17 +560,14 @@ def _build_business_areas(
             "monthly_savings_pen": serv_save,
             "annual_savings_pen": round(serv_save * 12, 2),
             "technical_ref": "TGE-TR1 / TD-FE",
-            "equipment_list": [x for x in [
-                _sub("td_fe", "Fuerza Estabilizada, Cajas y TI", equip_bill_mult),
-                _sub("tge_tr1", "Servicios Generales y Transporte Vertical", equip_bill_mult),
-            ] if x],
+            "equipment_list": [stabilized] if stabilized else [],
         },
         {
             "area_id": "no_medido",
             "name": "Otros equipos sin medidor individual",
             "subtitle": "Diferencia transparente contra medidor principal de facturación",
             "cost_pen": unmetered_cost,
-            "share_pct": round(100.0 - round((vent_cost / total_bill) * 100.0, 1) - round((hvac_total / total_bill) * 100.0, 1) - round((alum_cost / total_bill) * 100.0, 1) - round((serv_cost / total_bill) * 100.0, 1), 1),
+            "share_pct": round(unmetered_cost / total_bill * 100.0, 1),
             "status": "ok",
             "plain_headline": f"Representa el {current_forensic['unmetered_pct']}% restante de la factura total",
             "plain_diagnosis": "Corresponde a cargas menores o derivaciones sin sensor dedicado; Zeia las reporta explícitamente para garantizar cuadre exacto contra el recibo.",
@@ -579,6 +578,29 @@ def _build_business_areas(
             "equipment_list": [],
         },
     ]
+    for area in areas:
+        equipment = area["equipment_list"]
+        total = round(sum(item["cost_pen"] for item in equipment), 2)
+        budget = area["cost_pen"]
+        if total > budget:
+            remaining = budget
+            for item in equipment:
+                item["cost_pen"] = round(min(remaining, item["cost_pen"] * budget / total), 2)
+                remaining = round(remaining - item["cost_pen"], 2)
+        subtotal = sum(item["cost_pen"] for item in equipment)
+        remainder = round(budget - subtotal, 2)
+        if equipment and 0 < remainder <= 0.01:
+            largest = max(equipment, key=lambda item: item["cost_pen"])
+            largest["cost_pen"] = round(largest["cost_pen"] + remainder, 2)
+        elif equipment and remainder > 0:
+            equipment.append({
+                "id": f"{area['area_id']}-resto",
+                "name": "Resto sin desglose",
+                "cost_pen": remainder,
+                "night_avg_kw": 0.0,
+                "status": "ok",
+                "technical_ref": area["technical_ref"],
+            })
     return areas
 
 
@@ -723,8 +745,10 @@ def get_dashboard_payload(
     if not invoices:
         raise RuntimeError("No hay facturas activas en data/gold/invoices_active.json")
 
+    custom_site = get_custom_site(site_id)
+    reference_month = custom_site["year_month"] if custom_site else month
     base_inv = invoices[0]  # Abril 2026
-    selected_inv = next((i for i in invoices if i["ym"] == month), invoices[-1])
+    selected_inv = next((i for i in invoices if i["ym"] == reference_month), invoices[-1])
     selected_ym = selected_inv["ym"]
 
     monthly_forensic = []
@@ -772,8 +796,11 @@ def get_dashboard_payload(
         [tele_ym],
     ).fetchall()
 
+    topology = load_topology()
+    catalog = {node["id"]: node for node in topology["nodes"]}
     pareto_circuits = []
     for r in pareto_rows:
+        node = catalog.get(r[0], {})
         total_kwh = float(r[6])
         night_kwh = float(r[10])
         est_cost_pen = round(total_kwh * kwh_hfp_pen, 2)
@@ -781,11 +808,11 @@ def get_dashboard_payload(
         pareto_circuits.append(
             {
                 "circuit_id": r[0],
-                "friendly_name": r[1],
-                "area_negocio": r[2],
+                "friendly_name": node.get("friendly_name", r[1]),
+                "area_negocio": node.get("area_negocio", r[2]),
                 "parent_id": r[3],
                 "level": r[4],
-                "dwg_code": r[5],
+                "dwg_code": node.get("dwg_code", r[5]),
                 "total_kwh": total_kwh,
                 "total_kvarh": float(r[7]),
                 "avg_kw": float(r[8]),
@@ -878,7 +905,6 @@ def get_dashboard_payload(
         )
     )
 
-    custom_site = get_custom_site(site_id)
     custom_sites = load_custom_sites()
 
     if custom_site:
@@ -905,7 +931,7 @@ def get_dashboard_payload(
         contracted_kw = profile["contracted_kw"]
         supply_label = f"SIMULADO-{profile['site_id'].replace('sim_', '').upper()}"
 
-    site_meta = dict(load_topology()["site"])
+    site_meta = dict(topology["site"])
     if resolved_site_id != "salaverry":
         site_meta["branch"] = profile_name
         site_meta["supply_id"] = supply_label
@@ -1019,8 +1045,10 @@ def get_dashboard_payload(
     plan_asset_url: str | None = None
     if custom_site and get_custom_plan_path(resolved_site_id):
         plan_asset_url = f"/api/sites/{resolved_site_id}/plan"
-    elif resolved_site_id == "salaverry" and (settings.root_dir / "frontend" / "public" / "unifilar_salaverry.png").exists():
-        plan_asset_url = "/unifilar_salaverry.png"
+        if str(custom_site.get("plan_filename_saved", "")).lower().endswith(".pdf"):
+            plan_asset_url += "?format=pdf"
+    elif resolved_site_id == "salaverry" and settings.salaverry_plan.is_file():
+        plan_asset_url = "/api/sites/salaverry/plan"
 
     circuit_profiles: dict[str, list[dict[str, float]]] = {}
     if resolved_site_id == "salaverry" and tele_ym == selected_ym:
@@ -1057,17 +1085,28 @@ def get_dashboard_payload(
         for cs in custom_sites
     ]
 
+    visible_month = custom_site["year_month"] if custom_site else selected_ym
+    visible_months = [{"ym": i["ym"], "label": i["label"]} for i in invoices]
+    if custom_site:
+        current_forensic = {
+            **current_forensic, "ym": visible_month, "label": custom_site["month_label"],
+            "covered_pct": 0.0, "unmetered_pct": 100.0,
+        }
+        monthly_forensic = [current_forensic]
+        visible_months = [{"ym": visible_month, "label": custom_site["month_label"]}]
+
     return {
         "site_id": resolved_site_id,
         "data_status": data_status,
         "is_simulated": is_sim,
+        "demo_tools_enabled": settings.demo_tools_enabled,
         "plan_asset_url": plan_asset_url,
         "proactive_decision": proactive_decision,
         "available_sites": available_sites,
         "site": site_meta,
         "exchange_rate": tc_val,
-        "selected_month": selected_ym,
-        "active_months": [{"ym": i["ym"], "label": i["label"]} for i in invoices],
+        "selected_month": visible_month,
+        "active_months": visible_months,
         "has_september": has_september,
         "current_kpis": current_forensic,
         "monthly_forensic": monthly_forensic,
@@ -1148,14 +1187,14 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> 
                 "peak_waste_pen": peak_w,
                 "reactive_waste_pen": react_w,
                 "waste_pct_of_bill": round((waste / bill) * 100.0, 1) if bill else 0.0,
-                "covered_pct": 84.0 if cs.get("has_plan") else 78.0,
+                "covered_pct": 0.0,
                 "top_issue": f"Incorporada desde recibo {cs['supplier']} ({cs['month_label']})",
             }
         )
 
     sites.sort(key=lambda s: (-s["recoverable_waste_monthly_pen"], 0 if not s["is_simulated"] else 1))
     salaverry_waste = float(base_k["desperdicio_total_pen"])
-    audited_count = 1 + len(custom_sites)
+    audited_count = 1
     chain_300 = compute_chain_projection(
         monthly_savings_1_site=salaverry_waste,
         num_sites=300,
@@ -1166,7 +1205,7 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> 
         "month_label": base_k["label"],
         "exchange_rate": base_dash["exchange_rate"],
         "disclaimer": (
-            "Sede Salaverry y las sedes incorporadas por recibo muestran cifras AUDITADAS. "
+            "Salaverry cuenta con telemetría. En sedes incorporadas, el ahorro se estima a partir del recibo y del modelo de referencia. "
             "Las 5 sedes de referencia son perfiles MODELADOS según formato de tienda hasta cargar sus recibos reales."
         ),
         "portfolio_kpis": {
@@ -1278,14 +1317,14 @@ def get_peak_guard_replay(
             {"time": "18:02", "stage": "Detección", "detail": f"Aire central 1 en alta carga en {site_name} justo antes del arranque simultáneo del equipo 2."},
             {"time": "18:05", "stage": "Predicción", "detail": f"Zeia proyecta cruce de la meta operativa ({cap_kw:.0f} kW) en la ventana crítica 6:15–6:45 p.m."},
             {"time": "18:08", "stage": "Control Automático", "detail": "Escalonamiento automático del segundo aire central manteniendo el confort en tienda."},
-            {"time": "18:30", "stage": "Ahorro Logrado", "detail": f"Pico contenido a {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
+            {"time": "18:30", "stage": "Ahorro estimado", "detail": f"El escenario reduciría el pico de {max_real_hp:.1f} a {max_guard_hp:.1f} kW. Impacto estimado: S/ {savings_pen:,.0f}."},
         ]
     elif ep_date == "2026-07-03":
         timeline = [
             {"time": "18:15", "stage": "Detección", "detail": f"Los dos aires centrales de {site_name} operan en paralelo antes del pico nocturno."},
             {"time": "18:20", "stage": "Predicción", "detail": f"La sede escala por encima del límite eficiente de {cap_kw:.0f} kW."},
             {"time": "18:22", "stage": "Control Automático", "detail": "Turnado automático del segundo enfriador por 30 minutos sin afectar a los clientes."},
-            {"time": "20:00", "stage": "Ahorro Logrado", "detail": f"Pico contenido a {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
+            {"time": "20:00", "stage": "Ahorro estimado", "detail": f"El escenario reduciría el pico de {max_real_hp:.1f} a {max_guard_hp:.1f} kW. Impacto estimado: S/ {savings_pen:,.0f}."},
         ]
     else:
         timeline = [

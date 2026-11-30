@@ -32,4 +32,11 @@ Thumbs.db
 
 *.csv
 
-*.csv
+# Paquete privado de ejecución y entregables del cliente
+/data/
+/data_raw/
+/docs/topology_map.json
+/docs/Plan_Trabajo_FisiOps_HACKCIS_UNI_2026.docx
+/docs/assets/*.png
+/frontend/public/unifilar_salaverry.png
+/output/

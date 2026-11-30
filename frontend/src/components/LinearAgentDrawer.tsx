@@ -71,7 +71,7 @@ function renderInlineFormatting(text: string) {
       return (
         <code
           key={idx}
-          className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#0052CC]"
+          className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#185640]"
         >
           {part.slice(1, -1)}
         </code>
@@ -93,7 +93,7 @@ function FormattedMessage({ text }: { text: string }) {
             <ul key={bIdx} className="space-y-1.5 pl-1">
               {lines.map((line, lIdx) => (
                 <li key={lIdx} className="flex items-start gap-2">
-                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0052CC]" />
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#185640]" />
                   <span>{renderInlineFormatting(line.replace(/^\s*[•\-*]\s+/, ""))}</span>
                 </li>
               ))}
@@ -113,7 +113,7 @@ function FormattedMessage({ text }: { text: string }) {
               if (/^\s*[•\-*]\s+/.test(line)) {
                 return (
                   <div key={lIdx} className="flex items-start gap-2 pl-1">
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0052CC]" />
+                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#185640]" />
                     <span>{renderInlineFormatting(line.replace(/^\s*[•\-*]\s+/, ""))}</span>
                   </div>
                 );
@@ -139,7 +139,7 @@ function LinearTraceDetails({
     <details className="group mt-2.5 rounded-lg border border-zinc-200 bg-zinc-50/80 text-[11px] text-zinc-700">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-medium text-zinc-800 select-none">
         <span className="flex items-center gap-2">
-          <Database className="h-3.5 w-3.5 text-[#0052CC]" />
+          <Database className="h-3.5 w-3.5 text-[#185640]" />
           <span>
             Ver respaldo de cifras · {trace.length} {trace.length === 1 ? "consulta" : "consultas"}
             {latencyMs ? ` · ${(latencyMs / 1000).toFixed(1)}s` : ""}
@@ -154,7 +154,7 @@ function LinearTraceDetails({
               <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" />
               <span className="truncate font-medium text-zinc-900">{t.agent}</span>
               <span className="text-zinc-400">→</span>
-              <code className="truncate font-mono text-[10px] text-[#0052CC]">{t.tool}()</code>
+              <code className="truncate font-mono text-[10px] text-[#185640]">{t.tool}()</code>
             </span>
             <span className="shrink-0 font-mono text-[10px] text-zinc-500 tabular-nums">
               {t.duration_ms} ms
@@ -298,8 +298,8 @@ export function LinearAgentDrawer({
         <div className="shrink-0 border-b border-zinc-200 px-5 py-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-zinc-950 text-white">
-                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[#185640] text-white">
+                <Sparkles className="h-3.5 w-3.5 text-emerald-200" />
               </div>
               <span className="text-sm font-semibold tracking-tight text-zinc-950">
                 Zeia Copiloto Ejecutivo
@@ -387,7 +387,7 @@ export function LinearAgentDrawer({
                           <button
                             type="button"
                             onClick={onNavigateSimulator}
-                            className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800"
+                            className="inline-flex items-center gap-1 rounded-md bg-[#185640] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-900"
                           >
                             <SlidersHorizontal className="h-3 w-3" />
                             <span>Abrir Simulador</span>
@@ -431,12 +431,12 @@ export function LinearAgentDrawer({
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="Consulta por áreas, pisos, horas o recibos..."
-              className="flex-1 rounded-md border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-[#0052CC] focus:outline-none"
+              className="flex-1 rounded-md border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-[#185640] focus:outline-none"
             />
             <button
               type="submit"
               disabled={loading || !question.trim()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#185640] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-emerald-900 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{loading ? "..." : "Enviar"}</span>

@@ -13,7 +13,7 @@ from app.services.analytics import (
     compute_forensic_breakdown,
     load_active_invoices,
 )
-from app.services.custom_sites import get_custom_site, load_custom_sites
+from app.services.custom_sites import get_custom_site
 
 
 def run_simulation(
@@ -28,19 +28,19 @@ def run_simulation(
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
     invoices = load_active_invoices()
     base_inv = invoices[0]
-    selected_inv = next((i for i in invoices if i["ym"] == month), invoices[-1])
+    custom_site = get_custom_site(site_id)
+    reference_month = custom_site["year_month"] if custom_site else month
+    selected_inv = next((i for i in invoices if i["ym"] == reference_month), invoices[-1])
     tele = _month_telemetry(selected_inv["ym"])
     forensic = compute_forensic_breakdown(selected_inv, base_inv, tele, tc_val)
 
-    custom_site = get_custom_site(site_id)
-    custom_sites = load_custom_sites()
     if custom_site:
         scale = float(custom_site["scale_vs_salaverry"])
         night_mult = scale
         peak_mult = scale
         base_react = float(forensic["desperdicio_reactiva_pen"]) or 1.0
         react_mult = max(float(custom_site["reactive_pen"]) / base_react, scale * 0.85)
-        site_bill = float(custom_site["total_pen"]) if selected_inv["ym"] == invoices[-1]["ym"] else round(forensic["total_bill_pen"] * scale, 2)
+        site_bill = float(custom_site["total_pen"])
         site_name = str(custom_site["name"])
     else:
         cfg = SIMULATED_SITES_CATALOG.get(site_id, SIMULATED_SITES_CATALOG["salaverry"])
@@ -70,7 +70,7 @@ def run_simulation(
     annual_savings_1_site = round(monthly_savings_1_site * 12.0, 2)
 
     sites = max(int(num_sites), 1)
-    audited_count = 1 + len(custom_sites)
+    audited_count = 1
     chain_proj = compute_chain_projection(
         monthly_savings_1_site=monthly_savings_1_site,
         num_sites=sites,
@@ -122,8 +122,8 @@ def run_simulation(
     return {
         "site_id": site_id,
         "site_name": site_name,
-        "ym": selected_inv["ym"],
-        "label": selected_inv["label"],
+        "ym": custom_site["year_month"] if custom_site else selected_inv["ym"],
+        "label": custom_site["month_label"] if custom_site else selected_inv["label"],
         "exchange_rate": tc_val,
         "assumptions": {
             "badge": "PROYECCION_POR_VALIDAR",

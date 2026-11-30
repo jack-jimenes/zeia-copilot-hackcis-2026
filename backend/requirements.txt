@@ -1,5 +1,6 @@
 duckdb>=1.1.0
 pdfplumber>=0.11.4
+Pillow>=11.0.0
 pyarrow>=18.0.0
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
