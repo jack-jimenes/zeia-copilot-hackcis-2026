@@ -9,8 +9,8 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: "Segoe UI", system-ui, sans-serif;
-  --font-mono: Consolas, ui-monospace, monospace;
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
 }
 
 body {
@@ -41,12 +41,12 @@ body {
 .ask-agent { margin-left: auto; gap: 8px; border-radius: 7px; padding: 10px 15px; background: var(--green); color: white; font-size: 14px; font-weight: 550; }
 .ask-agent:hover { background: #103c2d; }
 .report-main { padding-block: 28px 64px; }
-.context-row { display: grid; grid-template-columns: auto auto 1fr; gap: 12px; align-items: center; }
+.context-row { gap: 12px; flex-wrap: wrap; }
 .context-control { gap: 6px; color: var(--quiet); font-size: 14px; }
 .context-control select,.explorer-controls select { color: var(--ink); background: transparent; font-weight: 550; max-width: 270px; padding: 6px 2px; }
 .context-control + .context-control { border-left: 1px solid var(--rule); padding-left: 12px; }
 .context-actions { margin-left: auto; display: flex; gap: 4px; align-items: center; }
-.listen-button,.tools-menu summary { display: inline-flex; align-items: center; justify-content:center; gap: 7px; min-height: 42px; padding: 6px 12px; border: 1px solid var(--rule); background:white; color: var(--green); border-radius: 7px; font-size: 14px; }
+.listen-button { display: grid; place-items: center; width: 44px; height: 44px; color: var(--green); border-radius: 7px; }
 .listen-button:hover { background: #e5efde; }
 .listen-button:disabled { opacity: .6; }
 .tools-menu { position: relative; color: var(--quiet); font-size: 14px; }
@@ -56,9 +56,7 @@ body {
 .tools-menu button:hover { background: #edf3eb; }
 .bill-conversion { margin-top: 14px; font-size: 13px; color: var(--quiet); }
 .bill-conversion p { margin: 6px 0; }
-.report-title { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 14px; margin: 25px 0; }
-.simulate-action { border: 1px solid var(--green); border-radius: 7px; padding: 9px 14px; color: var(--green); font-size: 14px; font-weight: 600; }
-.simulate-action:hover { background: #e5efde; }
+.report-title { margin: 25px 0; }
 .report-title h1 { font-size: clamp(31px,4.5vw,53px); font-weight: 575; letter-spacing: -.04em; line-height: 1.12; }
 .report-title p,.section-intro p,.drawing-panel p,.evidence-panel p,.muted,.energy-app small,.coverage-note { color: var(--quiet); }
 .report-title p,.section-intro p,.drawing-panel p,.evidence-panel p { margin-top: 6px; }
@@ -149,9 +147,7 @@ body {
   .op-amount { grid-column: 2; text-align: left; display: flex; gap: 8px; align-items: baseline; }
   .op-arrow { grid-column: 2; }
   .context-control select { max-width: 180px; }
-  .context-row { grid-template-columns:minmax(0,1fr) auto; gap: 10px; }
-  .context-actions { grid-column:1 / -1; justify-self:end; margin:0; gap:8px; }
-  .context-control select { width:100%; min-width:0; }
+  .context-row { gap: 4px; }
 }
 @media(max-width: 430px) {
   .floor text { font-size: 16px; }
@@ -245,22 +241,4 @@ input[type="checkbox"][switch].zeia-switch:focus-visible {
     break-inside: avoid;
     box-shadow: none !important;
   }
-}
-
-.energy-app dialog { border-color:var(--rule); color:var(--ink); }
-.energy-app dialog:not(.linear-drawer) > div:first-child,
-.energy-app .linear-drawer > div > div:first-child { background:#edf4e8; border-color:var(--rule); flex-wrap:wrap; }
-.energy-app dialog [aria-pressed=true] { background:#d5e7d2; color:#173e2d; }
-.energy-app dialog input,.energy-app dialog select { min-width:0; max-width:100%; }
-.energy-app dialog button:focus-visible { outline:3px solid #398560; outline-offset:2px; }
-@media(max-width:600px){
-  .energy-app dialog:not(.linear-drawer):modal { width:calc(100vw - 16px); max-height:94dvh; }
-  .energy-app .linear-drawer:modal { width:100vw; height:100dvh; }
-  .energy-app .linear-drawer > div { height:100dvh; }
-  .energy-app dialog > div:first-child > div { flex-wrap:wrap; min-width:0; }
-}
-@media print {
-  .energy-app:has(.case-print[open]) > :not(.case-print) { display:none !important; }
-  .energy-app dialog.case-print[open] { display:block !important; position:static; max-height:none; width:100%; max-width:none; overflow:visible; border:0; box-shadow:none; }
-  .case-print button,.case-print::backdrop { display:none; }
 }

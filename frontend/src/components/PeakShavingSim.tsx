@@ -77,7 +77,7 @@ export function PeakShavingSim({
 
   const b1 = simulation?.breakdown_1_site;
   const multi = simulation?.multi_site;
-  const currentBill = b1?.current_bill_pen ?? 0;
+  const currentBill = b1 ? b1.simulated_bill_pen + b1.monthly_savings_pen : 0;
   const compareData = b1
     ? [
         { name: "Factura Actual", amount: Math.round(currentBill), fill: "#18181b" },

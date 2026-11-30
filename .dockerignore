@@ -1,8 +1,0 @@
-**
-!backend/
-!backend/requirements.txt
-!backend/app/
-!backend/app/**
-!pipelines/
-!pipelines/*.py
-**/__pycache__/

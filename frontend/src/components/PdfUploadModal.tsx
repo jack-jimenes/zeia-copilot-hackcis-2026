@@ -7,7 +7,6 @@ import type { DashboardPayload, PipelineStep } from "@/lib/types";
 
 interface PdfUploadModalProps {
   open: boolean;
-  demoToolsEnabled: boolean;
   defaultTab?: "monthly" | "onboard";
   tc: number;
   onClose: () => void;
@@ -24,7 +23,6 @@ const DEFAULT_STAGES: PipelineStep[] = [
 
 export function PdfUploadModal({
   open,
-  demoToolsEnabled,
   defaultTab = "monthly",
   tc,
   onClose,
@@ -86,10 +84,6 @@ export function PdfUploadModal({
   }
 
   function handleFile(file: File) {
-    if (file.size > 4 * 1024 * 1024) {
-      setError("El recibo supera el límite de 4 MiB.");
-      return;
-    }
     runStageAnimation(uploadInvoicePdf(file, tc));
   }
 
@@ -97,10 +91,6 @@ export function PdfUploadModal({
     e.preventDefault();
     if (!billFile) {
       setError("Adjunta el recibo eléctrico en PDF o imagen para activar la nueva sede.");
-      return;
-    }
-    if (billFile.size + (planFile?.size ?? 0) > 4 * 1024 * 1024) {
-      setError("El recibo y el plano juntos deben pesar como máximo 4 MiB.");
       return;
     }
     setProcessing(true);
@@ -208,7 +198,7 @@ export function PdfUploadModal({
             >
               <FileUp className="h-7 w-7 text-emerald-600" />
               <p className="mt-1.5 text-xs font-medium text-slate-700">
-                Arrastra aquí el recibo mensual en PDF. Tamaño máximo de 4 MiB.
+                Arrastra aquí el recibo mensual de luz en PDF o carga la muestra de Setiembre 2026
               </p>
               <div className="mt-3 flex flex-wrap justify-center gap-2">
                 <button
@@ -219,15 +209,15 @@ export function PdfUploadModal({
                 >
                   Seleccionar archivo PDF
                 </button>
-                {demoToolsEnabled && <button
+                <button
                   type="button"
                   disabled={processing}
                   onClick={() => runStageAnimation(loadSeptemberDemo(tc))}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#185640] px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-emerald-200" />
+                  <Sparkles className="h-3.5 w-3.5 text-blue-400" />
                   <span>Cargar Setiembre 2026 (Demo)</span>
-                </button>}
+                </button>
               </div>
               <input
                 ref={fileInputRef}
@@ -274,7 +264,7 @@ export function PdfUploadModal({
                   value={siteName}
                   onChange={(e) => setSiteName(e.target.value)}
                   placeholder="Ej. Plaza Norte"
-                  className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-[#185640] focus:outline-none"
+                  className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-[#0052CC] focus:outline-none"
                 />
               </label>
 
@@ -283,7 +273,7 @@ export function PdfUploadModal({
                 <select
                   value={archetype}
                   onChange={(e) => setArchetype(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-[#185640] focus:outline-none"
+                  className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-[#0052CC] focus:outline-none"
                 >
                   <option value="grande">Formato Grande (Flagship)</option>
                   <option value="mediano">Formato Estándar</option>
@@ -302,7 +292,7 @@ export function PdfUploadModal({
                 required
                 accept=".pdf,.png,.jpg,.jpeg,.webp"
                 onChange={(e) => setBillFile(e.target.files?.[0] || null)}
-                className="mt-2 block w-full text-[11px] text-zinc-700 file:mr-2 file:rounded file:border-0 file:bg-[#185640] file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-white"
+                className="mt-2 block w-full text-[11px] text-zinc-700 file:mr-2 file:rounded file:border-0 file:bg-zinc-950 file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-white"
               />
             </label>
 
@@ -322,7 +312,7 @@ export function PdfUploadModal({
             <button
               type="submit"
               disabled={processing}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#185640] px-4 py-2.5 text-xs font-medium text-white transition hover:bg-emerald-900 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
               {processing ? (
                 <>
@@ -331,7 +321,7 @@ export function PdfUploadModal({
                 </>
               ) : (
                 <>
-                  <Building2 className="h-3.5 w-3.5 text-emerald-200" />
+                  <Building2 className="h-3.5 w-3.5 text-blue-400" />
                   <span>Activar sede y analizar ahorro</span>
                 </>
               )}
@@ -350,7 +340,7 @@ export function PdfUploadModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md bg-[#185640] px-4 py-2 text-xs font-medium text-white hover:bg-emerald-900"
+              className="rounded-md bg-zinc-950 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800"
             >
               Ver Dashboard Actualizado →
             </button>

@@ -18,7 +18,6 @@ import { EnergyReport } from "@/components/EnergyReport";
 import { BuildingExplorer } from "@/components/BuildingExplorer";
 import { PortfolioView } from "@/components/PortfolioView";
 import { PeakShavingSim } from "@/components/PeakShavingSim";
-import { PeakGuardReplay } from "@/components/PeakGuardReplay";
 import { LinearAgentDrawer } from "@/components/LinearAgentDrawer";
 import { PdfUploadModal } from "@/components/PdfUploadModal";
 import { UnifilarModal } from "@/components/UnifilarModal";
@@ -32,14 +31,13 @@ export default function HomePage() {
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [portfolio, setPortfolio] = useState<PortfolioPayload | null>(null);
   const [simulation, setSimulation] = useState<SimulationResult | null>(null);
-  const [simulationError, setSimulationError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
 
   // Navegación ejecutiva
   const [activeView, setActiveView] = useState<"overview" | "infrastructure">("overview");
   const [selectedAreaId, setSelectedAreaId] = useState("iluminacion");
-  const [extra, setExtra] = useState<"portfolio" | "simulator" | "replay" | null>(null);
+  const [extra, setExtra] = useState<"portfolio" | "simulator" | null>(null);
 
   // Simulador multi-sede
   const [peakShavingKw, setPeakShavingKw] = useState<number>(45);
@@ -99,30 +97,21 @@ export default function HomePage() {
   useEffect(() => {
     if (!dashboard || extra !== "simulator") return;
     let active = true;
-    const timer = window.setTimeout(() => {
-      setSimulationError(false);
-      postSimulate({
-        tc,
-        month: dashboard.selected_month,
-        peak_shaving_kw: peakShavingKw,
-        night_reduction_pct: nightReductionPct,
-        reactive_fix_pct: reactiveFixPct,
-        num_sites: numSites,
-        site_id: siteId,
+    postSimulate({
+      tc,
+      month: dashboard.selected_month,
+      peak_shaving_kw: peakShavingKw,
+      night_reduction_pct: nightReductionPct,
+      reactive_fix_pct: reactiveFixPct,
+      num_sites: numSites,
+      site_id: siteId,
+    })
+      .then((res) => {
+        if (active) setSimulation(res);
       })
-        .then((res) => {
-          if (active) setSimulation(res);
-        })
-        .catch(() => {
-          if (active) {
-            setSimulation(null);
-            setSimulationError(true);
-          }
-        });
-    }, 200);
+      .catch(() => {});
     return () => {
       active = false;
-      window.clearTimeout(timer);
     };
   }, [dashboard, extra, siteId, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
 
@@ -278,36 +267,28 @@ export default function HomePage() {
           <button type="button" className="listen-button" title={voiceLabel} aria-label={voiceLabel}
             disabled={voiceLoading || Boolean(pending) || tc !== dashboard.exchange_rate} onClick={handleToggleVoice}>
             {voiceLoading ? <LoaderCircle className="animate-spin motion-reduce:animate-none" size={18}/> : isSpeaking ? <Square size={16}/> : <Volume2 size={19}/>}
-            <span>{voiceLabel}</span>
           </button>
           <details className="tools-menu"><summary>Herramientas</summary><div onClick={e => {
             if (e.target instanceof HTMLButtonElement) e.currentTarget.closest("details")?.removeAttribute("open");
           }}>
             <button onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo</button>
             <button onClick={() => {setUploadTab("onboard"); setUploadOpen(true)}}>Incorporar sede</button>
-            {dashboard.demo_tools_enabled && <button onClick={handleResetDemo}>Restablecer datos de demo</button>}
+            <button onClick={() => {setActiveView("overview"); setExtra("simulator")}}>Simular ahorro</button>
+            <button onClick={handleResetDemo}>Restablecer datos de demo</button>
           </div></details>
           </div>
         </div>
         {bannerInsight && <p role="status" className="status-note">{bannerInsight}</p>}
         {(voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
         {pending ? <p role="status">Cargando la sede y el período…</p> : <>
-          <div className="report-title">
-            <div>
-              <h1>{extra === "simulator" ? "Simular ahorro" : extra === "portfolio" ? "Comparar sedes" : extra === "replay" ? "Revisar picos de demanda" : activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
-              <p>{dashboard.site.branch} · {dashboard.current_kpis.label}</p>
-            </div>
-            {!extra && activeView === "overview" && <button className="simulate-action" onClick={() => setExtra("simulator")}>Simular ahorro</button>}
-            {!extra && activeView === "infrastructure" && dashboard.site_id === "salaverry" &&
-              <button className="simulate-action" onClick={() => setExtra("replay")}>Revisar picos de demanda</button>}
+          <div className="report-title"><h1>{activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
+            <p>{extra === "portfolio" ? "Comparación de locales" : dashboard.site.branch} · {dashboard.current_kpis.label}</p>
           </div>
           {dashboard.site_id !== "salaverry" && <p className="status-note">{dashboard.is_simulated ? "Sede simulada" : "Sede incorporada"} · Las estimaciones por área se basan en el perfil de referencia de Salaverry.</p>}
           {activeView === "overview" && !extra && <EnergyReport data={dashboard} onInspect={inspect} onMonth={m => changeContext(siteId,m)}/>}
-          {activeView === "infrastructure" && !extra && <BuildingExplorer key={`${siteId}/${dashboard.selected_month}/${selectedAreaId}`} data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId} onPlan={() => setUnifilarOpen(true)}/>}
-          {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>{activeView === "infrastructure" ? "Volver a infraestructura" : "Volver al resumen"}</button>}
-          {extra === "replay" && <PeakGuardReplay tc={tc} siteId={siteId} onNavigateSimulator={() => setExtra("simulator")} />}
+          {activeView === "infrastructure" && <BuildingExplorer key={`${siteId}/${dashboard.selected_month}/${selectedAreaId}`} data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId} onPlan={() => setUnifilarOpen(true)}/>}
+          {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
           {extra === "portfolio" && <PortfolioView portfolio={portfolio} onSelectSite={id => {changeContext(id, selectedMonth); setExtra(null)}} onNavigateSimulator={() => setExtra("simulator")} onOpenOnboard={() => {setUploadTab("onboard"); setUploadOpen(true)}}/>}
-          {extra === "simulator" && simulationError && <p role="alert" className="status-note">No se pudo calcular el escenario. Ajusta un control para volver a intentarlo.</p>}
           {extra === "simulator" && (
             <PeakShavingSim
               activeSiteName={dashboard.site.branch}
@@ -351,7 +332,6 @@ export default function HomePage() {
 
       <PdfUploadModal
         open={uploadOpen}
-        demoToolsEnabled={dashboard.demo_tools_enabled}
         defaultTab={uploadTab}
         tc={tc}
         onClose={() => setUploadOpen(false)}
@@ -376,7 +356,6 @@ export default function HomePage() {
         supplyId={dashboard.site.supply_id}
         planAssetUrl={dashboard.plan_asset_url}
         areas={dashboard.business_areas}
-        circuits={dashboard.site_id === "salaverry" ? dashboard.pareto_circuits : []}
         coveredPct={dashboard.current_kpis.covered_pct}
         unmeteredPct={dashboard.current_kpis.unmetered_pct}
         onClose={() => setUnifilarOpen(false)}

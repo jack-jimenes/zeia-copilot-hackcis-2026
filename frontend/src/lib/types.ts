@@ -238,7 +238,6 @@ export interface DashboardPayload {
   data_status: string;
   is_simulated: boolean;
   plan_asset_url: string | null;
-  demo_tools_enabled: boolean;
   proactive_decision: ProactiveDecision | null;
   available_sites: AvailableSite[];
   site: SiteInfo;

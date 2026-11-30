@@ -43,10 +43,7 @@ def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None
 
     # 2. Guardado atómico sin duplicar mes
     with _INVOICE_LOCK:
-        active = load_active_invoices()
-        if active and parsed["suministro"] != active[0]["suministro"]:
-            raise ValueError("Este recibo pertenece a otro suministro. Usa Incorporar sede.")
-        invoices = [inv for inv in active if inv["ym"] != parsed["ym"]]
+        invoices = [inv for inv in load_active_invoices() if inv["ym"] != parsed["ym"]]
         invoices.append(parsed)
         _save_active_invoices(invoices)
 

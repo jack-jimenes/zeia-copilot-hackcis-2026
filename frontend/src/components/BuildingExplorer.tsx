@@ -80,7 +80,6 @@ export function BuildingExplorer({ data, areaId, onArea, onPlan }: {
           <small>Corte esquemático de la sede · Selecciona un piso</small>
         </> : <><p>{area.subtitle}</p><div className="system-list">{area.equipment_list.map(eq => {
           const cost = monthlyEnergyCost(data.circuit_profiles?.[eq.id]);
-          if (eq.id.endsWith("-resto")) return <p key={eq.id}>{eq.name} · {formatPEN(eq.cost_pen)} del importe asignado al área</p>;
           return <button key={eq.id} onClick={() => setSelection(eq.id)} aria-pressed={equipment?.id === eq.id}><span>{eq.name}<small>{cost === null ? eq.technical_ref : `${formatPEN(cost)} en energía durante el mes`}</small></span><ChevronRight size={16}/></button>;
         })}</div>
           {!area.equipment_list.length && <p>Esta parte del consumo está incluida en el medidor principal y pendiente de identificar por circuito.</p>}</>}

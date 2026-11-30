@@ -28,15 +28,7 @@ class Settings(BaseSettings):
         return self.SOL_API_KEY or self.SOL_AI_API_KEY
 
     DEFAULT_EXCHANGE_RATE_PEN: float = 3.75
-    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
-    APP_ENV: str = "development"
-    BACKEND_API_TOKEN: str = ""
-    ENABLE_DEMO_TOOLS: bool = True
-    PRIVATE_DATA_ROOT: Path = ROOT_DIR
-
-    @property
-    def demo_tools_enabled(self) -> bool:
-        return self.APP_ENV != "production" and self.ENABLE_DEMO_TOOLS
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://100.114.117.97:3000"
 
     @property
     def root_dir(self) -> Path:
@@ -44,30 +36,23 @@ class Settings(BaseSettings):
 
     @property
     def data_bronze(self) -> Path:
-        return self.PRIVATE_DATA_ROOT / "data" / "bronze"
+        return ROOT_DIR / "data" / "bronze"
 
     @property
     def data_silver(self) -> Path:
-        return self.PRIVATE_DATA_ROOT / "data" / "silver"
+        return ROOT_DIR / "data" / "silver"
 
     @property
     def data_gold(self) -> Path:
-        return self.PRIVATE_DATA_ROOT / "data" / "gold"
+        return ROOT_DIR / "data" / "gold"
 
     @property
     def data_raw(self) -> Path:
-        return self.PRIVATE_DATA_ROOT / "data_raw"
-
-    @property
-    def salaverry_plan(self) -> Path:
-        path = self.data_raw / "unifilar_salaverry.png"
-        if not path.is_file() and self.APP_ENV != "production":
-            return ROOT_DIR / "frontend" / "public" / "unifilar_salaverry.png"
-        return path
+        return ROOT_DIR / "data_raw"
 
     @property
     def docs_dir(self) -> Path:
-        return self.PRIVATE_DATA_ROOT / "docs"
+        return ROOT_DIR / "docs"
 
 
 settings = Settings()

@@ -3,8 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon, Network, X } from "lucide-react";
 import { formatPEN } from "@/lib/api";
-import type { BusinessAreaCard, CircuitPareto } from "@/lib/types";
-import { CircuitTree } from "./CircuitTree";
+import type { BusinessAreaCard } from "@/lib/types";
 
 interface UnifilarModalProps {
   open: boolean;
@@ -12,7 +11,6 @@ interface UnifilarModalProps {
   supplyId: string;
   planAssetUrl: string | null;
   areas: BusinessAreaCard[];
-  circuits: CircuitPareto[];
   coveredPct: number;
   unmeteredPct: number;
   onClose: () => void;
@@ -24,13 +22,12 @@ export function UnifilarModal({
   supplyId,
   planAssetUrl,
   areas,
-  circuits,
   coveredPct,
   unmeteredPct,
   onClose,
 }: UnifilarModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [view, setView] = useState<"schema" | "plan" | "network">("network");
+  const [view, setView] = useState<"schema" | "plan">(planAssetUrl ? "plan" : "schema");
   const [showTech, setShowTech] = useState(false);
 
   useEffect(() => {
@@ -55,7 +52,7 @@ export function UnifilarModal({
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-5 py-4 text-zinc-950">
         <div className="flex items-center gap-2.5">
-          <Network className="h-5 w-5 text-[#185640]" />
+          <Network className="h-5 w-5 text-[#0052CC]" />
           <div>
             <h1 id="unifilar-modal-title" className="text-sm font-semibold">
               Mapa de Infraestructura de Tienda — {siteName}
@@ -75,7 +72,6 @@ export function UnifilarModal({
             {showTech ? "Ocultar ficha técnica" : "Ficha técnica"}
           </button>
           <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
-            <button type="button" aria-pressed={view === "network"} onClick={() => setView("network")} className="rounded px-2.5 py-1.5">Conexiones</button>
             <button
               type="button"
               onClick={() => setView("schema")}
@@ -110,10 +106,10 @@ export function UnifilarModal({
       </div>
 
       <div className="p-5">
-        {view === "network" ? <section><h2>Conexiones por alimentador</h2><p className="muted">Esquema eléctrico según el mapa de circuitos. Selecciona una rama para ver sus equipos.</p><CircuitTree circuits={circuits}/></section> : view === "schema" ? (
+        {view === "schema" ? (
           <div className="space-y-4">
             <div className="mx-auto max-w-md rounded-lg border border-zinc-300 bg-zinc-50 px-4 py-2.5 text-center">
-              <div className="text-[11px] font-medium uppercase tracking-wide text-[#185640]">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-[#0052CC]">
                 Suministro Principal · {supplyId}
               </div>
               <div className="text-sm font-semibold text-zinc-950">
@@ -162,8 +158,12 @@ export function UnifilarModal({
         ) : (
           <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-center">
             {planAssetUrl ? (
-              planAssetUrl.endsWith("?format=pdf") ? (
-                <a className="simple-link" href={planAssetUrl}>Descargar plano en PDF</a>
+              planAssetUrl.toLowerCase().endsWith(".pdf") ? (
+                <iframe
+                  src={planAssetUrl}
+                  title={`Plano de ${siteName}`}
+                  className="mx-auto h-[60vh] w-full rounded-lg border border-zinc-200 bg-white"
+                />
               ) : (
                 <img
                   src={planAssetUrl}
