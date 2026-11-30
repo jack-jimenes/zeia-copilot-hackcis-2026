@@ -15,6 +15,7 @@ from uuid import uuid4
 import jwt
 import pytest
 import duckdb
+import pdfplumber
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
@@ -410,6 +411,44 @@ def test_rotated_plan_catalogue_and_stream_progress(client, manager):
     assert all(floor["data_status"] == "PROYECCIÓN · POR VALIDAR" for floor in floors)
 
 
+def test_raster_plan_is_read_with_local_ocr(client, manager, monkeypatch):
+    from app.services import plan_extractor
+
+    image = Image.new("RGB", (1300, 900), "white")
+    font = ImageFont.load_default(size=52)
+    draw = ImageDraw.Draw(image)
+    draw.text((40, 65), "Piso 1 TD-A1", fill="black", font=font)
+    draw.text((40, 615), "Piso 3 C-301", fill="black", font=font)
+    vertical = Image.new("RGB", (480, 95), "white")
+    ImageDraw.Draw(vertical).text((30, 12), "Piso 2 TD-A2", fill="black", font=font)
+    image.paste(vertical.transpose(Image.Transpose.ROTATE_90), (960, 20))
+    with io.BytesIO() as stream:
+        image.save(stream, "PDF", resolution=135)
+        plan = stream.getvalue()
+    with pdfplumber.open(io.BytesIO(plan)) as pdf:
+        assert not pdf.pages[0].chars
+
+    if not shutil.which("tesseract"):
+        # Docker ejecuta OCR real; sin el binario se comprueban el render y las rotaciones.
+        readings = {0: "Piso 1 TD-A1", 5: "Piso 2 TD-A2", 6: "Piso 3 C-301"}
+        calls = []
+
+        def recognize(tile, **options):
+            assert min(tile.size) > 900 and options["lang"] == "spa+eng"
+            result = readings.get(len(calls), "")
+            calls.append(tile.size)
+            return result
+
+        monkeypatch.setattr(plan_extractor.pytesseract, "image_to_string", recognize)
+
+    response = register_plan(client, manager[1], plan)
+    assert response.status_code == 200, response.text
+    site_id = response.json()["site"]["site_id"]
+    catalog = client.get(f"/api/sites/{site_id}/circuits", headers=manager[1]).json()
+    assert [row["label"] for row in catalog["floors"]] == ["Piso 1", "Piso 2", "Piso 3"]
+    assert {row["normalized_code"]: row["floor_number"] for row in catalog["circuits"]} == {"tda1": 1, "tda2": 2, "c301": 3}
+
+
 def test_floor_count_cap_and_single_level_fallback(client, manager, site):
     many = "BT /F1 12 Tf 40 740 Td " + " ".join(f"(Piso {n} TD-A{n}) Tj 0 -25 Td" for n in range(1, 11)) + " ET"
     response = register_plan(client, manager[1], text_pdf(many))
@@ -527,6 +566,58 @@ def test_history_medallion_and_measured_metrics(client, manager):
     assert client.post(url, headers=manager[1], files={"file": ("lecturas.txt", csv)}).status_code == 400
     assert client.post(url, headers=manager[1], files={"file": ("falso.csv", b"%PDF-1.7")}).status_code == 400
     assert client.post(url, headers=manager[1], files={"file": ("grande.csv", b"1" * (5 * 1024 * 1024 + 1))}).status_code == 413
+
+
+def test_history_discovers_and_persists_circuits_for_gateway(client, manager):
+    owner, headers = manager[0]["user"]["id"], manager[1]
+    site_id = onboard(client, headers, with_plan=False)["site_id"]
+    url = f"/api/sites/{site_id}"
+    assert client.get(url + "/circuits", headers=headers).json()["circuits"] == []
+
+    columns = "timestamp,circuit,floor,area,feeder,kW\n"
+    rows = (
+        "2026-08-01 00:00,TG-TR1,1,,,60\n"
+        "2026-08-01 00:00,TD_A2,,,,15\n"
+        "2026-08-01 00:00,TG-TR2 (TF-AA),1,,,40\n"
+        "2026-08-01 00:00,MED-01,Piso 3,Refrigeracion,TG-TR2,10\n"
+        "2026-08-01 00:00,TGE-TR1,1,,,20\n"
+        "sin fecha,MED-999,8,,,1\n"
+    )
+
+    def upload(readings):
+        return client.post(url + "/ingest-history", headers=headers,
+                           files={"file": ("lecturas.csv", columns + readings, "text/csv")})
+
+    response = upload(rows)
+    assert response.status_code == 200, response.text
+    data = response.json()["dashboard"]
+    assert data["historical_metrics"]["energy_kwh"] == pytest.approx(30)
+    assert [f["floor_number"] for f in data["floors"]] == [1, 2, 3]
+    assert data["floors"][2]["metrics"]["energy_kwh"] == pytest.approx(2.5)
+
+    result = client.get(url + "/circuits", headers=headers).json()
+    catalog = {row["normalized_code"]: row for row in result["circuits"]}
+    assert set(catalog) == {"tgtr1", "tgtr2", "tgetr1", "tda2", "med01"}
+    assert (catalog["tda2"]["floor_number"], catalog["tda2"]["area_id"]) == (2, "iluminacion")
+    assert (catalog["med01"]["floor_number"], catalog["med01"]["equipment_type"]) == (3, "refrigeracion")
+    assert {row["normalized_code"]: row["parent_code"] for row in storage.circuits(owner, site_id)} == {
+        "tgtr1": None, "tgtr2": None, "tgetr1": None, "tda2": "tgtr1", "med01": "tgtr2",
+    }
+
+    repeated = upload(rows.replace("TG-TR2 (TF-AA)", "TF-AA") + "2026-08-01 00:00,TD-A4,,,,5\n")
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["dashboard"]["historical_metrics"]["energy_kwh"] == pytest.approx(30)
+    updated = client.get(url + "/circuits", headers=headers).json()
+    assert len(updated["circuits"]) == 6 and updated["floors"][-1]["label"] == "Piso 4"
+    assert upload("sin fecha,MED-888,8,,,1\n").status_code == 400
+    assert client.get(url + "/circuits", headers=headers).json() == updated
+    _, other_headers = register(client, "sin-catalogo@example.test")
+    assert client.get(url + "/circuits", headers=other_headers).status_code == 404
+    live = client.post("/api/iot/ingest", headers=headers, json=iot_block(site_id, "2026-08-01T00:15:00-05:00", [
+        reading("TG-TR2", 40), reading("MED-01", 10), reading("TD-A4", 5),
+    ]))
+    assert live.status_code == 200, live.text
+    assert live.json()["matched_circuits"] == 3 and live.json()["demand_kw"] == pytest.approx(45)
 
 
 def iot_block(site_id, stamp, readings):

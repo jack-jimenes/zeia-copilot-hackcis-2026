@@ -9,6 +9,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import RLock
 from uuid import uuid4
 
 import pdfplumber
@@ -33,6 +34,7 @@ DOCUMENT_TYPES = {
 _IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 _NUMBER = r"([0-9]+(?:[.,][0-9]+)*)"
 _CURRENCY = r"(US\$|USD|S\s*/\.?|PEN)"
+PDFIUM_LOCK = RLock()
 
 
 class InvalidDocument(ValueError):
@@ -143,7 +145,12 @@ def parse_invoice(content: bytes, filename: str) -> tuple[dict, str, str]:
             except ValueError:
                 if text.strip():
                     raise
-            text = "\n".join(_ocr(page.to_image(resolution=130).original) for page in pages)
+            recognized = []
+            for page in pages:
+                with PDFIUM_LOCK:
+                    image = page.to_image(resolution=130).original
+                recognized.append(_ocr(image))
+            text = "\n".join(recognized)
     except ValueError:
         raise
     except Exception as exc:

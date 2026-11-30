@@ -150,11 +150,19 @@ class Storage:
         if self.client:
             return self._scoped("site_floors", owner, site_id).order("floor_number").execute().data
         with self.lock:
-            return [row for row in self._read()["site_floors"] if self._matches(row, owner, site_id)]
+            rows = (row for row in self._read()["site_floors"] if self._matches(row, owner, site_id))
+            return sorted(rows, key=lambda row: row.get("floor_number") or 0)
 
     def circuits(self, owner: str, site_id: str) -> list[dict]:
         if self.client:
-            rows = self._scoped("circuit_catalog", owner, site_id).order("normalized_code").execute().data
+            rows = []
+            while True:
+                start = len(rows)
+                page = (self._scoped("circuit_catalog", owner, site_id).order("circuit_id")
+                        .range(start, start + 99).execute().data)
+                rows.extend(page)
+                if len(page) < 100:
+                    break
             return [{**row, "floor_number": int(row["floor_id"]), "friendly_name": row["label"], "area_id": row["area"]}
                     for row in rows if row["normalized_code"] and row["floor_id"]]
         with self.lock:
@@ -217,7 +225,8 @@ class Storage:
             state["iot_live_state"] = [row for row in state["iot_live_state"] if not self._matches(row, owner, site_id)]
             self._write(state)
 
-    def save_history(self, owner: str, site_id: str, summary: dict, parquet: bytes) -> None:
+    def save_history(self, owner: str, site_id: str, summary: dict, parquet: bytes,
+                     floors: list[dict], circuits: list[dict]) -> None:
         path = f"sites/{owner}/{site_id}/silver/readings_15m.parquet"
         if self.client:
             from postgrest.exceptions import APIError
@@ -231,16 +240,21 @@ class Storage:
                 previous = self.get_asset(path)
                 self.put_asset(path, parquet, "application/octet-stream", overwrite=True)
                 try:
-                    applied = self.client.rpc("zeia_apply_history", {
-                        **claim, "p_path": path, "p_summary": summary,
-                    }).execute().data
+                    rpc = "zeia_apply_history"
+                    params = {**claim, "p_path": path, "p_summary": summary}
+                    if floors or circuits:
+                        rpc = "zeia_apply_history_catalog"
+                        params.update(p_floors=floors, p_circuits=circuits)
+                    applied = self.client.rpc(rpc, params).execute().data
                     if not applied:
                         raise SiteBusy
-                except (APIError, SiteBusy):
+                except (APIError, SiteBusy) as exc:
                     if previous is None:
                         self.discard_asset(path)
                     else:
                         self.put_asset(path, previous, "application/octet-stream", overwrite=True)
+                    if isinstance(exc, APIError) and exc.code == "40001":
+                        raise SiteBusy from exc
                     raise
             finally:
                 if not applied:
@@ -250,6 +264,23 @@ class Storage:
         with self.lock:
             self.get_site(owner, site_id)
             state = self._read()
+            scope = {"owner_id": owner, "site_id": site_id}
+            existing_floors = {row["floor_number"]: row for row in state["site_floors"]
+                               if self._matches(row, owner, site_id) and row.get("floor_number")}
+            existing_circuits = {row["normalized_code"]: row for row in state["circuit_catalog"]
+                                 if self._matches(row, owner, site_id)}
+            for floor in floors:
+                existing = existing_floors.get(floor["floor_number"])
+                if existing is None:
+                    state["site_floors"].append({**floor, **scope})
+                elif existing["label"] != floor["label"]:
+                    raise SiteBusy
+            for circuit in circuits:
+                existing = existing_circuits.get(circuit["normalized_code"])
+                if existing is None:
+                    state["circuit_catalog"].append({**circuit, **scope})
+                elif any(existing.get(key) != circuit[key] for key in ("floor_number", "area_id", "parent_code")):
+                    raise SiteBusy
             for row in state["sites"]:
                 if self._matches(row, owner, site_id):
                     row.update(silver_parquet_path=path, history_summary=summary, data_status="AUDITADO · HISTÓRICO")

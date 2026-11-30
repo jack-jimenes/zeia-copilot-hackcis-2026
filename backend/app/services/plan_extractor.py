@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import unicodedata
+from collections.abc import Generator
 
+import pypdfium2
 import pdfplumber
+import pytesseract
 from pdfplumber.utils import extract_text
-from PIL import Image
+from PIL import Image, ImageOps
 
-from app.services.pdf_ingest import _ocr, validate_document
+from app.services.pdf_ingest import PDFIUM_LOCK, validate_document
 
+logger = logging.getLogger(__name__)
 AUTOCAD_NOTICE = "Los planos de AutoCAD (.dwg) deben exportarse primero a PDF (Ctrl+P → DWG to PDF) o imagen PNG para analizar sus pisos y circuitos."
 MAX_FLOORS = 8
+_DPI = 270
+_QUADRANTS = ((0, 0, .54, .54), (.46, 0, 1, .54), (0, .46, .54, 1), (.46, .46, 1, 1))
 EQUIPMENT_LABELS = {
     "climatizacion": "Climatización", "iluminacion": "Iluminación", "refrigeracion": "Refrigeración",
     "ventilacion": "Ventilación", "bombeo": "Bombeo", "servicios": "Servicios generales",
@@ -67,17 +74,18 @@ def _levels(line: str) -> list[tuple[int, str]]:
     return levels
 
 
-def _plan_text(data: bytes, ext: str) -> list[list[str]]:
-    if ext != ".pdf":
-        with Image.open(io.BytesIO(data)) as image:
-            return [_ocr(image).splitlines()]
+def _pdf_text(data: bytes) -> tuple[list[list[str]], list[int]]:
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         pages = []
-        for page in pdf.pages:
-            text = extract_text([char for char in page.chars if char["upright"]]).splitlines()
+        empty = []
+        for index, page in enumerate(pdf.pages):
+            chars = page.chars
+            if not chars:
+                empty.append(index)
+            text = extract_text([char for char in chars if char["upright"]]).splitlines()
             for sign in (1, -1):
                 rotated = []
-                for char in page.chars:
+                for char in chars:
                     if char["upright"] or sign * char["matrix"][1] <= 0:
                         continue
                     x0, x1 = (char["y0"], char["y1"]) if sign > 0 else (char["top"], char["bottom"])
@@ -86,7 +94,74 @@ def _plan_text(data: bytes, ext: str) -> list[list[str]]:
                                     "doctop": top, "width": x1 - x0, "height": bottom - top})
                 text.extend(extract_text(rotated).splitlines())
             pages.append(text)
-        return pages
+        return pages, empty
+
+
+def _pdf_tiles(data: bytes, indices: list[int]) -> Generator[tuple[int, Image.Image], None, None]:
+    with PDFIUM_LOCK:
+        pdf = pypdfium2.PdfDocument(data)
+    try:
+        for index in indices:
+            with PDFIUM_LOCK:
+                page = pdf[index]
+                width, height = page.get_size()
+            try:
+                for left, top, right, bottom in _QUADRANTS:
+                    with PDFIUM_LOCK:
+                        bitmap = page.render(scale=_DPI / 72, grayscale=True,
+                                             crop=(left * width, (1 - bottom) * height,
+                                                   (1 - right) * width, top * height))
+                        try:
+                            tile = bitmap.to_pil().copy()
+                        finally:
+                            bitmap.close()
+                    yield index, tile
+            finally:
+                with PDFIUM_LOCK:
+                    page.close()
+    finally:
+        with PDFIUM_LOCK:
+            pdf.close()
+
+
+def _image_tiles(data: bytes) -> Generator[tuple[int, Image.Image], None, None]:
+    with Image.open(io.BytesIO(data)) as source:
+        upright = ImageOps.exif_transpose(source)
+        rgba = upright.convert("RGBA")
+        image = Image.new("L", rgba.size, "white")
+        image.paste(rgba.convert("L"), mask=rgba.getchannel("A"))
+        for left, top, right, bottom in _QUADRANTS:
+            yield 0, image.crop((round(left * image.width), round(top * image.height),
+                                 round(right * image.width), round(bottom * image.height)))
+
+
+def _local_ocr(tiles: Generator[tuple[int, Image.Image], None, None], pages: list[list[str]]) -> list[list[str]]:
+    regions = []
+    try:
+        for index, tile in tiles:
+            low, high = tile.getextrema()
+            if low == high:
+                continue
+            embedded_levels = {label for line in pages[index] for _, label in _levels(line)} if pages else set()
+            for rotation in (None, Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_270):
+                upright = tile if rotation is None else tile.transpose(rotation)
+                try:
+                    lines = pytesseract.image_to_string(upright, lang="spa+eng", config=f"--psm 11 --dpi {_DPI}",
+                                                        timeout=8).splitlines()
+                except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError):
+                    raise
+                except RuntimeError:
+                    continue
+                if not any(_levels(line) or _CODE.search(line) for line in lines):
+                    continue
+                if len(embedded_levels) == 1 and not any(_levels(line) for line in lines):
+                    lines.insert(0, next(iter(embedded_levels)))
+                regions.append(lines)
+    except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, pypdfium2.PdfiumError, OSError) as exc:
+        logger.warning("OCR local del plano incompleto (%s)", type(exc).__name__)
+    finally:
+        tiles.close()
+    return regions
 
 
 def _description(line: str, match: re.Match) -> str:
@@ -111,21 +186,7 @@ def _equipment(code: str, description: str) -> str:
     return next((label for label, pattern in _CLASSIFIERS if re.search(pattern, code)), "servicios")
 
 
-def extract_plan_structure(plan_bytes: bytes | None, filename: str | None) -> tuple[list[dict], list[dict]]:
-    pages = []
-    if plan_bytes and filename:
-        ext, _ = validate_document(filename, plan_bytes)
-        try:
-            pages = _plan_text(plan_bytes, ext)
-        except Exception:
-            # Un plano escaneado sin texto legible conserva un nivel para revisión.
-            if ext == ".pdf":
-                try:
-                    with pdfplumber.open(io.BytesIO(plan_bytes)) as pdf:
-                        if not pdf.pages:
-                            raise ValueError
-                except Exception as exc:
-                    raise ValueError("No se pudo abrir el plano. Verifica que el PDF sea válido.") from exc
+def _parse_structure(pages: list[list[str]]) -> tuple[list[dict], list[dict]]:
     levels = {key: label for lines in pages for line in lines for key, label in _levels(line)}
     ordered = sorted(levels)[:MAX_FLOORS]
     floors = [{"floor_number": index, "label": levels[key]} for index, key in enumerate(ordered, 1)]
@@ -157,3 +218,24 @@ def extract_plan_structure(plan_bytes: bytes | None, filename: str | None) -> tu
                                  "floor_number": floor, "area_id": equipment if equipment != "refrigeracion" and equipment != "bombeo" else "servicios",
                                  "equipment_type": equipment}
     return floors, list(circuits.values())
+
+
+def extract_plan_structure(plan_bytes: bytes | None, filename: str | None) -> tuple[list[dict], list[dict]]:
+    if not plan_bytes or not filename:
+        return _parse_structure([])
+    ext, _ = validate_document(filename, plan_bytes)
+    if ext != ".pdf":
+        return _parse_structure(_local_ocr(_image_tiles(plan_bytes), []))
+    try:
+        pages, empty = _pdf_text(plan_bytes)
+        if not pages:
+            raise ValueError("PDF sin páginas")
+    except Exception as exc:
+        raise ValueError("No se pudo abrir el plano. Verifica que el PDF sea válido.") from exc
+    floors, circuits = _parse_structure(pages)
+    scan = list(range(len(pages))) if len(circuits) < 3 else empty
+    if scan:
+        regions = _local_ocr(_pdf_tiles(plan_bytes, scan), pages)
+        if regions:
+            return _parse_structure(pages + regions)
+    return floors, circuits

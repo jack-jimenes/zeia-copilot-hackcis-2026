@@ -10,11 +10,15 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 
-from app.services.plan_extractor import normalize_code
+from app.services.plan_extractor import EQUIPMENT_LABELS, MAX_FLOORS, _CODE, _equipment, _levels, normalize_code
 
 _MAIN = {"tgtr2", "tgtr1", "tgetr1"}
 _KNOWN_TOP = {"tgtr2tfaa": "tgtr2", "tfaa": "tgtr2",
               "llavegeneraltgtr1": "tgtr1", "llavegeneraltgetr1": "tgetr1"}
+_MAIN_LABELS = {"tgtr1": "TG-TR1", "tgtr2": "TG-TR2", "tgetr1": "TGE-TR1"}
+_IDENTIFIER = re.compile(r"(?=.*[0-9_-])[A-Z0-9]+(?:[-_][A-Z0-9]+)*", re.I)
+_LABELED_CODE = re.compile(r"^(?:tablero|medidor|equipo)\s+([A-Z0-9_-]+)(?:\s|\(|$)", re.I)
+_AREA_LABELS = {normalize_code(label): area for area, label in EQUIPMENT_LABELS.items()}
 
 
 def _field(headers: list[str], *names: str) -> str | None:
@@ -68,7 +72,8 @@ def catalogue_measurements(circuits: list[dict]) -> tuple[list[tuple], dict[str,
         label = normalize_code(circuit["friendly_name"])
         if label and label not in aliases:
             aliases[label] = canonical
-        rows.append((canonical, circuit["floor_number"], circuit["area_id"], _parent(canonical)))
+        rows.append((canonical, circuit["floor_number"], circuit["area_id"],
+                     circuit.get("parent_code") or _parent(canonical)))
     for alias, code in _KNOWN_TOP.items():
         if code in codes:
             aliases[alias] = code
@@ -94,7 +99,7 @@ def _source(content: bytes) -> tuple[str, str, list[str]]:
     return text, delimiter, fields
 
 
-def _bronze(con, path: Path, delimiter: str, headers: list[str], aliases: dict) -> None:
+def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
     timestamp = _field(headers, "timestamp", "fechahora", "fechayhora", "datetime", "ts")
     date_field = timestamp or _field(headers, "fecha", "date")
     time_field = None if timestamp else _field(headers, "hora", "time")
@@ -118,27 +123,107 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str], aliases: dict) 
                         "'var'" if reactive_name.endswith("var") and not reactive_name.endswith("kvar") else "'kvar'")
     active_unit = _field(headers, "unidadactiva", "unidadpotenciaactiva", "activeunit", "unidad", "unit")
     reactive_unit = _field(headers, "unidadreactiva", "unidadpotenciareactiva", "reactiveunit")
+    floor = _field(headers, "piso", "planta", "nivel", "floor", "floornumber", "numerodepiso")
+    area = _field(headers, "area", "areaid", "equipo", "equipmenttype")
+    feeder = _field(headers, "alimentador", "alimentadorprincipal", "feeder", "parentcode")
+    board = _field(headers, "tablero")
+    if not feeder and board != point:
+        feeder = board
 
-    con.execute("CREATE TEMP TABLE point_alias(alias VARCHAR, code VARCHAR)")
-    con.executemany("INSERT INTO point_alias VALUES (?, ?)", list(aliases.items()))
     raw_point = _identifier(point)
-    board = f"regexp_extract(trim({raw_point}), '(?i)^tablero\\s+([a-z]+\\s*[-–]\\s*[a-z0-9]+)', 1)"
     # Se conocen ya los nombres de las columnas. DuckDB no infiere tipos del archivo crudo.
     con.execute(f"""
         CREATE TEMP TABLE bronze AS
         WITH source_rows AS (
-            SELECT {_timestamp(date_field, time_field)} AS ts,
-                   regexp_replace(lower(strip_accents({raw_point})), '[^a-z0-9]', '', 'g') AS point_key,
-                   regexp_replace(lower({board}), '[^a-z0-9]', '', 'g') AS board_key,
+            SELECT {_timestamp(date_field, time_field)} AS ts, trim({raw_point}) AS point,
+                   trim({_identifier(floor)}) AS floor_hint, trim({_identifier(area)}) AS area_hint,
+                   trim({_identifier(feeder)}) AS feeder_hint,
                    {_power(active, active_unit, active_default)} AS kw,
                    {_power(reactive, reactive_unit, reactive_default, reactive=True)} AS kvar
             FROM read_csv(?, delim=?, all_varchar=true, header=true, ignore_errors=true, null_padding=true)
         )
-        SELECT ts, coalesce(a.code, b.code) AS circuit_code, kw, kvar
-        FROM source_rows
-        LEFT JOIN point_alias a ON a.alias = point_key
-        LEFT JOIN point_alias b ON b.alias = board_key
+        SELECT *, regexp_replace(lower(strip_accents(point)), '[^a-z0-9]', '', 'g') AS point_key
+        FROM source_rows WHERE ts IS NOT NULL AND year(ts) BETWEEN 2000 AND 2099
+            AND isfinite(kw) AND kw BETWEEN 0 AND 10000000 AND point <> ''
     """, [str(path), delimiter])
+
+
+def _point_code(point: str, key: str) -> tuple[str, str] | None:
+    canonical = _KNOWN_TOP.get(key, key)
+    if canonical in _MAIN:
+        return _MAIN_LABELS[canonical], canonical
+    match = _CODE.search(point.replace("_", "-"))
+    if match:
+        raw = match[0]
+    elif named := _LABELED_CODE.match(point):
+        raw = named[1]
+        if not _IDENTIFIER.fullmatch(raw) or len(raw) > 48:
+            return None
+    elif len(point) <= 48 and _IDENTIFIER.fullmatch(point):
+        raw = point
+    else:
+        return None
+    # Los códigos propios de una sede también pueden aparecer en una columna de identificación.
+    code = normalize_code(raw)
+    canonical = _KNOWN_TOP.get(code, code)
+    return _MAIN_LABELS.get(canonical, raw), canonical
+
+
+def _discover(con, floors: list[dict], aliases: dict[str, str]) -> tuple[list[dict], list[dict]]:
+    con.execute("CREATE TEMP TABLE existing_alias(alias VARCHAR PRIMARY KEY)")
+    if aliases:
+        con.executemany("INSERT INTO existing_alias VALUES (?)", [(alias,) for alias in aliases])
+    points = con.execute("""
+        SELECT DISTINCT point_key, point, floor_hint, area_hint, feeder_hint
+        FROM bronze ANTI JOIN existing_alias ON alias = point_key
+        ORDER BY point_key, floor_hint NULLS LAST, area_hint NULLS LAST, feeder_hint NULLS LAST, point
+    """).fetchall()
+    known_floors = {floor["floor_number"]: floor["label"] for floor in floors if floor.get("floor_number")}
+    by_level = {level: number for number, label in known_floors.items() for level, _ in _levels(label)}
+    new_floors, new_circuits = [], []
+    for point_key, point, floor_hint, area_hint, feeder_hint in points:
+        if point_key in aliases:
+            continue
+        identified = _point_code(point, point_key)
+        if identified is None:
+            continue
+        raw, code = identified
+        if code in aliases:
+            aliases[point_key] = aliases[code]
+            continue
+        hint = floor_hint or ""
+        level = _levels(f"Piso {hint}" if hint.isdecimal() else hint) or _levels(point)
+        if not level and (board_floor := re.fullmatch(r"tda([1-9][0-9]{0,2})", code)):
+            level = _levels(f"Piso {board_floor[1]}")
+        default = min(known_floors, default=1)
+        number = next((n for n, label in known_floors.items() if hint and normalize_code(label) == normalize_code(hint)), default)
+        if level:
+            target, label = level[0]
+            if target in by_level:
+                number = by_level[target]
+            elif known_floors.get(target) == "Nivel principal" and target == 1:
+                number = 1
+            elif len(known_floors) < MAX_FLOORS:
+                slots = [n for n in range(1, MAX_FLOORS + 1) if n not in known_floors]
+                number = target if target in slots else slots[0]
+                by_level[target] = number
+                known_floors[number] = label
+                new_floors.append({"floor_number": number, "label": label})
+        if number not in known_floors:
+            known_floors[number] = "Nivel principal"
+            new_floors.append({"floor_number": number, "label": known_floors[number]})
+        area_label = normalize_code(area_hint or "")
+        equipment = _AREA_LABELS.get(area_label) or _equipment(code, f"{area_hint or ''} {point}")
+        identified_feeder = _point_code(feeder_hint, normalize_code(feeder_hint)) if feeder_hint else None
+        feeder = identified_feeder[1] if identified_feeder else None
+        parent = _parent(code) or (feeder if feeder in _MAIN and code not in _MAIN else None)
+        new_circuits.append({"raw_code": raw, "normalized_code": code, "floor_number": number,
+                             "friendly_name": f"{EQUIPMENT_LABELS[equipment]} · {raw}", "equipment_type": equipment,
+                             "area_id": "servicios" if equipment in {"refrigeracion", "bombeo"} else equipment,
+                             "parent_code": parent})
+        aliases[code] = code
+        aliases[point_key] = code
+    return new_floors, new_circuits
 
 
 def _stats(kwh: float, night: float, kvarh: float, peak: float) -> dict:
@@ -186,27 +271,30 @@ def _gold(con) -> dict:
     return {"months": months, "floors": floors}
 
 
-def process_history_csv(content: bytes, circuits: list[dict]) -> tuple[dict, bytes]:
+def process_history_csv(content: bytes, circuits: list[dict], floors: list[dict]) -> tuple[dict, bytes, list[dict], list[dict]]:
     text, delimiter, headers = _source(content)
-    mappings, aliases = catalogue_measurements(circuits)
-    if not mappings:
-        raise ValueError("La sede aún no tiene equipos identificados en el plano para vincular las lecturas.")
+    _, aliases = catalogue_measurements(circuits)
     try:
         with TemporaryDirectory() as directory:
             source = Path(directory) / "history.csv"
             target = source.with_name("readings_15m.parquet")
             source.write_text(text, encoding="utf-8", newline="")
             with duckdb.connect(config={"threads": "2", "memory_limit": "128MB", "temp_directory": directory}) as con:
+                _bronze(con, source, delimiter, headers)
+                new_floors, new_circuits = _discover(con, floors, aliases)
+                mappings, _ = catalogue_measurements(circuits + new_circuits)
+                if not mappings:
+                    raise ValueError("No encontramos códigos de equipos con lecturas válidas en el histórico.")
                 con.execute("CREATE TEMP TABLE catalogue(code VARCHAR, floor_number INTEGER, area_id VARCHAR, parent_code VARCHAR)")
                 con.executemany("INSERT INTO catalogue VALUES (?, ?, ?, ?)", mappings)
-                _bronze(con, source, delimiter, headers, aliases)
+                con.execute("CREATE TEMP TABLE point_alias(alias VARCHAR PRIMARY KEY, code VARCHAR)")
+                con.executemany("INSERT INTO point_alias VALUES (?, ?)", list(aliases.items()))
                 con.execute("""
                     CREATE TEMP TABLE silver AS
                     WITH cleaned AS (
-                        SELECT DISTINCT ts, circuit_code, kw,
+                        SELECT DISTINCT ts, code AS circuit_code, kw,
                                if(isfinite(kvar) AND abs(kvar) < 10000000, kvar, NULL) AS kvar
-                        FROM bronze WHERE ts IS NOT NULL AND year(ts) BETWEEN 2000 AND 2099
-                           AND isfinite(kw) AND kw BETWEEN 0 AND 10000000
+                        FROM bronze JOIN point_alias ON alias = point_key
                     ), per_sample AS (
                         SELECT ts, circuit_code, avg(kw) AS kw, avg(kvar) AS kvar
                           FROM cleaned GROUP BY ts, circuit_code
@@ -227,6 +315,6 @@ def process_history_csv(content: bytes, circuits: list[dict]) -> tuple[dict, byt
                 summary = _gold(con)
                 con.execute("COPY (SELECT * FROM silver ORDER BY ts15, circuit_code) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
                             [str(target)])
-            return summary, target.read_bytes()
+            return summary, target.read_bytes(), new_floors, new_circuits
     except (duckdb.Error, csv.Error) as exc:
         raise ValueError("No pudimos leer el histórico. Revisa el formato de las fechas y las columnas del archivo.") from exc

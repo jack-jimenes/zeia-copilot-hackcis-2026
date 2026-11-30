@@ -88,6 +88,7 @@ create unique index if not exists site_floors_number_idx on public.site_floors (
 alter table public.circuit_catalog add column if not exists raw_code text;
 alter table public.circuit_catalog add column if not exists normalized_code text;
 alter table public.circuit_catalog add column if not exists equipment_type text;
+alter table public.circuit_catalog add column if not exists parent_code text;
 
 -- El JWT de la aplicación se valida en FastAPI. Solo su rol de servidor usa la Data API.
 alter table public.users enable row level security;
@@ -177,11 +178,57 @@ begin
 end;
 $$;
 
+create or replace function public.zeia_apply_history_catalog(
+    p_owner uuid, p_site uuid, p_write uuid, p_path text, p_summary jsonb, p_floors jsonb, p_circuits jsonb
+) returns boolean language plpgsql security invoker set search_path = '' as $$
+begin
+    if not public.zeia_apply_history(p_owner, p_site, p_write, p_path, p_summary) then
+        return false;
+    end if;
+
+    insert into public.site_floors (owner_id, site_id, floor_id, floor_number, label, metrics)
+    select p_owner, p_site, f.floor_number::text, f.floor_number, f.label,
+        coalesce(p_summary->'floors'->f.floor_number::text, '{}'::jsonb)
+    from jsonb_to_recordset(p_floors) as f(floor_number integer, label text)
+    on conflict (owner_id, site_id, floor_id) do nothing;
+
+    if exists (
+        select 1 from jsonb_to_recordset(p_floors) as f(floor_number integer, label text)
+        join public.site_floors existing on existing.owner_id = p_owner and existing.site_id = p_site
+            and existing.floor_id = f.floor_number::text
+        where existing.label is distinct from f.label
+    ) then
+        raise exception 'Site floors changed during history processing' using errcode = '40001';
+    end if;
+
+    insert into public.circuit_catalog (owner_id, site_id, circuit_id, floor_id, label, area,
+                                        raw_code, normalized_code, equipment_type, parent_code)
+    select p_owner, p_site, c.normalized_code, c.floor_number::text, c.friendly_name, c.area_id,
+        c.raw_code, c.normalized_code, c.equipment_type, c.parent_code
+    from jsonb_to_recordset(p_circuits) as c(floor_number integer, friendly_name text, area_id text, raw_code text,
+                                           normalized_code text, equipment_type text, parent_code text)
+    on conflict (owner_id, site_id, circuit_id) do nothing;
+
+    if exists (
+        select 1 from jsonb_to_recordset(p_circuits) as c(normalized_code text, floor_number integer, area_id text, parent_code text)
+        join public.circuit_catalog existing on existing.owner_id = p_owner and existing.site_id = p_site
+            and existing.circuit_id = c.normalized_code
+        where (existing.floor_id, existing.area, existing.parent_code)
+            is distinct from (c.floor_number::text, c.area_id, c.parent_code)
+    ) then
+        raise exception 'Circuit catalog changed during history processing' using errcode = '40001';
+    end if;
+    return true;
+end;
+$$;
+
 revoke all on function public.zeia_create_site_catalog(uuid,uuid,text,text,text,text,text,jsonb,text,jsonb,jsonb),
-    public.zeia_claim_history(uuid,uuid,uuid), public.zeia_apply_history(uuid,uuid,uuid,text,jsonb)
+    public.zeia_claim_history(uuid,uuid,uuid), public.zeia_apply_history(uuid,uuid,uuid,text,jsonb),
+    public.zeia_apply_history_catalog(uuid,uuid,uuid,text,jsonb,jsonb,jsonb)
     from public, anon, authenticated;
 grant execute on function public.zeia_create_site_catalog(uuid,uuid,text,text,text,text,text,jsonb,text,jsonb,jsonb),
-    public.zeia_claim_history(uuid,uuid,uuid), public.zeia_apply_history(uuid,uuid,uuid,text,jsonb)
+    public.zeia_claim_history(uuid,uuid,uuid), public.zeia_apply_history(uuid,uuid,uuid,text,jsonb),
+    public.zeia_apply_history_catalog(uuid,uuid,uuid,text,jsonb,jsonb,jsonb)
     to service_role;
 
 -- Cada sede conserva una instantánea. circuit_id referencia uno de sus circuitos

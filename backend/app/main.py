@@ -278,8 +278,10 @@ def api_floor_image(site_id: UUID, floor_number: int, user: CurrentUser) -> Resp
 
 
 def _ingest_history(owner: str, site: str, content: bytes, tc: float) -> dict:
-    summary, parquet = process_history_csv(content, storage.circuits(owner, site))
-    storage.save_history(owner, site, summary, parquet)
+    summary, parquet, new_floors, new_circuits = process_history_csv(
+        content, storage.circuits(owner, site), storage.floors(owner, site),
+    )
+    storage.save_history(owner, site, summary, parquet, new_floors, new_circuits)
     dashboard = get_dashboard_payload(tc=tc, site_id=site, month=max(summary["months"]), owner_id=owner)
     return {"ok": True, "message": "Diagnóstico actualizado. Ya puedes revisar los consumos del histórico.",
             "dashboard": dashboard}

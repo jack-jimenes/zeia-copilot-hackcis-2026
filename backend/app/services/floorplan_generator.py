@@ -47,7 +47,7 @@ def _gemini_image(sections: Counter) -> bytes | None:
         from google.genai import types
 
         with genai.Client(api_key=settings.GEMINI_API_KEY, http_options=types.HttpOptions(
-            timeout=9000, retry_options=types.HttpRetryOptions(attempts=1)
+            timeout=45_000, retry_options=types.HttpRetryOptions(attempts=1)
         )) as client:
             response = client.models.generate_content(
                 model=settings.GEMINI_IMAGE_MODEL, contents=prompt,
@@ -61,8 +61,8 @@ def _gemini_image(sections: Counter) -> bytes | None:
                     png = io.BytesIO()
                     image.convert("RGB").save(png, format="PNG", optimize=True)
                     return png.getvalue()
-    except Exception:
-        logger.info("Se usará el esquema local para el plano del piso.")
+    except Exception as exc:
+        logger.warning("Floorplan image generation fallback (%s): %s", type(exc).__name__, exc, exc_info=True)
     return None
 
 
