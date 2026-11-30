@@ -1,3 +1,15 @@
+export interface ManagerUser {
+  id: string;
+  name: string;
+  company: string;
+  email: string;
+}
+
+export interface AuthSession {
+  token: string;
+  user: ManagerUser;
+}
+
 export interface SiteInfo {
   client: string;
   branch: string;
@@ -215,6 +227,8 @@ export interface PortfolioSite {
 }
 
 export interface PortfolioPayload {
+  empty_state: boolean;
+  available_sites: AvailableSite[];
   month: string;
   month_label: string;
   exchange_rate: number;
@@ -223,8 +237,8 @@ export interface PortfolioPayload {
     audited_sites: number;
     simulated_preview_sites: number;
     chain_scale_reference: number;
-    salaverry_monthly_waste_pen: number;
-    salaverry_annual_savings_pen: number;
+    reference_monthly_waste_pen: number;
+    reference_annual_savings_pen: number;
     projected_300_annual_savings_pen: number;
     projected_300_low_pen?: number;
     projected_300_high_pen?: number;
@@ -234,6 +248,7 @@ export interface PortfolioPayload {
 }
 
 export interface DashboardPayload {
+  empty_state: boolean;
   site_id: string;
   data_status: string;
   is_simulated: boolean;
@@ -256,6 +271,88 @@ export interface DashboardPayload {
   business_areas: BusinessAreaCard[];
   floor_comparison: FloorComparisonItem[];
   savings_ledger: SavingsLedgerItem[];
+  floors: SiteFloor[];
+  has_invoice?: boolean;
+  historical_metrics?: HistoryMetrics;
+  historical_circuit_metrics?: Record<string, HistoryMetrics>;
+  iot_status?: IotStatus;
+}
+
+export interface HistoryMetrics {
+  energy_kwh: number;
+  night_kwh: number;
+  reactive_kvarh: number;
+  peak_kw: number;
+  night_share_pct: number;
+}
+
+export interface SiteFloor {
+  floor_number: number;
+  label: string;
+  image_url: string | null;
+  data_status: string;
+  metrics: HistoryMetrics | null;
+  live?: IotFloorReading;
+}
+
+export interface IotCircuitReading {
+  circuit_code: string;
+  normalized_code: string;
+  friendly_name: string;
+  active_kw: number;
+  reactive_kvar: number | null;
+  included_in_total: boolean;
+}
+
+export interface IotFloorReading {
+  floor_number: number;
+  demand_kw: number;
+  readings: IotCircuitReading[];
+}
+
+export interface IotStatus {
+  site_id: string;
+  is_live: boolean;
+  last_virtual_ts: string | null;
+  received_at: string | null;
+  blocks_received: number;
+  records_processed: number;
+  matched_circuits: number;
+  demand_kw: number | null;
+  latest_readings: IotFloorReading[];
+  active_alerts: Array<{
+    kind: "peak" | "night";
+    title: string;
+    message: string;
+    observed_kw: number;
+    threshold_kw: number;
+  }>;
+}
+
+export interface SiteCircuit {
+  raw_code: string;
+  normalized_code: string;
+  friendly_name: string;
+  floor_number: number;
+  area_id: string;
+  equipment_type: string;
+}
+
+export interface SiteCatalog {
+  site_id: string;
+  floors: SiteFloor[];
+  circuits: SiteCircuit[];
+}
+
+export interface OnboardProgress {
+  progress: number;
+  message: string;
+}
+
+export interface SiteHistoryResponse {
+  ok: boolean;
+  message: string;
+  dashboard: DashboardPayload;
 }
 
 export interface SimulationResult {
@@ -325,15 +422,12 @@ export interface OnboardSiteResponse {
   site: {
     site_id: string;
     name: string;
-    district: string;
     archetype: string;
     archetype_label: string;
     source_badge: string;
     has_plan: boolean;
-    supplier: string;
     month_label: string;
     total_pen: number;
-    monthly_savings_pen: number;
   };
   message: string;
 }
@@ -373,34 +467,4 @@ export interface UploadInvoiceResponse {
   pipeline_steps: PipelineStep[];
   agent_insight: string;
   dashboard: DashboardPayload;
-}
-
-export interface PeakGuardPoint {
-  hhmm: string;
-  sum3_kw: number;
-  peak_guard_kw: number;
-  hvac_kw: number;
-  ch1_kw: number;
-  ch2_kw: number;
-  alum_kw: number;
-}
-
-export interface PeakGuardEpisodeOption {
-  id: string;
-  title: string;
-}
-
-export interface PeakGuardReplay {
-  site_id?: string;
-  episode: string;
-  title: string;
-  available_episodes: PeakGuardEpisodeOption[];
-  cap_kw: number;
-  peak_real_kw: number;
-  peak_guarded_kw: number;
-  kw_shaved: number;
-  kw_hp_pen: number;
-  savings_pen: number;
-  timeline: Array<{ time: string; stage: string; detail: string }>;
-  series: PeakGuardPoint[];
 }

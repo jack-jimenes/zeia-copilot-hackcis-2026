@@ -1,54 +1,133 @@
 import type {
   ActionToggleResponse,
+  AuthSession,
   ChatResponse,
   DashboardPayload,
+  IotStatus,
+  ManagerUser,
+  OnboardProgress,
   OnboardSiteResponse,
-  PeakGuardReplay,
   PortfolioPayload,
   SimulationResult,
+  SiteCatalog,
+  SiteHistoryResponse,
   ToolTraceStep,
   UploadInvoiceResponse,
   VoiceBriefingResponse,
 } from "./types";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
+const SESSION_KEY = "zeia_auth_session";
+const SESSION_EVENT = "zeia-auth-change";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
+export function getAuthSnapshot(): string | null {
+  return typeof window === "undefined" ? null : window.localStorage.getItem(SESSION_KEY);
+}
+
+export function parseAuthSession(snapshot: string | null): AuthSession | null {
+  if (!snapshot) return null;
+  try {
+    const session = JSON.parse(snapshot) as Partial<AuthSession> | null;
+    if (typeof session?.token !== "string" || !session.token || typeof session.user?.id !== "string") return null;
+    return { token: session.token, user: session.user };
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeToAuth(callback: () => void) {
+  function onStorage(event: StorageEvent) {
+    if (event.key === SESSION_KEY || event.key === null) callback();
+  }
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(SESSION_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(SESSION_EVENT, callback);
+  };
+}
+
+export function saveAuthSession(session: AuthSession | null) {
+  if (session) window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  else window.localStorage.removeItem(SESSION_KEY);
+  window.dispatchEvent(new Event(SESSION_EVENT));
+}
+
+async function apiFetch(path: string, init?: RequestInit, authenticated = true): Promise<Response> {
+  // El JWT solo viaja a rutas relativas de nuestra API.
+  if (!path.startsWith("/api/")) throw new Error("Ruta de archivo inválida.");
+  const token = authenticated ? parseAuthSession(getAuthSnapshot())?.token : undefined;
+  const headers = new Headers(init?.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${API_BASE}${path}`, {
     ...init,
+    headers,
     cache: "no-store",
   });
+  if (res.status === 401 && token && parseAuthSession(getAuthSnapshot())?.token === token) {
+    saveAuthSession(null);
+  }
+  return res;
+}
+
+async function responseError(res: Response): Promise<Error> {
+  let message = `Error HTTP ${res.status}`;
+  const body: { detail?: string | { msg: string }[] } | null = await res.json().catch(() => null);
+  if (typeof body?.detail === "string") message = body.detail;
+  if (Array.isArray(body?.detail)) message = body.detail.map(item => item.msg).join(". ");
+  return new Error(message);
+}
+
+async function request<T>(path: string, init?: RequestInit, authenticated = true): Promise<T> {
+  const res = await apiFetch(path, init, authenticated);
   if (!res.ok) {
-    const msg = await res.text();
-    throw new Error(msg || `HTTP ${res.status}`);
+    throw await responseError(res);
   }
   return res.json() as Promise<T>;
+}
+
+function jsonBody(body: object): RequestInit {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+export function postRegister(body: { name: string; company: string; email: string; password: string }) {
+  return request<AuthSession>("/api/auth/register", jsonBody(body), false);
+}
+
+export function postLogin(body: { email: string; password: string }) {
+  return request<AuthSession>("/api/auth/login", jsonBody(body), false);
+}
+
+export function fetchMe(signal?: AbortSignal) {
+  return request<{ user: ManagerUser }>("/api/auth/me", { signal });
+}
+
+export function deleteSite(siteId: string) {
+  return request<{ ok: boolean; deleted_site_id: string }>(`/api/sites/${encodeURIComponent(siteId)}`, { method: "DELETE" });
+}
+
+export async function fetchProtectedAsset(path: string, signal?: AbortSignal): Promise<Blob> {
+  const res = await apiFetch(path, { signal });
+  if (!res.ok) throw await responseError(res);
+  return res.blob();
 }
 
 export function fetchDashboard(
   tc: number,
   month?: string,
-  siteId: string = "salaverry"
+  siteId?: string,
+  signal?: AbortSignal,
 ): Promise<DashboardPayload> {
-  const params = new URLSearchParams({ tc: String(tc), site_id: siteId });
+  const params = new URLSearchParams({ tc: String(tc) });
+  if (siteId) params.set("site_id", siteId);
   if (month) params.set("month", month);
-  return request<DashboardPayload>(`/api/dashboard?${params.toString()}`);
+  return request<DashboardPayload>(`/api/dashboard?${params.toString()}`, { signal });
 }
 
-export function fetchPortfolio(tc: number, month?: string): Promise<PortfolioPayload> {
+export function fetchPortfolio(tc: number, month?: string, signal?: AbortSignal): Promise<PortfolioPayload> {
   const params = new URLSearchParams({ tc: String(tc) });
   if (month) params.set("month", month);
-  return request<PortfolioPayload>(`/api/portfolio?${params.toString()}`);
-}
-
-export function fetchPeakGuardReplay(
-  episode: string,
-  tc: number,
-  siteId: string = "salaverry"
-): Promise<PeakGuardReplay> {
-  const params = new URLSearchParams({ episode, tc: String(tc), site_id: siteId });
-  return request<PeakGuardReplay>(`/api/peak-guard/replay?${params.toString()}`);
+  return request<PortfolioPayload>(`/api/portfolio?${params.toString()}`, { signal });
 }
 
 export function postSimulate(body: {
@@ -93,12 +172,13 @@ export async function streamAgentChat(
     }) => void;
   }
 ): Promise<void> {
-  const res = await fetch(`${API_URL}/api/agent/chat/stream`, {
+  const res = await apiFetch("/api/agent/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     cache: "no-store",
   });
+  if (res.status === 401) throw await responseError(res);
   if (!res.ok || !res.body) {
     const fallback = await postAgentChat(body);
     fallback.tool_trace.forEach(handlers.onTrace);
@@ -112,26 +192,33 @@ export async function streamAgentChat(
     return;
   }
 
-  const reader = res.body.getReader();
+  for await (const part of eventFrames(res.body)) {
+    const ev = JSON.parse(part);
+    if (ev.type === "trace") handlers.onTrace(ev.step);
+    else if (ev.type === "delta") handlers.onDelta(ev.text);
+    else if (ev.type === "done") handlers.onDone(ev);
+  }
+}
+
+async function* eventFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split("\n\n");
-    buffer = parts.pop() ?? "";
-    for (const part of parts) {
-      const line = part.trim();
-      if (!line.startsWith("data:")) continue;
-      const jsonStr = line.slice(5).trim();
-      if (!jsonStr) continue;
-      const ev = JSON.parse(jsonStr);
-      if (ev.type === "trace") handlers.onTrace(ev.step);
-      else if (ev.type === "delta") handlers.onDelta(ev.text);
-      else if (ev.type === "done") handlers.onDone(ev);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        const data = part.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+        if (data) yield data;
+      }
     }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 
@@ -140,28 +227,53 @@ export function postVoiceBriefing(body: {
   month: string;
   site_id?: string;
 }): Promise<VoiceBriefingResponse> {
-  return request<VoiceBriefingResponse>("/api/voice/briefing", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return request<VoiceBriefingResponse>("/api/voice/briefing", jsonBody(body));
 }
 
-export async function postOnboardSite(formData: FormData): Promise<OnboardSiteResponse> {
-  const res = await fetch(`${API_URL}/api/sites/onboard`, {
+export function postOnboardSite(formData: FormData): Promise<OnboardSiteResponse> {
+  return request<OnboardSiteResponse>("/api/sites/onboard", {
     method: "POST",
     body: formData,
   });
-  if (!res.ok) {
-    const msg = await res.text();
-    try {
-      const parsed = JSON.parse(msg);
-      throw new Error(parsed.detail || msg);
-    } catch {
-      throw new Error(msg || `Error HTTP ${res.status}`);
-    }
+}
+
+export async function onboardSiteStream(formData: FormData, onProgress: (event: OnboardProgress) => void,
+                                        signal?: AbortSignal): Promise<OnboardSiteResponse> {
+  const res = await apiFetch("/api/sites/onboard/stream", { method: "POST", body: formData, signal });
+  if (!res.ok) throw await responseError(res);
+  if (!res.body) throw new Error("No se pudo consultar el avance del alta.");
+  for await (const part of eventFrames(res.body)) {
+    const event = JSON.parse(part) as
+      | (OnboardProgress & { type: "progress" })
+      | (OnboardProgress & { type: "done"; result: OnboardSiteResponse })
+      | { type: "error"; message: string };
+    if (event.type === "error") throw new Error(event.message);
+    onProgress(event);
+    if (event.type === "done") return event.result;
   }
-  return res.json() as Promise<OnboardSiteResponse>;
+  throw new Error("Se interrumpió la conexión durante el alta. Revisa tus sedes antes de volver a intentarlo.");
+}
+
+export function fetchSiteCircuits(siteId: string, signal?: AbortSignal): Promise<SiteCatalog> {
+  return request<SiteCatalog>(`/api/sites/${encodeURIComponent(siteId)}/circuits`, { signal });
+}
+
+export function fetchIotStatus(siteId: string, signal?: AbortSignal): Promise<IotStatus> {
+  const query = new URLSearchParams({ site_id: siteId });
+  return request<IotStatus>(`/api/iot/status?${query}`, { signal });
+}
+
+export async function fetchFloorPlanBlobUrl(siteId: string, floorNumber: number, signal?: AbortSignal): Promise<string> {
+  const blob = await fetchProtectedAsset(`/api/sites/${encodeURIComponent(siteId)}/floors/${floorNumber}/image`, signal);
+  signal?.throwIfAborted();
+  return URL.createObjectURL(blob);
+}
+
+export function uploadSiteHistoryCsv(siteId: string, file: File, tc: number, signal?: AbortSignal): Promise<SiteHistoryResponse> {
+  const body = new FormData();
+  body.append("file", file);
+  body.append("tc", String(tc));
+  return request<SiteHistoryResponse>(`/api/sites/${encodeURIComponent(siteId)}/ingest-history`, { method: "POST", body, signal });
 }
 
 export function postToggleAction(body: {
@@ -176,36 +288,19 @@ export function postToggleAction(body: {
   });
 }
 
-export async function uploadInvoicePdf(
+export function uploadInvoicePdf(
   file: File,
-  tc: number
+  tc: number,
+  siteId: string,
 ): Promise<UploadInvoiceResponse> {
   const form = new FormData();
   form.append("file", file);
   form.append("tc", String(tc));
-  const res = await fetch(`${API_URL}/api/invoices/upload`, {
+  form.append("site_id", siteId);
+  return request<UploadInvoiceResponse>("/api/invoices/upload", {
     method: "POST",
     body: form,
   });
-  if (!res.ok) {
-    const msg = await res.text();
-    throw new Error(msg || `Error HTTP ${res.status}`);
-  }
-  return res.json() as Promise<UploadInvoiceResponse>;
-}
-
-export function loadSeptemberDemo(tc: number): Promise<UploadInvoiceResponse> {
-  return request<UploadInvoiceResponse>(
-    `/api/invoices/load-september?tc=${encodeURIComponent(tc)}`,
-    { method: "POST" }
-  );
-}
-
-export function resetDemoSeed(tc: number): Promise<DashboardPayload> {
-  return request<DashboardPayload>(
-    `/api/invoices/reset-demo?tc=${encodeURIComponent(tc)}`,
-    { method: "POST" }
-  );
 }
 
 export function formatPEN(value: number): string {

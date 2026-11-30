@@ -1,239 +1,325 @@
-"""API Principal FastAPI — FisiOps · Zeia Copilot (HACK[CIS] UNI 2026)."""
+"""API del panel gerencial Zeia."""
 
 from __future__ import annotations
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+import json
+import logging
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
 
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
-from app.services.analytics import (
-    get_dashboard_payload,
-    get_peak_guard_replay,
-    get_portfolio_summary,
-)
-from app.services.custom_sites import (
-    get_custom_plan_path,
-    onboard_new_site,
-    toggle_approved_action,
-)
-from app.services.pdf_ingest import (
-    ingest_invoice_pdf,
-    load_september_sample,
-    reset_demo_invoices,
-)
+from app.services import auth
+from app.services.analytics import get_dashboard_payload, get_portfolio_summary, public_floor
+from app.services.custom_sites import onboard_new_site, onboard_site_events
+from app.services.history_ingest import process_history_csv
+from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
+from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
 from app.services.simulator import run_simulation
+from app.services.plan_extractor import AUTOCAD_NOTICE
+from app.services.storage import OlderIotBlock, SiteBusy, SiteNotFound, storage
 from app.services.voice import generate_executive_briefing, stream_briefing_audio
 
-MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
-
-app = FastAPI(
-    title="FisiOps · Zeia Copilot API",
-    version="2.0.0",
-    description="Centro de Mando Ejecutivo IA & Energía para Cliente de prueba S.A. (Salaverry)",
-)
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+app = FastAPI(title="FisiOps · Zeia Copilot API", version="2.0.0")
+logger = logging.getLogger(__name__)
 
 origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip() and o.strip() != "*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins or ["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=origins or ["http://localhost:3000", "http://127.0.0.1:3000",
+                              "http://localhost:3001", "http://127.0.0.1:3001"],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
+CurrentUser = Annotated[dict, Depends(auth.get_current_user)]
+Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
+Period = Annotated[str, StringConstraints(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")]
+ActionId = Annotated[str, StringConstraints(pattern=r"^ACT_(PEAK_CHILLERS|REACTIVA_VENT|NOCTURNO_PISOS|SERVICIOS_BASE)$")]
 
-class SimulateRequest(BaseModel):
-    tc: float | None = Field(default=3.75, gt=0, le=15.0)
-    month: str | None = None
+
+class LoginRequest(BaseModel):
+    email: Email
+    password: str = Field(min_length=1, max_length=256)
+
+
+class RegisterRequest(LoginRequest):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+    company: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    password: str = Field(min_length=6, max_length=256)
+
+
+class SiteRequest(BaseModel):
+    tc: float = Field(default=3.75, gt=0, le=15.0)
+    month: Period | None = None
+    site_id: UUID | None = None
+
+
+class SimulateRequest(SiteRequest):
     peak_shaving_kw: float = Field(default=45.0, ge=0, le=200)
     night_reduction_pct: float = Field(default=75.0, ge=0, le=100)
     reactive_fix_pct: float = Field(default=100.0, ge=0, le=100)
     num_sites: int = Field(default=1, ge=1, le=500)
-    site_id: str = Field(default="salaverry")
 
 
-class ChatRequest(BaseModel):
-    question: str = Field(min_length=2, max_length=500)
-    tc: float | None = Field(default=3.75, gt=0, le=15.0)
-    month: str | None = None
-    site_id: str = Field(default="salaverry")
-
-
-class VoiceRequest(BaseModel):
-    tc: float | None = Field(default=3.75, gt=0, le=15.0)
-    month: str | None = None
-    site_id: str = Field(default="salaverry")
+class ChatRequest(SiteRequest):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
 
 
 class ActionToggleRequest(BaseModel):
-    site_id: str = Field(default="salaverry")
-    action_id: str = Field(min_length=2, max_length=80)
+    site_id: UUID
+    action_id: ActionId
     approved: bool = True
 
 
+@app.exception_handler(SiteNotFound)
+async def site_not_found(_: Request, __: SiteNotFound) -> Response:
+    return JSONResponse({"detail": "No se encontró la sede."}, status_code=404)
+
+
+@app.exception_handler(SiteBusy)
+async def site_busy(_: Request, __: SiteBusy) -> Response:
+    return JSONResponse({"detail": "La sede está procesando otro cambio. Intenta nuevamente."}, status_code=409)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, exc: RequestValidationError) -> Response:
+    safe_errors = [{key: value for key, value in error.items() if key in {"loc", "msg", "type"}} for error in exc.errors()]
+    return JSONResponse({"detail": jsonable_encoder(safe_errors)}, status_code=422)
+
+
+@app.middleware("http")
+async def private_responses(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @app.get("/health")
-def health() -> dict[str, str]:
+def health() -> dict:
     return {"status": "ok", "service": "zeia-copilot-backend"}
 
 
+@app.post("/api/auth/register")
+def api_register(req: RegisterRequest) -> dict:
+    return auth.register(req.name, req.company, req.email, req.password)
+
+
+@app.post("/api/auth/login")
+def api_login(req: LoginRequest) -> dict:
+    return auth.login(req.email, req.password)
+
+
+@app.get("/api/auth/me")
+def api_me(user: CurrentUser) -> dict:
+    return {"user": user}
+
+
+def _dashboard(user: dict, tc: float, month: str | None, site_id: UUID | None, require_site: bool = True) -> dict:
+    data = get_dashboard_payload(tc=tc, month=month, site_id=str(site_id) if site_id else None, owner_id=user["id"])
+    if require_site and data["empty_state"]:
+        raise SiteNotFound
+    return data
+
+
 @app.get("/api/dashboard")
-def api_dashboard(
-    tc: float = Query(default=3.75, gt=0, le=15.0),
-    month: str | None = Query(default=None),
-    site_id: str = Query(default="salaverry"),
-) -> dict:
-    try:
-        return get_dashboard_payload(tc=tc, month=month, site_id=site_id)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+def api_dashboard(user: CurrentUser, tc: float = Query(default=3.75, gt=0, le=15),
+                  month: Period | None = None, site_id: UUID | None = None) -> dict:
+    return _dashboard(user, tc, month, site_id, require_site=False)
 
 
 @app.get("/api/portfolio")
-def api_portfolio(
-    tc: float = Query(default=3.75, gt=0, le=15.0),
-    month: str | None = Query(default=None),
-) -> dict:
-    try:
-        return get_portfolio_summary(tc=tc, month=month)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+def api_portfolio(user: CurrentUser, tc: float = Query(default=3.75, gt=0, le=15),
+                  month: Period | None = None) -> dict:
+    return get_portfolio_summary(tc=tc, month=month, owner_id=user["id"])
 
 
-@app.get("/api/peak-guard/replay")
-def api_peak_guard_replay(
-    episode: str = Query(default="2026-07-25"),
-    tc: float = Query(default=3.75, gt=0, le=15.0),
-    site_id: str = Query(default="salaverry"),
-) -> dict:
+@app.post("/api/iot/ingest")
+def api_iot_ingest(block: IotBlock, user: CurrentUser) -> dict:
     try:
-        return get_peak_guard_replay(episode=episode, tc=tc, site_id=site_id)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return ingest_iot_block(user["id"], block)
+    except OlderIotBlock as exc:
+        raise HTTPException(409, detail="Ese corte es anterior al último recibido. Reinicia el envío para repetir el histórico.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+
+
+@app.get("/api/iot/status")
+def api_iot_status(site_id: UUID, user: CurrentUser) -> dict:
+    return iot_status(user["id"], str(site_id))
+
+
+@app.post("/api/iot/reset")
+def api_iot_reset(site_id: UUID, user: CurrentUser) -> dict:
+    owner, site = user["id"], str(site_id)
+    storage.reset_iot(owner, site)
+    return {"ok": True, **iot_status(owner, site, verify_owner=False)}
 
 
 @app.post("/api/simulate")
-def api_simulate(req: SimulateRequest) -> dict:
-    try:
-        return run_simulation(
-            tc=req.tc,
-            month=req.month,
-            peak_shaving_kw=req.peak_shaving_kw,
-            night_reduction_pct=req.night_reduction_pct,
-            reactive_fix_pct=req.reactive_fix_pct,
-            num_sites=req.num_sites,
-            site_id=req.site_id,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+def api_simulate(req: SimulateRequest, user: CurrentUser) -> dict:
+    dashboard = _dashboard(user, req.tc, req.month, req.site_id)
+    return run_simulation(dashboard=dashboard, peak_shaving_kw=req.peak_shaving_kw,
+                          night_reduction_pct=req.night_reduction_pct, reactive_fix_pct=req.reactive_fix_pct,
+                          num_sites=req.num_sites)
 
 
 @app.post("/api/agent/chat")
-def api_agent_chat(req: ChatRequest) -> dict:
-    return chat_executive(question=req.question, tc=req.tc, month=req.month, site_id=req.site_id)
+def api_agent_chat(req: ChatRequest, user: CurrentUser) -> dict:
+    return chat_executive(req.question, _dashboard(user, req.tc, req.month, req.site_id))
 
 
 @app.post("/api/agent/chat/stream")
-def api_agent_chat_stream(req: ChatRequest) -> StreamingResponse:
+def api_agent_chat_stream(req: ChatRequest, user: CurrentUser) -> StreamingResponse:
     return StreamingResponse(
-        stream_chat_executive(question=req.question, tc=req.tc, month=req.month, site_id=req.site_id),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        stream_chat_executive(req.question, _dashboard(user, req.tc, req.month, req.site_id)),
+        media_type="text/event-stream", headers={"X-Accel-Buffering": "no"},
     )
 
 
 @app.post("/api/voice/briefing")
-async def api_voice_briefing(req: VoiceRequest) -> dict:
-    return await generate_executive_briefing(tc=req.tc, month=req.month, site_id=req.site_id)
+def api_voice_briefing(req: SiteRequest, user: CurrentUser) -> dict:
+    return generate_executive_briefing(user["id"], _dashboard(user, req.tc, req.month, req.site_id))
 
 
 @app.get("/api/voice/briefing/stream")
-async def api_voice_briefing_stream(
-    tc: float = Query(default=3.75, gt=0, le=15.0),
-    month: str | None = Query(default=None),
-    site_id: str = Query(default="salaverry"),
-) -> StreamingResponse:
+def api_voice_briefing_stream(user: CurrentUser, tc: float = Query(default=3.75, gt=0, le=15),
+                             month: Period | None = None, site_id: UUID | None = None) -> StreamingResponse:
     return StreamingResponse(
-        stream_briefing_audio(tc=tc, month=month, site_id=site_id),
-        media_type="audio/mpeg",
-        headers={"Cache-Control": "public, max-age=3600"},
+        stream_briefing_audio(user["id"], _dashboard(user, tc, month, site_id)),
+        media_type="audio/mpeg", headers={"X-Accel-Buffering": "no"},
     )
 
 
-@app.post("/api/invoices/upload")
-async def api_upload_invoice(
-    file: UploadFile = File(...),
-    tc: float = Form(default=3.75),
-) -> dict:
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Solo se aceptan recibos en formato PDF.")
+async def _read_upload(file: UploadFile, kind: str) -> bytes:
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="El PDF supera el límite permitido de 5 MB.")
-    if not content.startswith(b"%PDF-"):
-        raise HTTPException(status_code=400, detail="El archivo no tiene firma válida de documento PDF (%PDF-).")
+        raise HTTPException(413, detail=f"{kind} supera el límite permitido de 5 MB.")
+    return content
+
+
+@app.post("/api/invoices/upload")
+async def api_upload_invoice(user: CurrentUser, site_id: Annotated[UUID, Form()],
+                             file: UploadFile = File(...), tc: float = Form(default=3.75, gt=0, le=15)) -> dict:
+    content = await _read_upload(file, "El recibo")
     try:
-        return ingest_invoice_pdf(file_bytes=content, filename=file.filename, tc=tc)
+        return await run_in_threadpool(ingest_invoice_pdf, user["id"], str(site_id), content, file.filename or "", tc)
+    except InvalidDocument as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
-@app.post("/api/invoices/load-september")
-def api_load_september(tc: float = Query(default=3.75, gt=0, le=15.0)) -> dict:
-    try:
-        return load_september_sample(tc=tc)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.post("/api/invoices/reset-demo")
-def api_reset_demo(tc: float = Query(default=3.75, gt=0, le=15.0)) -> dict:
-    return reset_demo_invoices(tc=tc)
+async def _onboard_args(user: CurrentUser, site_name: str = Form(..., min_length=2, max_length=80),
+                        archetype: str = Form(default="mediano"), bill_file: UploadFile = File(...),
+                        plan_file: UploadFile | None = File(default=None), tc: float = Form(default=3.75, gt=0, le=15)) -> tuple:
+    plan_name = (plan_file.filename or "") if plan_file else None
+    if plan_name and Path(plan_name).suffix.lower() in {".dwg", ".dxf"}:
+        raise HTTPException(400, detail=AUTOCAD_NOTICE)
+    bill = await _read_upload(bill_file, "El recibo")
+    plan = await _read_upload(plan_file, "El plano") if plan_file else None
+    return user["id"], site_name, archetype, bill, bill_file.filename or "", plan, plan_name, tc
 
 
 @app.post("/api/sites/onboard")
-async def api_onboard_site(
-    site_name: str = Form(..., min_length=2, max_length=80),
-    archetype: str = Form(default="mediano"),
-    bill_file: UploadFile = File(...),
-    plan_file: UploadFile | None = File(default=None),
-    tc: float = Form(default=3.75),
-) -> dict:
-    bill_bytes = await bill_file.read(MAX_UPLOAD_BYTES + 1)
-    if len(bill_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="El recibo supera el límite permitido de 5 MB.")
-    plan_bytes: bytes | None = None
-    plan_filename: str | None = None
-    if plan_file and plan_file.filename:
-        plan_bytes = await plan_file.read(MAX_UPLOAD_BYTES + 1)
-        if len(plan_bytes) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="El plano supera el límite permitido de 5 MB.")
-        plan_filename = plan_file.filename
+async def api_onboard_site(args: Annotated[tuple, Depends(_onboard_args)]) -> dict:
     try:
-        return onboard_new_site(
-            site_name=site_name,
-            archetype=archetype,
-            bill_bytes=bill_bytes,
-            bill_filename=bill_file.filename or "recibo.pdf",
-            bill_content_type=bill_file.content_type or "",
-            plan_bytes=plan_bytes,
-            plan_filename=plan_filename,
-            tc=tc,
-        )
+        return await run_in_threadpool(onboard_new_site, *args)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@app.post("/api/sites/onboard/stream")
+async def api_onboard_site_stream(args: Annotated[tuple, Depends(_onboard_args)]) -> StreamingResponse:
+    def events():
+        try:
+            yield from (f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in onboard_site_events(*args))
+        except ValueError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except Exception:
+            logger.exception("Falló el alta de una sede.")
+            yield 'data: {"type":"error","message":"No pudimos guardar la sede. Intenta de nuevo."}\n\n'
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
+@app.get("/api/sites/{site_id}/circuits")
+def api_site_circuits(site_id: UUID, user: CurrentUser) -> dict:
+    owner, site = user["id"], str(site_id)
+    storage.get_site(owner, site)
+    fields = ("raw_code", "normalized_code", "friendly_name", "floor_number", "area_id", "equipment_type")
+    return {"site_id": site, "floors": [public_floor(row, site) for row in storage.floors(owner, site) if row.get("floor_number")],
+            "circuits": [{key: row[key] for key in fields} for row in storage.circuits(owner, site)]}
+
+
+@app.get("/api/sites/{site_id}/floors/{floor_number}/image")
+def api_floor_image(site_id: UUID, floor_number: int, user: CurrentUser) -> Response:
+    owner, site = user["id"], str(site_id)
+    storage.get_site(owner, site)
+    floor = next((row for row in storage.floors(owner, site) if row.get("floor_number") == floor_number), {})
+    key = floor.get("image_storage_path")
+    asset = storage.get_asset(key) if key else None
+    if asset is None:
+        raise HTTPException(404, detail="Este piso no tiene un plano disponible.")
+    return Response(asset, media_type="image/svg+xml" if key.endswith(".svg") else "image/png",
+                    headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+
+def _ingest_history(owner: str, site: str, content: bytes, tc: float) -> dict:
+    summary, parquet = process_history_csv(content, storage.circuits(owner, site))
+    storage.save_history(owner, site, summary, parquet)
+    dashboard = get_dashboard_payload(tc=tc, site_id=site, month=max(summary["months"]), owner_id=owner)
+    return {"ok": True, "message": "Diagnóstico actualizado. Ya puedes revisar los consumos del histórico.",
+            "dashboard": dashboard}
+
+
+@app.post("/api/sites/{site_id}/ingest-history")
+async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile = File(...),
+                             tc: float = Form(default=3.75, gt=0, le=15)) -> dict:
+    owner, site = user["id"], str(site_id)
+    await run_in_threadpool(storage.get_site, owner, site)
+    if Path(file.filename or "").suffix.lower() != ".csv":
+        raise HTTPException(400, detail="Selecciona un archivo CSV con las lecturas de la sede.")
+    content = await _read_upload(file, "El histórico")
+    try:
+        return await run_in_threadpool(_ingest_history, owner, site, content, tc)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
 
 
 @app.get("/api/sites/{site_id}/plan")
-def api_get_site_plan(site_id: str) -> FileResponse:
-    path = get_custom_plan_path(site_id)
-    if not path:
-        raise HTTPException(status_code=404, detail="Esta sede no cuenta con plano cargado.")
-    return FileResponse(path)
+def api_get_site_plan(site_id: UUID, user: CurrentUser) -> Response:
+    site = storage.get_site(user["id"], str(site_id))
+    if not site["plan_key"]:
+        raise HTTPException(404, detail="Esta sede aún no tiene un plano cargado.")
+    asset = storage.get_asset(site["plan_key"])
+    if asset is None:
+        raise HTTPException(404, detail="El plano no está disponible.")
+    return Response(asset, media_type=site["plan_type"], headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.delete("/api/sites/{site_id}")
+def api_delete_site(site_id: UUID, user: CurrentUser) -> dict:
+    storage.delete_site(user["id"], str(site_id))
+    return {"ok": True, "deleted_site_id": str(site_id)}
 
 
 @app.post("/api/actions/toggle")
-def api_toggle_action(req: ActionToggleRequest) -> dict:
-    return toggle_approved_action(site_id=req.site_id, action_id=req.action_id, approved=req.approved)
+def api_toggle_action(req: ActionToggleRequest, user: CurrentUser) -> dict:
+    owner, site_id = user["id"], str(req.site_id)
+    storage.get_site(owner, site_id)
+    storage.set_approval(owner, site_id, req.action_id, req.approved)
+    return {"ok": True, "site_id": site_id, "action_id": req.action_id, "approved": req.approved,
+            "site_actions": storage.approvals(owner, site_id)}

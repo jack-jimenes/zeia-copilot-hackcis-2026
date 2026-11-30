@@ -1,0 +1,418 @@
+"""Persistencia del backend. Todos los recursos de negocio se consultan por propietario."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from typing import Any
+from uuid import uuid4
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class SiteNotFound(Exception):
+    pass
+
+
+class EmailTaken(Exception):
+    pass
+
+
+class SiteBusy(Exception):
+    pass
+
+
+class OlderIotBlock(Exception):
+    pass
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        temp_path = Path(temp.name)
+        try:
+            temp.write(data)
+        except BaseException:
+            temp.close()
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+class Storage:
+    def __init__(self, root: Path, client: Any = None, bucket: str = "zeia-assets"):
+        self.root = root.resolve()
+        self.client = client
+        self.bucket = bucket
+        self.lock = RLock()
+
+    def _read(self) -> dict[str, list[dict]]:
+        path = self.root / "state.json"
+        state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        for table in ("users", "sites", "invoices", "approved_actions", "site_floors", "circuit_catalog", "iot_live_state"):
+            state.setdefault(table, [])
+        return state
+
+    def _write(self, state: dict) -> None:
+        _atomic_write(self.root / "state.json", json.dumps(state, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+    def _scoped(self, table: str, owner: str, site_id: str | None = None):
+        query = self.client.table(table).select("*").eq("owner_id", owner)
+        return query.eq("site_id", site_id) if site_id is not None else query
+
+    @staticmethod
+    def _matches(row: dict, owner: str, site_id: str) -> bool:
+        return row["owner_id"] == owner and row["site_id"] == site_id
+
+    def find_user(self, **selector: str) -> dict | None:
+        key, value = next(iter(selector.items()))
+        if key not in {"id", "email"} or len(selector) != 1:
+            raise ValueError("Selector de usuario inválido.")
+        if self.client:
+            rows = self.client.table("users").select("*").eq(key, value).limit(1).execute().data
+            return next(iter(rows), None)
+        with self.lock:
+            return next((row for row in self._read()["users"] if row[key] == value), None)
+
+    def create_user(self, user: dict) -> dict:
+        if self.client:
+            from postgrest.exceptions import APIError
+
+            try:
+                return self.client.table("users").insert(user).execute().data[0]
+            except APIError as exc:
+                if exc.code == "23505":
+                    raise EmailTaken from exc
+                raise
+        with self.lock:
+            state = self._read()
+            if any(row["email"] == user["email"] for row in state["users"]):
+                raise EmailTaken
+            state["users"].append(user)
+            self._write(state)
+            return user
+
+    def list_sites(self, owner: str) -> list[dict]:
+        if self.client:
+            rows = []
+            offset = 0
+            while True:
+                page = (self._scoped("sites", owner).eq("deleting", False)
+                        .order("created_at").order("site_id").range(offset, offset + 99).execute().data)
+                rows.extend(page)
+                if len(page) < 100:
+                    return rows
+                offset += 100
+        with self.lock:
+            return [row for row in self._read()["sites"] if row["owner_id"] == owner and not row["deleting"]]
+
+    def get_site(self, owner: str, site_id: str) -> dict:
+        if self.client:
+            rows = self._scoped("sites", owner, site_id).eq("deleting", False).limit(1).execute().data
+            site = next(iter(rows), None)
+        else:
+            with self.lock:
+                site = next((row for row in self._read()["sites"]
+                             if self._matches(row, owner, site_id) and not row["deleting"]), None)
+        if site is None:
+            raise SiteNotFound
+        return site
+
+    def create_site(self, site: dict, invoice: dict, floors: list[dict], circuits: list[dict]) -> None:
+        if self.client:
+            self.client.rpc("zeia_create_site_catalog", {
+                "p_owner": site["owner_id"], "p_site": site["site_id"], "p_name": site["name"],
+                "p_archetype": site["archetype"], "p_plan_key": site["plan_key"], "p_plan_type": site["plan_type"],
+                "p_ym": invoice["ym"], "p_payload": invoice["payload"], "p_asset_key": invoice["asset_key"],
+                "p_floors": floors, "p_circuits": circuits,
+            }).execute()
+            return
+        with self.lock:
+            state = self._read()
+            state["sites"].append(site)
+            state["invoices"].append(invoice)
+            scope = {key: site[key] for key in ("owner_id", "site_id")}
+            state["site_floors"].extend({**floor, **scope, "metrics": {}} for floor in floors)
+            state["circuit_catalog"].extend({**circuit, **scope} for circuit in circuits)
+            self._write(state)
+
+    def floors(self, owner: str, site_id: str) -> list[dict]:
+        if self.client:
+            return self._scoped("site_floors", owner, site_id).order("floor_number").execute().data
+        with self.lock:
+            return [row for row in self._read()["site_floors"] if self._matches(row, owner, site_id)]
+
+    def circuits(self, owner: str, site_id: str) -> list[dict]:
+        if self.client:
+            rows = self._scoped("circuit_catalog", owner, site_id).order("normalized_code").execute().data
+            return [{**row, "floor_number": int(row["floor_id"]), "friendly_name": row["label"], "area_id": row["area"]}
+                    for row in rows if row["normalized_code"] and row["floor_id"]]
+        with self.lock:
+            return [row for row in self._read()["circuit_catalog"] if self._matches(row, owner, site_id)]
+
+    def iot_snapshot(self, owner: str, site_id: str) -> dict | None:
+        if self.client:
+            rows = self._scoped("iot_live_state", owner, site_id).order("observed_at", desc=True).limit(1).execute().data
+        else:
+            with self.lock:
+                rows = [row for row in self._read()["iot_live_state"] if self._matches(row, owner, site_id)]
+        snapshot = rows[0]["metrics"] if rows else None
+        return snapshot if snapshot and "last_virtual_ts" in snapshot else None
+
+    def accept_iot_block(self, owner: str, site_id: str, circuit: str, stamp: datetime,
+                         processed: int, snapshot: dict) -> tuple[bool, dict]:
+        if self.client:
+            result = self.client.rpc("zeia_accept_iot_block", {
+                "p_owner": owner, "p_site": site_id, "p_circuit": circuit, "p_virtual_at": stamp.isoformat(),
+                "p_records": processed, "p_snapshot": snapshot,
+            }).execute().data
+            if result["result"] == "missing":
+                raise SiteNotFound
+            if result["result"] == "older":
+                raise OlderIotBlock
+            return result["result"] == "accepted", result["snapshot"]
+        with self.lock:
+            self.get_site(owner, site_id)
+            state = self._read()
+            previous = next((row for row in state["iot_live_state"] if self._matches(row, owner, site_id)), None)
+            old = previous["metrics"] if previous else {}
+            if previous:
+                previous_stamp = datetime.fromisoformat(previous["observed_at"])
+                if stamp < previous_stamp:
+                    raise OlderIotBlock
+                if stamp == previous_stamp:
+                    return False, old
+            metrics = {
+                **snapshot, "received_at": datetime.now(timezone.utc).isoformat(),
+                "blocks_received": old.get("blocks_received", 0) + 1,
+                "records_processed": old.get("records_processed", 0) + processed,
+            }
+            if previous is not None:
+                state["iot_live_state"].remove(previous)
+            state["iot_live_state"].append({
+                "owner_id": owner, "site_id": site_id, "circuit_id": circuit,
+                "observed_at": stamp.isoformat(), "metrics": metrics,
+            })
+            self._write(state)
+            return True, metrics
+
+    def reset_iot(self, owner: str, site_id: str) -> None:
+        if self.client:
+            if not self.client.rpc("zeia_reset_iot", {"p_owner": owner, "p_site": site_id}).execute().data:
+                raise SiteNotFound
+            return
+        with self.lock:
+            self.get_site(owner, site_id)
+            state = self._read()
+            state["iot_live_state"] = [row for row in state["iot_live_state"] if not self._matches(row, owner, site_id)]
+            self._write(state)
+
+    def save_history(self, owner: str, site_id: str, summary: dict, parquet: bytes) -> None:
+        path = f"sites/{owner}/{site_id}/silver/readings_15m.parquet"
+        if self.client:
+            from postgrest.exceptions import APIError
+
+            claim = {"p_owner": owner, "p_site": site_id, "p_write": str(uuid4())}
+            if not self.client.rpc("zeia_claim_history", claim).execute().data:
+                self.get_site(owner, site_id)
+                raise SiteBusy
+            applied = False
+            try:
+                previous = self.get_asset(path)
+                self.put_asset(path, parquet, "application/octet-stream", overwrite=True)
+                try:
+                    applied = self.client.rpc("zeia_apply_history", {
+                        **claim, "p_path": path, "p_summary": summary,
+                    }).execute().data
+                    if not applied:
+                        raise SiteBusy
+                except (APIError, SiteBusy):
+                    if previous is None:
+                        self.discard_asset(path)
+                    else:
+                        self.put_asset(path, previous, "application/octet-stream", overwrite=True)
+                    raise
+            finally:
+                if not applied:
+                    (self.client.table("sites").update({"history_write_id": None, "history_write_until": None})
+                     .eq("owner_id", owner).eq("site_id", site_id).eq("history_write_id", claim["p_write"]).execute())
+            return
+        with self.lock:
+            self.get_site(owner, site_id)
+            state = self._read()
+            for row in state["sites"]:
+                if self._matches(row, owner, site_id):
+                    row.update(silver_parquet_path=path, history_summary=summary, data_status="AUDITADO · HISTÓRICO")
+            for floor in state["site_floors"]:
+                if self._matches(floor, owner, site_id):
+                    floor["metrics"] = summary["floors"].get(str(floor["floor_number"]), {})
+            previous = self.get_asset(path)
+            self.put_asset(path, parquet, "application/octet-stream")
+            try:
+                self._write(state)
+            except OSError:
+                if previous is None:
+                    self.discard_asset(path)
+                else:
+                    self.put_asset(path, previous, "application/octet-stream")
+                raise
+
+    def invoices(self, owner: str, site_id: str) -> list[dict]:
+        if self.client:
+            return self._scoped("invoices", owner, site_id).order("ym").execute().data
+        with self.lock:
+            return sorted((row for row in self._read()["invoices"] if self._matches(row, owner, site_id)),
+                          key=lambda row: row["ym"])
+
+    def put_invoice(self, invoice: dict) -> str | None:
+        owner, site_id, ym = (invoice[key] for key in ("owner_id", "site_id", "ym"))
+        if self.client:
+            previous = self.client.rpc("zeia_put_invoice", {
+                "p_owner": owner, "p_site": site_id, "p_ym": ym,
+                "p_payload": invoice["payload"], "p_asset_key": invoice["asset_key"],
+            }).execute().data
+            if previous is None:
+                raise SiteNotFound
+            return previous or None
+        with self.lock:
+            self.get_site(owner, site_id)
+            state = self._read()
+            for index, row in enumerate(state["invoices"]):
+                if self._matches(row, owner, site_id) and row["ym"] == ym:
+                    state["invoices"][index] = invoice
+                    self._write(state)
+                    return row["asset_key"]
+            state["invoices"].append(invoice)
+            self._write(state)
+            return None
+
+    def approvals(self, owner: str, site_id: str) -> dict[str, bool]:
+        if self.client:
+            rows = self._scoped("approved_actions", owner, site_id).execute().data
+        else:
+            with self.lock:
+                rows = [row for row in self._read()["approved_actions"] if self._matches(row, owner, site_id)]
+        return {row["action_id"]: row["approved"] for row in rows}
+
+    def set_approval(self, owner: str, site_id: str, action: str, approved: bool) -> None:
+        row = {"owner_id": owner, "site_id": site_id, "action_id": action, "approved": approved}
+        if self.client:
+            from postgrest.exceptions import APIError
+
+            try:
+                self.client.table("approved_actions").upsert(row).execute()
+            except APIError as exc:
+                if exc.code == "23503":
+                    raise SiteNotFound from exc
+                raise
+            return
+        with self.lock:
+            self.get_site(owner, site_id)
+            state = self._read()
+            state["approved_actions"] = [
+                item for item in state["approved_actions"]
+                if not (self._matches(item, owner, site_id) and item["action_id"] == action)
+            ]
+            state["approved_actions"].append(row)
+            self._write(state)
+
+    def _asset_path(self, key: str) -> Path:
+        path = PurePosixPath(key)
+        target = (self.root / "assets" / Path(*path.parts)).resolve()
+        if not target.is_relative_to(self.root / "assets"):
+            raise ValueError("Ruta de archivo inválida.")
+        return target
+
+    def put_asset(self, key: str, content: bytes, mime_type: str, *, overwrite: bool = False) -> None:
+        if self.client:
+            self.client.storage.from_(self.bucket).upload(
+                key, content, {"content-type": mime_type, "upsert": "true" if overwrite else "false"},
+            )
+        else:
+            with self.lock:
+                _atomic_write(self._asset_path(key), content)
+
+    def get_asset(self, key: str) -> bytes | None:
+        if self.client:
+            from storage3.exceptions import StorageApiError
+
+            try:
+                return self.client.storage.from_(self.bucket).download(key)
+            except StorageApiError as exc:
+                if str(exc.status) != "404":
+                    raise
+                return None
+        try:
+            return self._asset_path(key).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def discard_asset(self, key: str) -> None:
+        if self.client:
+            self.client.storage.from_(self.bucket).remove([key])
+        else:
+            with self.lock:
+                self._asset_path(key).unlink(missing_ok=True)
+
+    def discard_replaced_asset(self, key: str) -> None:
+        try:
+            self.discard_asset(key)
+        except Exception:
+            logger.warning("El archivo anterior quedará pendiente de limpieza al eliminar la sede.")
+
+    def delete_site(self, owner: str, site_id: str) -> None:
+        prefix = f"{owner}/{site_id}"
+        site_prefix = f"sites/{prefix}"
+        if self.client:
+            sites = self.client.table("sites")
+            now = datetime.now(timezone.utc).isoformat()
+            rows = (sites.update({"deleting": True}).eq("owner_id", owner).eq("site_id", site_id)
+                    .or_(f"history_write_until.is.null,history_write_until.lt.{now}").execute().data)
+            if not rows:
+                self.get_site(owner, site_id)
+                raise SiteBusy
+            bucket = self.client.storage.from_(self.bucket)
+            for folder in (prefix, f"{site_prefix}/floors", f"{site_prefix}/silver"):
+                while entries := bucket.list(folder, {"limit": 100}):
+                    keys = [f"{folder}/{entry['name']}" for entry in entries if entry.get("id")]
+                    if len(keys) != len(entries):
+                        raise RuntimeError("La sede contiene una ruta de Storage inesperada.")
+                    bucket.remove(keys)
+            sites.delete().eq("owner_id", owner).eq("site_id", site_id).execute()
+            return
+        with self.lock:
+            state = self._read()
+            row = next((item for item in state["sites"] if self._matches(item, owner, site_id)), None)
+            if row is None:
+                raise SiteNotFound
+            row["deleting"] = True
+            self._write(state)
+            for folder in (prefix, site_prefix):
+                path = self._asset_path(folder)
+                if path.exists():
+                    shutil.rmtree(path)
+            for table in ("sites", "invoices", "approved_actions", "site_floors", "circuit_catalog", "iot_live_state"):
+                state[table] = [item for item in state[table] if not self._matches(item, owner, site_id)]
+            self._write(state)
+
+
+def _build_storage() -> Storage:
+    if settings.use_supabase:
+        from supabase import create_client
+
+        client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+        return Storage(settings.STORAGE_DIR, client, settings.SUPABASE_BUCKET)
+    return Storage(settings.STORAGE_DIR)
+
+
+storage = _build_storage()

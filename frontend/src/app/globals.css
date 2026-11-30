@@ -92,6 +92,26 @@ body {
 .op-amount { text-align: right; }
 .op-amount strong { font-size: 18px; font-weight: 600; }
 .op-arrow { display: flex; gap: 4px; align-items: center; color: var(--green); font-size: 13px; white-space: nowrap; }
+.op-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; }
+.approval-button { border: 1px solid var(--rule); border-radius: 7px; padding: 7px 11px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.approval-button[aria-pressed=true] { color: var(--green); background: #d6eac9; }
+.approval-button:disabled { opacity: .7; }
+.primary-action { display: inline-flex; align-items: center; padding: 11px 15px; border-radius: 7px; background: #20593f; color: white; font-size: 14px; font-weight: 600; }
+.primary-action:hover { background: #164431; }
+.primary-action:disabled { opacity: .65; }
+.auth-input { width: 100%; min-height: 42px; border: 1px solid #dce4dc; border-radius: 7px; padding-inline: 10px; }
+.manager-account { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 13px; min-width: 0; }
+.manager-account div { display: grid; min-width: 0; }
+.manager-account strong,.manager-account small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 20ch; }
+.manager-account button { color: var(--green); white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
+.empty-dashboard { margin-top: clamp(22px,7vh,86px); max-width: 690px; background: white; border: 1px solid var(--rule); border-radius: 14px; padding: clamp(22px,5vw,55px); }
+.empty-dashboard h1 { margin-top: 16px; font-size: clamp(28px,4vw,43px); font-weight: 600; line-height: 1.12; letter-spacing: -.03em; }
+.empty-dashboard p { max-width: 48ch; margin: 12px 0 22px; color: var(--quiet); }
+@media (max-width: 720px) {
+  .header-inner:has(.manager-account) { flex-wrap: wrap; gap: 7px 12px; padding-block: 9px; }
+  .header-inner:has(.manager-account) nav { order: 3; }
+  .op-controls { grid-column: 2 / -1; }
+}
 .explorer-controls { margin-bottom: 16px; flex-wrap: wrap; }
 .explorer-controls label { color: var(--quiet); font-size: 14px; }
 .explorer-controls select { margin-left: 6px; }

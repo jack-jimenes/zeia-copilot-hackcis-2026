@@ -1,9 +1,10 @@
 # FisiOps · Zeia Copilot — Centro de Mando Ejecutivo IA & Energía
 
 > **HACK[CIS] UNI 2026 · Track IA & Energía (Sponsor: Zeia)**  
-> **Caso Real:** *Cliente de prueba S.A. — Sede Salaverry* (Suministro `0000000`, Kallpa Generación, 686 kW contratados).
+> **Caso de Validación:** *Cliente de prueba S.A. — Sede Salaverry* (Kallpa Generación, 686 kW contratados).
+> *Nota de privacidad: los insumos privados reales (CSV de 754.6 MB, 6 recibos PDF, `.dwg`/planos originales y datos procesados en `/data/`) están excluidos del repositorio público mediante `.gitignore`.*
 
-Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerga eléctrica**: necesita saber en 5 segundos **(1)** cuánto de su factura subió por tarifa externa vs. gasto evitable en tienda, **(2)** qué área o piso está quemando dinero, **(3)** aprobar medidas 100% desde la web (o activar nuevas sedes desde cualquier recibo PDF/imagen + plano), y **(4)** proyectar el ahorro en **1 a 300 locales** segmentado por arquetipos de tienda.
+Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerga eléctrica**: necesita saber en 5 segundos **(1)** cuánto de su factura subió por tarifa externa vs. gasto evitable en tienda, **(2)** qué piso o área operativa está quemando dinero, **(3)** aprobar recomendaciones 100% desde la web (o activar nuevas sedes desde su recibo + plano + histórico ligero), y **(4)** proyectar el ahorro en **1 a 300 locales** segmentado por arquetipos de tienda.
 
 ---
 
@@ -13,77 +14,122 @@ Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerg
 2. **Consumo Fantasma "Puertas Cerradas" (`00:00–06:59`):** Alumbrado `TG-TR1` (liderado por Piso 2 `TD-A2` y repunte en Piso 1 `TD-A1`) más carga base `TGE-TR1` mantienen consumo continuo de madrugada, con incidencias puntuales como el `19/05` y `20/06` (hasta `124.8 kW`).
 3. **Picos 15-min en Hora Punta (`18:00–23:00`):** Arranque simultáneo de `Chiller 1` + `Chiller 2` (`03/07` y `25/07`), elevando la demanda coincidente a `601 kW` en julio (cada kW adicional cuesta **>S/ 75/mes** inc. IGV).
 4. **Multas Crónicas por Reactiva Inductiva (`S/ 6,540.36 + IGV` en 6 meses):** Atribuibles a `TG-TR2` (`TF-VM` con factor de potencia `0.14` operando 24/7, `Chiller 1/2`, `UMAS 1/2`) y `TD-FE` (`PF 0.45`).
-5. **Reconciliación Honesta (`83.8%` / `16.2%`):** Los 3 alimentadores principales (`SUM3 = TG-TR2 + TG-TR1 + TGE-TR1`) cubren `82.4%–84.8%` del medidor principal Kallpa; el `~16.2%` restante se reporta explícitamente como *Cargas No Sub-medidas*.
+5. **Reconciliación Honesta (`83.8%` / `16.2%`):** Los 3 alimentadores principales (`SUM3 = TG-TR2 + TG-TR1 + TGE-TR1`) cubren `82.4%–84.8%` del medidor principal Kallpa; el `~16.2%` restante se reporta explícitamente como *Sin medición propia / Cargas auxiliares*.
 
 ---
 
-## Arquitectura Medallón + Multi-Agente
+## Arquitectura Objetivo (Vercel + Railway + Supabase + Gateway IoT)
 
 ```text
-data_raw/ (CSV 754.6 MB · 4.5M filas + 6 PDFs Kallpa + DWG)
-   │
-   ▼  DuckDB (streaming sin cargar Pandas en RAM) + pdfplumber
-data/silver/readings_15m.parquet (6.95 MB, MW→kW, VAr→kVAr, anti-gaps, sin doble conteo)
-   │
-   ▼  Motor Tarifario Kallpa + Forecasting + Detección Sistémico vs. Puntual
-data/gold/*.parquet + invoices_active.json (<20 ms por consulta)
-   │
-   ├──► FastAPI Backend (backend/)
-   │      ├── Agente Ejecutivo con Tool Calling real sobre DuckDB (Gemini SDK `google-genai` + SSE streaming + traza auditable + `site_id`)
-   │      ├── Aprobación Web de Plan de Acción (`POST /api/actions/toggle` + franja proactiva Decisión #1 del mes)
-   │      ├── Alta Dinámica Universal (`POST /api/sites/onboard` — cualquier recibo PDF/imagen + plano opcional)
-   │      ├── Replay Piloto Automático Peak-Guard (episodios reales 25 Jul, 03 Jul y 15 Set tras carga)
-   │      ├── Simulador Multi-Sede Segmentado por Arquetipos (1–300 locales) + Forecasting 30d + Business Case PDF
-   │      ├── Briefing Ejecutivo por Voz instantáneo (caché disco Sol AI `<0.2 s` + streaming MP3 + fallback Web Speech `es-PE`)
-   │      └── Ingesta PDF Drag & Drop thread-safe (validación `%PDF-`, máx. 5 MB)
-   │
-   └──► Next.js Executive Command Center (frontend/) — Corporativo Claro (Samsara + shadcn/ui + Linear Drawer, `AUDITADO` vs `PROYECCIÓN · POR VALIDAR`)
+Fuentes del Gerente (privadas por cuenta `owner_id`, nunca en Git público)
+  ├── Recibo PDF/Imagen + Plano PDF/PNG (≤ 5 MB)
+  ├── Corte A: CSV histórico ligero (< 5 MB) ──► POST /api/sites/{id}/ingest-history (Medallón en vivo)
+  └── Corte B: Gateway Nube IoT (app separada `iot-cloud-gateway/`) ──► POST /api/iot/ingest (15-min en vivo)
+         │
+         ▼
+Railway · FastAPI + DuckDB (`backend/`)
+  ├── Auth JWT + Aislamiento por usuario (`owner_id`) + Arranque limpio `empty_state`
+  ├── Extracción dinámica de pisos/circuitos (máx. 8 pisos) + planos 2D cacheados en Storage
+  ├── Agente Ejecutivo Tool Calling sobre DuckDB (métricas agregadas anonimizadas + SSE)
+  ├── Aprobación Web 1-Clic (`POST /api/actions/toggle`) + Simulador 1–300 por arquetipos
+  └── Briefing Ejecutivo por Voz (Sol AI + caché + fallback Web Speech `es-PE`)
+         │
+         ├──► Supabase (`PostgreSQL` + `Storage < 30 MB`: usuarios, sedes, catálogo, recibos, parquet y planos 2D)
+         └──► Vercel · Next.js App Gerente (`frontend/`: `EnergyReport`, `BuildingExplorer`, `PortfolioView`, `PeakShavingSim`, `LinearAgentDrawer`)
 ```
 
-Especificación completa SDD y contratos agénticos en [`SPECS.md`](SPECS.md).
+Especificación completa SDD, contratos de API y plan de implementación en 4 bloques en [`SPECS.md`](SPECS.md).
+
+**Bloques completados** · 1 Base de despliegue · 2 Autenticación y persistencia · 3 Planos e histórico · 4 Gateway IoT, kit público y verificación.
 
 ---
 
-## Cómo Ejecutar Localmente
+## Cómo Ejecutar Localmente (y Probar en Clon Limpio)
 
-### 1. Variables de entorno (opcional; funciona 100% en modo fallback determinístico)
+### 1. Variables de entorno
 ```bash
 cp .env.example .env
-# Opcional: añadir GEMINI_API_KEY y credenciales SOL_AI_*
+# Configurar según corresponda:
+# - GEMINI_API_KEY / SOL_API_KEY (opcional; opera con fallback determinístico y Web Speech)
+# - SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY activan Supabase cuando ambas están definidas.
+# - JWT_SECRET debe tener al menos 32 bytes y es obligatorio en producción.
+# - NEXT_PUBLIC_API_URL (en local vacío usa rewrite hacia 127.0.0.1:8001; en Vercel apunta a Railway)
 ```
+
+El modo local guarda las cuentas, sedes y archivos en `STORAGE_DIR` (por defecto, `.zeia-storage/`). Si falta `JWT_SECRET` en desarrollo, la sesión caduca al reiniciar el proceso.
+
+En Supabase, aplica [el esquema](backend/sql/supabase_schema.sql) desde el editor SQL. Crea las tablas y el bucket privado `zeia-assets`. Configura las variables de Supabase, `APP_ENV=production`, `JWT_SECRET` y `CORS_ORIGINS` en el backend de Railway. Incluye en `CORS_ORIGINS` los orígenes de la app gerencial y del gateway. Las claves de Supabase y JWT son exclusivas del servidor.
+
+La imagen Docker incluye Tesseract con idioma español para leer recibos escaneados. Si ejecutas FastAPI directamente en tu equipo, instala Tesseract con el idioma `spa` para procesar imágenes o PDFs escaneados.
+
+Para incorporar una sede, adjunta su recibo y un plano en PDF, PNG, JPG o WEBP de hasta 5 MB por archivo. En **Infraestructura** puedes consultar los pisos detectados y sus esquemas. Con `GEMINI_API_KEY` se generan imágenes a partir de zonas genéricas. El servidor guarda los esquemas locales cuando el servicio de imágenes no está disponible.
+
+Desde **Herramientas → Cargar histórico**, selecciona un CSV de hasta 5 MB con fecha, equipo o medidor y potencia activa. Se aceptan columnas separadas de fecha y hora, potencia reactiva opcional y el formato original del reto. Se conservan las lecturas procesadas de 15 minutos en Storage. Los pisos con lecturas para el período seleccionado se identifican como **AUDITADO · HISTÓRICO**.
 
 ### 2. Backend (FastAPI + DuckDB)
 ```bash
 python -m venv .venv
 # Windows:
 .\.venv\Scripts\pip install -r backend\requirements.txt
-# Regenerar Silver/Gold desde el CSV (solo si se tiene data_raw/*.csv):
+
+# Opcional (solo en entorno local con data_raw/ privado para regenerar Silver/Gold offline):
 .\.venv\Scripts\python pipelines\run_medallion.py
 .\.venv\Scripts\python pipelines\validate_reconciliation.py
-# Levantar API (puerto 8001 libre de conflictos Docker/WSL):
+
+# Levantar API:
 .\.venv\Scripts\uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8001
 ```
 
-### 3. Frontend (Next.js Corporativo Claro + Proxy `/api/*`)
+### 3. Frontend (Next.js App Gerente)
 ```bash
 cd frontend
 npm install
 npm run dev
-# Abrir http://localhost:3000 (incluye proxy automático hacia 127.0.0.1:8001, Selector Global de Sede, Alta Dinámica Recibo+Plano y Simulador 1–300 por arquetipos)
+# Abrir http://localhost:3000
 ```
 
-### 4. Tests
+### 4. Gateway Nube IoT (Bloque 4)
+Desde la raíz del repositorio, inicia el gateway en un puerto independiente.
+
 ```bash
-.\.venv\Scripts\pytest backend\tests\test_api.py -v
-# 15 passed
+python -m http.server 3001 --directory iot-cloud-gateway
+```
+
+En [el gateway local](http://127.0.0.1:3001), inicia sesión con la misma cuenta de gerente y elige la sede. El panel gerencial consulta el estado cada tres segundos mientras la pestaña está visible. Una lectura permanece en vivo hasta 30 segundos después de llegar. [Documentación del gateway](iot-cloud-gateway/README.md)
+
+### 5. Guía rápida para evaluadores
+
+1. Inicia el backend, el frontend y el gateway. Abre [la aplicación gerencial](http://localhost:3000) y crea una cuenta.
+2. Elige **Incorporar mi primera sede** y adjunta el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf). Abre **Infraestructura** para ver los pisos.
+3. Elige **Herramientas → Cargar histórico** y sube el [CSV histórico sintético](samples/historico_ejemplo.csv). Los pisos con lecturas del período mostrarán **AUDITADO · HISTÓRICO**.
+4. Elige la misma sede en el gateway, carga el [CSV IoT sintético](samples/iot_en_vivo_ejemplo.csv) e inicia el envío. El panel muestra **Monitoreo en vivo · Corte HH:MM**. Puedes avanzar por corte hasta **18:15**, hora de Lima, para ver la alerta de demanda.
+
+El kit contiene dos días de histórico y cuatro horas de lecturas sucesivas. Todo el contenido de `samples/` es sintético.
+
+### Cortes privados para la demostración
+
+```bash
+python pipelines/extract_demo_slices.py
+```
+
+El script lee el CSV de `data_raw/` y escribe los dos cortes en `output/demo_slices/`, una carpeta ignorada por Git. El Corte A se carga en el panel y el Corte B se selecciona en el gateway de la sede privada.
+
+### 6. Tests
+
+La suite tiene **27 pruebas** con almacenamiento temporal y datos sintéticos. Se verificó en una copia local limpia y en el contenedor, sin `data/`, `data_raw/` ni `docs/topology_map.json`.
+
+```bash
+python -m pytest backend/tests/test_api.py -v
+docker build --file backend/Dockerfile --tag zeia-backend:local .
+docker run --rm --entrypoint python zeia-backend:local -m pytest backend/tests/test_api.py -v
 ```
 
 ---
 
 ## Equipo FisiOps & Ramas de Trabajo
 - **`feat/etl-duckdb` — Jack:** Pipeline Medallón DuckDB/Parquet, parser Kallpa y reconciliación.
-- **`feat/frontend-ui` — Eli:** Consola Ejecutiva Next.js (Samsara/shadcn/Linear Drawer), alta dinámica y simulador 1–300.
-- **`feat/multiagent-ai` — Jack / Eli:** Agente Ejecutivo Tool Calling, Aprobación Web de Medidas y Voz Sol AI.
+- **`feat/frontend-ui` — Eli:** Frontend Next.js (`EnergyReport`, `BuildingExplorer`, alta dinámica, simulador 1–300 y despliegue Vercel).
+- **`feat/multiagent-ai` — Jack / Eli:** Agente Ejecutivo Tool Calling, Auth/Supabase, Gateway IoT y Voz Sol AI.
 - **`docs/topology-business-deliverables` — Juan Pablo y Matías:** Diccionario del plano `.dwg`, deck PDF (≤7 láminas) y Video Demo (≤60 s).
 
 Licencia: **MIT** ([LICENSE](LICENSE)).

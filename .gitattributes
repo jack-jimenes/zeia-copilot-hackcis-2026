@@ -1,0 +1,2 @@
+/samples/*.pdf binary
+/samples/*.csv text eol=lf

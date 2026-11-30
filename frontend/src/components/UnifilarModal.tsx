@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon, Network, X } from "lucide-react";
-import { formatPEN } from "@/lib/api";
+import { fetchProtectedAsset, formatPEN } from "@/lib/api";
 import type { BusinessAreaCard } from "@/lib/types";
 
 interface UnifilarModalProps {
@@ -29,6 +29,24 @@ export function UnifilarModal({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<"schema" | "plan">(planAssetUrl ? "plan" : "schema");
   const [showTech, setShowTech] = useState(false);
+  const [plan, setPlan] = useState<{ src?: string; type?: string; error?: string } | null>(null);
+
+  useEffect(() => {
+    if (!open || !planAssetUrl) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    fetchProtectedAsset(planAssetUrl, controller.signal).then(blob => {
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setPlan({ src: objectUrl, type: blob.type });
+    }).catch(cause => {
+      if (!controller.signal.aborted) setPlan({ error: cause instanceof Error ? cause.message : "No se pudo abrir el plano." });
+    });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [open, planAssetUrl]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -47,7 +65,7 @@ export function UnifilarModal({
       ref={dialogRef}
       aria-labelledby="unifilar-modal-title"
       closedby="any"
-      onClose={() => onClose()}
+      onClose={() => { setPlan(null); onClose(); }}
       className="fixed inset-0 m-auto max-h-[85vh] w-[min(94vw,920px)] overflow-y-auto rounded-xl border border-zinc-200 bg-white p-0 text-zinc-950 shadow-2xl"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-5 py-4 text-zinc-950">
@@ -158,15 +176,15 @@ export function UnifilarModal({
         ) : (
           <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-center">
             {planAssetUrl ? (
-              planAssetUrl.toLowerCase().endsWith(".pdf") ? (
+              plan?.error ? <p role="alert">{plan.error}</p> : !plan?.src ? <p role="status">Cargando plano…</p> : plan.type === "application/pdf" ? (
                 <iframe
-                  src={planAssetUrl}
+                  src={plan.src}
                   title={`Plano de ${siteName}`}
                   className="mx-auto h-[60vh] w-full rounded-lg border border-zinc-200 bg-white"
                 />
               ) : (
                 <img
-                  src={planAssetUrl}
+                  src={plan.src}
                   alt={`Plano cargado para ${siteName}`}
                   className="mx-auto max-h-[60vh] rounded-lg border border-zinc-200 bg-white object-contain"
                 />

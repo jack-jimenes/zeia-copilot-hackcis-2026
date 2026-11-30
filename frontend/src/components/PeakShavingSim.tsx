@@ -37,7 +37,7 @@ const SITE_PRESETS = [1, 10, 50, 150, 300];
 const SCENARIO_PRESETS = [
   {
     id: "pilot",
-    label: "Piloto Salaverry (1 sede)",
+    label: "Una sede",
     peakShavingKw: 45,
     nightReductionPct: 80,
     reactiveFixPct: 100,

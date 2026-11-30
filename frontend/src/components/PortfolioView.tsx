@@ -41,18 +41,18 @@ export function PortfolioView({
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <article className="rounded-xl border border-zinc-200 bg-white p-5 shadow-2xs">
           <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
-            <span>Sedes Auditadas Reales</span>
+            <span>Sedes con recibo registrado</span>
             <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] text-zinc-700">
-              AUDITADO
+              RECIBO
             </span>
           </div>
           <p className="mt-2 text-2xl font-semibold text-zinc-950 tabular-nums">
-            {k.audited_sites} sede piloto
+            {k.audited_sites} {k.audited_sites === 1 ? "sede" : "sedes"}
           </p>
           <p className="mt-1 text-xs text-zinc-500">
-            Sede Salaverry ({portfolio.month_label}) · Desperdicio:{" "}
+            Oportunidad estimada promedio{" "}
             <strong className="font-medium text-rose-600 tabular-nums">
-              {formatPEN(k.salaverry_monthly_waste_pen)}/mes
+              {formatPEN(k.reference_monthly_waste_pen)}/mes
             </strong>
           </p>
         </article>

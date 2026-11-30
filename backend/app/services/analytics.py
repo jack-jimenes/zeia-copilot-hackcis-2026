@@ -12,19 +12,22 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import timedelta
-from pathlib import Path
+from calendar import monthrange
+from datetime import date, timedelta
 from typing import Any
 
 import duckdb
 
 from app.core.config import settings
 from app.services.custom_sites import (
+    ARCHETYPE_BENCHMARKS,
     get_custom_plan_path,
     get_custom_site,
     load_approved_actions,
     load_custom_sites,
 )
+from app.services.storage import SiteNotFound, storage
+from app.services.iot_stream import LIVE_STATUS, iot_status
 
 if str(settings.root_dir) not in sys.path:
     sys.path.insert(0, str(settings.root_dir))
@@ -34,6 +37,22 @@ from pipelines.parse_kallpa_pdf import (  # noqa: E402
     marginal_kwh_hfp_pen,
     marginal_kwh_hp_pen,
 )
+
+_HOURLY_WEIGHTS = (2, 2, 2, 2, 2, 2, 3, 4, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 8, 7, 5, 3)
+FALLBACK_REFERENCE_PROFILE = {
+    "areas": {"climatizacion": 0.50, "iluminacion": 0.17, "ventilacion": 0.06, "servicios": 0.11, "no_medido": 0.16},
+    "hourly": tuple(weight / sum(_HOURLY_WEIGHTS) for weight in _HOURLY_WEIGHTS),
+    "avoidable_night_share": 0.45,
+    "recoverable_peak_share": 0.08,
+}
+_REFERENCE_AREAS = {
+    "climatizacion": ("Climatización", "ACT_PEAK_CHILLERS", "Escalonar el encendido de los equipos de climatización", "DEMANDA_HORA_PUNTA_15M"),
+    "iluminacion": ("Iluminación", "ACT_NOCTURNO_PISOS", "Revisar la iluminación fuera de horario", "ENERGIA_NOCTURNA"),
+    "ventilacion": ("Ventilación", "ACT_REACTIVA_VENT", "Revisar el recargo por energía reactiva", "MULTA_ENERGIA_DESPERDICIADA"),
+    "servicios": ("Servicios generales", "ACT_SERVICIOS_BASE", "Revisar cargas fuera de horario", "ENERGIA_NOCTURNA"),
+    "no_medido": ("Otras cargas", "", "", ""),
+}
+PROJECTION_STATUS = "PROYECCIÓN · POR VALIDAR"
 
 
 def load_active_invoices() -> list[dict[str, Any]]:
@@ -47,7 +66,7 @@ def load_active_invoices() -> list[dict[str, Any]]:
 
 def load_topology() -> dict[str, Any]:
     path = settings.docs_dir / "topology_map.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
 def _con() -> duckdb.DuckDBPyConnection:
@@ -713,15 +732,247 @@ def _build_savings_ledger(
     return ledger
 
 
+def _reference_breakdown(invoice: dict, base: dict, tc: float) -> dict:
+    usd = invoice.get("total_usd", 0)
+    pen = invoice.get("total_pen", 0)
+    total = round(pen + usd * tc, 2)
+    base_total = round(base.get("total_pen", 0) + base.get("total_usd", 0) * tc, 2)
+    energy = invoice.get("medidor_kwh", 0)
+    night_fraction = sum(FALLBACK_REFERENCE_PROFILE["hourly"][:7])
+    night_kwh = energy * night_fraction * FALLBACK_REFERENCE_PROFILE["avoidable_night_share"]
+    priced = "brg_factor" in invoice
+    energy_price = marginal_kwh_hfp_pen(invoice, tc) if priced else (total / energy if energy else 0)
+    peak_price = marginal_kw_hp_pen(invoice, tc) if priced else 0
+    demand = invoice.get("demanda_coincidente_kw", 0)
+    recoverable_peak = demand * FALLBACK_REFERENCE_PROFILE["recoverable_peak_share"] if peak_price else 0
+    reactive = round(min(max(invoice.get("reactiva_pen_con_igv", 0) + invoice.get("reactive_usd", 0) * tc, 0), total), 2)
+    night = round(min(max(night_kwh * energy_price, 0), total - reactive), 2)
+    peak = round(min(max(recoverable_peak * peak_price, 0), max(total - reactive - night, 0)), 2)
+    market = 0.0
+    if priced and "brg_factor" in base:
+        for band in ("hp", "hfp"):
+            price = f"pu_efectivo_{band}_usd_mwh"
+            market += (invoice[price] - base[price]) * invoice[f"{band}_mwh"] * 1.18 * tc
+    waste = round(night + peak + reactive, 2)
+    return {
+        "ym": invoice.get("ym", ""), "label": invoice.get("label", ""), "total_usd": usd, "total_pen_raw": pen,
+        "total_bill_pen": total, "base_bill_pen": base_total,
+        "base_operativa_pen": round(max(total - max(market, 0) - waste, 0), 2),
+        "delta_vs_apr_pen": round(total - base_total, 2), "efecto_mercado_pen": round(market, 2),
+        "efecto_volumen_y_otros_pen": round(total - base_total - market, 2), "desperdicio_total_pen": waste,
+        "desperdicio_nocturno_pen": night, "desperdicio_picos_hp_pen": peak, "desperdicio_reactiva_pen": reactive,
+        "evitable_night_kwh": round(night / energy_price, 2) if energy_price > 0 else 0,
+        "recoverable_peak_kw": round(peak / peak_price, 2) if peak_price > 0 else 0,
+        "kwh_hfp_pen": round(energy_price, 4), "kw_hp_pen": peak_price,
+        "pu_tabla_usd_mwh": invoice.get("pu_tabla_usd_mwh", 0),
+        "pu_efectivo_hp_usd_mwh": invoice.get("pu_efectivo_hp_usd_mwh", 0),
+        "pu_efectivo_hfp_usd_mwh": invoice.get("pu_efectivo_hfp_usd_mwh", 0),
+        "demanda_coincidente_kw": demand, "demanda_max_hp_kw": invoice.get("demanda_max_hp_kw", 0),
+        "factor_carga": invoice.get("factor_carga", 0), "medidor_kwh": energy,
+        "sum3_kwh": 0, "covered_pct": 0, "unmetered_pct": 100 if energy else 0, "unmetered_kwh": energy,
+    }
+
+
+def reference_forecast(current: dict, savings: float, kwh_saved: float = 0) -> dict:
+    total = current["total_bill_pen"]
+    energy = current["medidor_kwh"]
+    savings = min(max(savings, 0), total)
+    series = []
+    if current["ym"]:
+        year, month = map(int, current["ym"].split("-"))
+        end = date(year, month, monthrange(year, month)[1])
+        series = [
+            {"day": day, "date": str(end + timedelta(days=day)),
+             "baseline_kwh": round(energy / 30, 2), "optimized_kwh": round(max(energy - kwh_saved, 0) / 30, 2),
+             "baseline_cum_pen": round(total * day / 30, 2),
+             "optimized_cum_pen": round((total - savings) * day / 30, 2)}
+            for day in range(1, 31)
+        ]
+    return {"base_ym": current["ym"], "base_label": current["label"], "projected_30d_pen": total,
+            "optimized_30d_pen": round(total - savings, 2), "projected_savings_30d_pen": round(savings, 2),
+            "series": series}
+
+
+def _available_sites(sites: list[dict]) -> list[dict]:
+    return [
+        {"site_id": site["site_id"], "name": site["name"], "data_status": site.get("data_status", PROJECTION_STATUS), "is_simulated": False,
+         "archetype_label": ARCHETYPE_BENCHMARKS[site["archetype"]]["label"]}
+        for site in sites
+    ]
+
+
+def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | None) -> dict:
+    sites = storage.list_sites(owner)
+    if site_id is not None:
+        site = next((row for row in sites if row["site_id"] == site_id), None)
+        if site is None:
+            raise SiteNotFound
+    else:
+        site = next(iter(sites), {})
+    resolved = site.get("site_id", "")
+    invoices = [row["payload"] for row in storage.invoices(owner, resolved)] if site else []
+    summary = site.get("history_summary", {})
+    periods = set(summary.get("months", {}))
+    invoice_periods = {invoice["ym"] for invoice in invoices}
+    if not month and periods:
+        month = max(periods | invoice_periods)
+    historical_only = month in periods and month not in invoice_periods
+    if historical_only:
+        invoices = sorted([*invoices, {"ym": month, "label": month}], key=lambda row: row["ym"])
+    dashboard = _reference_dashboard(site, invoices, storage.approvals(owner, resolved) if site else {},
+                                    _available_sites(sites), tc, month)
+    if historical_only:
+        dashboard["has_invoice"] = False
+        dashboard["monthly_forensic"] = [row for row in dashboard["monthly_forensic"] if row["ym"] in invoice_periods]
+    labels = {period["ym"]: period["label"] for period in dashboard["active_months"]}
+    dashboard["active_months"] = [{"ym": ym, "label": labels.get(ym, ym)} for ym in sorted(periods | labels.keys())]
+    if site:
+        _apply_history(dashboard, site, storage.floors(owner, resolved))
+        live = iot_status(owner, resolved, verify_owner=False)
+        dashboard["iot_status"] = live
+        if live["is_live"]:
+            dashboard["data_status"] = LIVE_STATUS
+            by_floor = {item["floor_number"]: item for item in live["latest_readings"]}
+            for floor in dashboard["floors"]:
+                reading = by_floor.get(floor["floor_number"])
+                if reading is not None:
+                    floor["data_status"] = LIVE_STATUS
+                    floor["live"] = reading
+    return dashboard
+
+
+AUDITED_HISTORY = "AUDITADO · HISTÓRICO"
+
+
+def public_floor(row: dict, site_id: str, month: str | None = None) -> dict:
+    number = row["floor_number"]
+    stats = row.get("metrics", {}).get(month) if month else None
+    return {"floor_number": number, "label": row["label"],
+            "image_url": f"/api/sites/{site_id}/floors/{number}/image" if row.get("image_storage_path") else None,
+            "data_status": AUDITED_HISTORY if stats else PROJECTION_STATUS, "metrics": stats}
+
+
+def _apply_history(dashboard: dict, site: dict, floors: list[dict]) -> None:
+    month = dashboard["selected_month"]
+    summary = site.get("history_summary", {}).get("months", {}).get(month)
+    dashboard["data_status"] = site.get("data_status", PROJECTION_STATUS)
+    dashboard["floors"] = [public_floor(row, site["site_id"], month) for row in floors if row.get("floor_number")]
+    if not summary or not summary.get("site"):
+        return
+    stats = summary["site"]
+    dashboard["historical_metrics"] = stats
+    dashboard["historical_circuit_metrics"] = summary["circuits"]
+    dashboard["telemetry_month"] = month
+    kpis = dashboard["current_kpis"]
+    kwh = stats["energy_kwh"]
+    billed = kpis["medidor_kwh"]
+    kpis["sum3_kwh"] = kwh
+    kpis["covered_pct"] = round(min(100 * kwh / billed, 100), 1) if billed else 0
+    kpis["unmetered_pct"] = round(100 - kpis["covered_pct"], 1) if billed else 0
+    kpis["unmetered_kwh"] = round(max(billed - kwh, 0), 4) if billed else 0
+    dashboard["hourly_profile"] = [
+        {"hr": item["hr"], "hour": f"{item['hr']:02d}:00", "total_kw": item["total_kw"],
+         "hvac_kw": 0, "tg_tr1_kw": 0, "tge_tr1_kw": 0,
+         "zone": "Puertas Cerradas" if item["hr"] < 7 else ("Hora Punta" if 18 <= item["hr"] <= 22 else "Operación")}
+        for item in summary["hours"]
+    ]
+    for area in dashboard["business_areas"]:
+        energy = summary["areas"].get(area["area_id"])
+        if energy is not None:
+            area["historical_metrics"] = energy
+
+
+def _reference_dashboard(site: dict, invoices: list[dict], approvals: dict, sites: list[dict],
+                         tc: float, month: str | None) -> dict:
+    history = [_reference_breakdown(row, invoices[0], tc) for row in invoices]
+    current = next((row for row in history if row["ym"] == month), history[-1] if history else _reference_breakdown({}, {}, tc))
+    waste = current["desperdicio_nocturno_pen"]
+    opportunities = {
+        "climatizacion": current["desperdicio_picos_hp_pen"], "iluminacion": round(waste * 0.65, 2),
+        "ventilacion": current["desperdicio_reactiva_pen"], "servicios": round(waste - round(waste * 0.65, 2), 2),
+        "no_medido": 0,
+    }
+    areas, ledger = [], []
+    total = current["total_bill_pen"]
+    remaining = total
+    for area, ratio in FALLBACK_REFERENCE_PROFILE["areas"].items() if site else ():
+        label, action, title, axis = _REFERENCE_AREAS[area]
+        savings = opportunities[area]
+        annual = round(savings * 12, 2)
+        cost = round(total * ratio, 2) if area != "no_medido" else remaining
+        remaining = round(remaining - cost, 2)
+        areas.append({
+            "area_id": area, "name": label, "subtitle": PROJECTION_STATUS, "cost_pen": cost,
+            "share_pct": round(ratio * 100, 2), "status": "ok", "plain_headline": label,
+            "plain_diagnosis": "Distribución estimada a partir del recibo.",
+            "plain_strategy": title, "monthly_savings_pen": savings, "annual_savings_pen": annual,
+            "technical_ref": "", "equipment_list": [],
+        })
+        if action and savings > 0:
+            ledger.append({
+                "action_id": action, "area_id": area, "area_name": label, "title": title, "tariff_axis": axis,
+                "tariff_badge": PROJECTION_STATUS, "event_impact_text": "Estimación mensual para revisar con mantenimiento.",
+                "automation_control": title, "monthly_savings_pen": savings, "annual_savings_pen": annual,
+                "technical_ref": "", "data_status": PROJECTION_STATUS, "approved": approvals.get(action, False),
+            })
+    ledger.sort(key=lambda row: -row["monthly_savings_pen"])
+    top = {**ledger[0], "why_now": ledger[0]["event_impact_text"]} if ledger else None
+    hourly = []
+    if current["ym"]:
+        year, billing_month = map(int, current["ym"].split("-"))
+        daily_kwh = current["medidor_kwh"] / monthrange(year, billing_month)[1]
+        for hour, ratio in enumerate(FALLBACK_REFERENCE_PROFILE["hourly"]):
+            est_kw = daily_kwh * ratio
+            hourly.append({
+                "hour": f"{hour:02}:00", "hr": hour, "hvac_kw": round(est_kw * 0.50, 2),
+                "tg_tr1_kw": round(est_kw * 0.17, 2), "tge_tr1_kw": round(est_kw * 0.17, 2),
+                "total_kw": round(est_kw, 2), "zone": "Puertas Cerradas" if hour < 7 else ("Hora Punta" if 18 <= hour <= 22 else "Operación"),
+            })
+    site_id = site.get("site_id", "")
+    return {
+        "empty_state": not site, "available_sites": sites, "site_id": site_id, "data_status": PROJECTION_STATUS,
+        "is_simulated": False, "plan_asset_url": f"/api/sites/{site_id}/plan" if site.get("plan_key") else None,
+        "proactive_decision": top, "exchange_rate": tc, "selected_month": current["ym"],
+        "site": {
+            "client": "", "branch": site.get("name", ""), "supply_id": "", "utility": "", "brg": "",
+            "contracted_power_hp_kw": 0, "contracted_power_hfp_kw": 0, "peak_hours_window": "18–23 h",
+            "operating_hours_window": "", "closed_doors_window": "00–07 h",
+            "unmetered_share_note": "Reparto estimado por áreas a partir del recibo.",
+        },
+        "active_months": [{"ym": row["ym"], "label": row["label"]} for row in history],
+        "has_september": any(row["ym"] == "2026-09" for row in history), "current_kpis": current,
+        "monthly_forensic": history, "hourly_profile": hourly, "circuit_profiles": {}, "pareto_circuits": [],
+        "anomalies": [], "forecast_30d": reference_forecast(current, current["desperdicio_total_pen"], current["evitable_night_kwh"]),
+        "business_areas": areas, "floor_comparison": [], "savings_ledger": ledger,
+        "floors": [],
+        "has_invoice": bool(history),
+    }
+
+
+def _legacy_data_available() -> bool:
+    return (settings.docs_dir / "topology_map.json").is_file() and all(
+        (settings.data_gold / name).is_file()
+        for name in ("invoices_active.json", "monthly_metrics.parquet", "daily_series.parquet",
+                     "hourly_profile.parquet", "pareto_circuits.parquet", "anomalies.parquet")
+    )
+
+
 def get_dashboard_payload(
     tc: float | None = None,
     month: str | None = None,
-    site_id: str = "salaverry",
+    site_id: str | None = None,
+    *,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
+    if owner_id is not None:
+        return _owned_dashboard(owner_id, site_id, tc_val, month)
+    site_id = site_id or "salaverry"
+    if not _legacy_data_available():
+        return _reference_dashboard({}, [], {}, [], tc_val, month)
     invoices = load_active_invoices()
     if not invoices:
-        raise RuntimeError("No hay facturas activas en data/gold/invoices_active.json")
+        return _reference_dashboard({}, [], {}, [], tc_val, month)
 
     base_inv = invoices[0]  # Abril 2026
     selected_inv = next((i for i in invoices if i["ym"] == month), invoices[-1])
@@ -1023,14 +1274,14 @@ def get_dashboard_payload(
         plan_asset_url = "/unifilar_salaverry.png"
 
     circuit_profiles: dict[str, list[dict[str, float]]] = {}
-    if resolved_site_id == "salaverry" and tele_ym == selected_ym:
-        readings = str(settings.data_silver / "readings_15m.parquet")
+    readings = settings.data_silver / "readings_15m.parquet"
+    if resolved_site_id == "salaverry" and tele_ym == selected_ym and readings.is_file():
         rows = con.execute(
             """SELECT circuit_id, hr, ROUND(AVG(avg_kw), 2),
                       ROUND(SUM(kwh_15m_est * CASE WHEN is_hp THEN ? ELSE ? END), 2)
                FROM read_parquet(?) WHERE ym = ?
                GROUP BY circuit_id, hr ORDER BY circuit_id, hr""",
-            [marginal_kwh_hp_pen(selected_inv, tc_val), kwh_hfp_pen, readings, selected_ym],
+            [marginal_kwh_hp_pen(selected_inv, tc_val), kwh_hfp_pen, str(readings), selected_ym],
         ).fetchall()
         for circuit_id, hour, kw, cost_pen in rows:
             circuit_profiles.setdefault(circuit_id, []).append(
@@ -1058,6 +1309,7 @@ def get_dashboard_payload(
     ]
 
     return {
+        "empty_state": False,
         "site_id": resolved_site_id,
         "data_status": data_status,
         "is_simulated": is_sim,
@@ -1083,9 +1335,53 @@ def get_dashboard_payload(
     }
 
 
-def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> dict[str, Any]:
+def _owned_portfolio(sites: list[dict], tc: float, month: str | None) -> dict:
+    average = round(sum(site["recoverable_waste_monthly_pen"] for site in sites) / len(sites), 2) if sites else 0
+    projection = compute_chain_projection(average, 300, len(sites))
+    return {
+        "empty_state": not sites, "available_sites": [
+            {"site_id": site["site_id"], "name": site["name"], "data_status": site["data_status"],
+             "is_simulated": False, "archetype_label": site["format"]} for site in sites
+        ],
+        "month": month or "", "month_label": month or "Último recibo por sede", "exchange_rate": tc,
+        "disclaimer": "Importes según recibo. Las oportunidades de ahorro son estimaciones por validar.",
+        "portfolio_kpis": {
+            "audited_sites": len(sites), "simulated_preview_sites": 0, "chain_scale_reference": 300,
+            "reference_monthly_waste_pen": average, "reference_annual_savings_pen": round(average * 12, 2),
+            "projected_300_annual_savings_pen": projection["annual_savings_pen"],
+            "projected_300_low_pen": projection["annual_range_low_pen"],
+            "projected_300_high_pen": projection["annual_range_high_pen"], "archetype_mix": projection["archetype_mix"],
+        },
+        "sites": sites,
+    }
+
+
+def get_portfolio_summary(tc: float | None = None, month: str | None = None, *,
+                          owner_id: str | None = None) -> dict[str, Any]:
     """Devuelve ranking multi-sede con separación estricta entre sedes AUDITADAS y SIMULADAS."""
+    tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
+    if owner_id is not None:
+        sites = []
+        for site in storage.list_sites(owner_id):
+            invoices = [row["payload"] for row in storage.invoices(owner_id, site["site_id"])]
+            selected = next((row for row in invoices if row["ym"] == month), invoices[-1] if invoices else {})
+            current = _reference_breakdown(selected, invoices[0] if invoices else {}, tc_val)
+            bill = current["total_bill_pen"]
+            waste = current["desperdicio_total_pen"]
+            sites.append({
+                "site_id": site["site_id"], "name": site["name"], "city": "",
+                "format": ARCHETYPE_BENCHMARKS[site["archetype"]]["label"], "data_status": site.get("data_status", PROJECTION_STATUS),
+                "is_simulated": False, "monthly_bill_pen": bill, "recoverable_waste_monthly_pen": waste,
+                "recoverable_waste_annual_pen": round(waste * 12, 2), "night_waste_pen": current["desperdicio_nocturno_pen"],
+                "peak_waste_pen": current["desperdicio_picos_hp_pen"], "reactive_waste_pen": current["desperdicio_reactiva_pen"],
+                "waste_pct_of_bill": round(100 * waste / bill, 1) if bill else 0,
+                "covered_pct": current["covered_pct"], "top_issue": "Oportunidades por validar",
+            })
+        sites.sort(key=lambda row: -row["recoverable_waste_monthly_pen"])
+        return _owned_portfolio(sites, tc_val, month)
     base_dash = get_dashboard_payload(tc=tc, month=month, site_id="salaverry")
+    if base_dash["empty_state"]:
+        return _owned_portfolio([], tc_val, month)
     base_k = base_dash["current_kpis"]
     custom_sites = load_custom_sites()
     sites = []
@@ -1162,6 +1458,8 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> 
         audited_sites_count=audited_count,
     )
     return {
+        "empty_state": False,
+        "available_sites": base_dash["available_sites"],
         "month": base_dash["selected_month"],
         "month_label": base_k["label"],
         "exchange_rate": base_dash["exchange_rate"],
@@ -1173,139 +1471,12 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None) -> 
             "audited_sites": audited_count,
             "simulated_preview_sites": len(SIMULATED_SITES_CATALOG) - 1,
             "chain_scale_reference": 300,
-            "salaverry_monthly_waste_pen": round(salaverry_waste, 2),
-            "salaverry_annual_savings_pen": round(salaverry_waste * 12, 2),
+            "reference_monthly_waste_pen": round(salaverry_waste, 2),
+            "reference_annual_savings_pen": round(salaverry_waste * 12, 2),
             "projected_300_annual_savings_pen": chain_300["annual_savings_pen"],
             "projected_300_low_pen": chain_300["annual_range_low_pen"],
             "projected_300_high_pen": chain_300["annual_range_high_pen"],
             "archetype_mix": chain_300["archetype_mix"],
         },
         "sites": sites,
-    }
-
-
-def get_peak_guard_replay(
-    episode: str = "2026-07-25",
-    tc: float | None = None,
-    site_id: str = "salaverry",
-) -> dict[str, Any]:
-    """Genera el replay 15-min real de episodios de coincidencia de aires centrales en horario crítico."""
-    tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
-    invoices = load_active_invoices()
-    has_september = any(i["ym"] == "2026-09" for i in invoices)
-
-    allowed = {
-        "2026-07-25": "25 de Julio 2026 (6:15–6:45 p.m.)",
-        "2026-07-03": "03 de Julio 2026 (6:30–8:15 p.m.)",
-    }
-    if has_september:
-        allowed["2026-09-15"] = "15 de Setiembre 2026 (6:45–7:30 p.m.)"
-
-    ep_date = episode if episode in allowed else "2026-07-25"
-
-    custom_site = get_custom_site(site_id)
-    if custom_site:
-        scale = float(custom_site["scale_vs_salaverry"])
-        peak_mult = scale
-        site_name = str(custom_site["name"])
-    else:
-        cfg = SIMULATED_SITES_CATALOG.get(site_id, SIMULATED_SITES_CATALOG["salaverry"])
-        scale = float(cfg["scale"])
-        peak_mult = float(cfg["peak_mult"])
-        site_name = str(cfg["name"])
-
-    all_path = settings.data_bronze / "invoices_all.json"
-    all_invs = json.loads(all_path.read_text(encoding="utf-8")) if all_path.exists() else invoices
-    target_ym = "2026-09" if ep_date == "2026-09-15" else "2026-07"
-    ref_inv = next((i for i in all_invs if i["ym"] == target_ym), invoices[-1])
-    kw_hp_pen = marginal_kw_hp_pen(ref_inv, tc_val, include_vad=False)
-
-    con = _con()
-    silver_p = str(settings.data_silver / "readings_15m.parquet").replace("'", "''")
-    rows = con.execute(
-        f"""
-        SELECT
-            STRFTIME(ts15, '%H:%M') AS hhmm,
-            ROUND(SUM(CASE WHEN circuit_id IN ('tg_tr2_hvac','tg_tr1_alum','tge_tr1') THEN avg_kw ELSE 0 END), 1) AS sum3_kw,
-            ROUND(SUM(CASE WHEN circuit_id = 'tg_tr2_hvac' THEN avg_kw ELSE 0 END), 1) AS hvac_kw,
-            ROUND(SUM(CASE WHEN circuit_id = 'chiller_1' THEN avg_kw ELSE 0 END), 1) AS ch1_kw,
-            ROUND(SUM(CASE WHEN circuit_id = 'chiller_2' THEN avg_kw ELSE 0 END), 1) AS ch2_kw,
-            ROUND(SUM(CASE WHEN circuit_id = 'tg_tr1_alum' THEN avg_kw ELSE 0 END), 1) AS alum_kw
-        FROM read_parquet('{silver_p}')
-        WHERE fecha = DATE '{ep_date}' AND hr BETWEEN 17 AND 20
-        GROUP BY ts15
-        ORDER BY ts15
-        """
-    ).fetchall()
-
-    cap_kw = round((415.0 if ep_date == "2026-09-15" else 465.0) * scale, 1)
-    ch1_min = 60.0 if ep_date == "2026-09-15" else 80.0
-    series = []
-    max_real_hp = 0.0
-    max_guard_hp = 0.0
-    for r in rows:
-        hhmm = r[0]
-        sum3 = round(float(r[1]) * scale, 1)
-        hvac = round(float(r[2]) * scale, 1)
-        ch1 = round(float(r[3]) * scale, 1)
-        ch2 = round(float(r[4]) * scale, 1)
-        alum = round(float(r[5]) * scale, 1)
-        is_hp_slot = "18:00" <= hhmm <= "20:45"
-        if is_hp_slot and sum3 > cap_kw and float(r[3]) > ch1_min and float(r[4]) > 40:
-            guarded = round(min(sum3 - max(ch2 * 0.72, sum3 - cap_kw), cap_kw), 1)
-        else:
-            guarded = sum3
-        if is_hp_slot:
-            max_real_hp = max(max_real_hp, sum3)
-            max_guard_hp = max(max_guard_hp, guarded)
-        series.append(
-            {
-                "hhmm": hhmm,
-                "sum3_kw": sum3,
-                "peak_guard_kw": guarded,
-                "hvac_kw": hvac,
-                "ch1_kw": ch1,
-                "ch2_kw": ch2,
-                "alum_kw": alum,
-            }
-        )
-
-    kw_shaved = round(max(max_real_hp - max_guard_hp, 0.0) * (peak_mult / max(scale, 0.01)), 1)
-    savings_pen = round(kw_shaved * kw_hp_pen, 2)
-
-    if ep_date == "2026-07-25":
-        timeline = [
-            {"time": "18:02", "stage": "Detección", "detail": f"Aire central 1 en alta carga en {site_name} justo antes del arranque simultáneo del equipo 2."},
-            {"time": "18:05", "stage": "Predicción", "detail": f"Zeia proyecta cruce de la meta operativa ({cap_kw:.0f} kW) en la ventana crítica 6:15–6:45 p.m."},
-            {"time": "18:08", "stage": "Control Automático", "detail": "Escalonamiento automático del segundo aire central manteniendo el confort en tienda."},
-            {"time": "18:30", "stage": "Ahorro Logrado", "detail": f"Pico contenido a {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
-        ]
-    elif ep_date == "2026-07-03":
-        timeline = [
-            {"time": "18:15", "stage": "Detección", "detail": f"Los dos aires centrales de {site_name} operan en paralelo antes del pico nocturno."},
-            {"time": "18:20", "stage": "Predicción", "detail": f"La sede escala por encima del límite eficiente de {cap_kw:.0f} kW."},
-            {"time": "18:22", "stage": "Control Automático", "detail": "Turnado automático del segundo enfriador por 30 minutos sin afectar a los clientes."},
-            {"time": "20:00", "stage": "Ahorro Logrado", "detail": f"Pico contenido a {max_guard_hp:.1f} kW (vs {max_real_hp:.1f} kW): S/ {savings_pen:,.0f} ahorrados en la factura."},
-        ]
-    else:
-        timeline = [
-            {"time": "18:45", "stage": "Detección", "detail": f"Segundo enfriador en {site_name} entra en paralelo durante el horario tarifario caro."},
-            {"time": "19:00", "stage": "Predicción", "detail": f"Rampa alcanza {max_real_hp:.1f} kW por encima de la meta eficiente de {cap_kw:.0f} kW en setiembre."},
-            {"time": "19:05", "stage": "Control Automático", "detail": "Zeia regula secuencialmente la climatización por bloques de 15 minutos."},
-            {"time": "19:30", "stage": "Ahorro Logrado", "detail": f"Pico reducido a {max_guard_hp:.1f} kW (-{kw_shaved} kW): S/ {savings_pen:,.0f} recuperados en la factura de setiembre."},
-        ]
-
-    return {
-        "site_id": site_id,
-        "episode": ep_date,
-        "title": allowed[ep_date],
-        "available_episodes": [{"id": k, "title": v} for k, v in allowed.items()],
-        "cap_kw": cap_kw,
-        "peak_real_kw": round(max_real_hp, 1),
-        "peak_guarded_kw": round(max_guard_hp, 1),
-        "kw_shaved": kw_shaved,
-        "kw_hp_pen": kw_hp_pen,
-        "savings_pen": savings_pen,
-        "timeline": timeline,
-        "series": series,
     }

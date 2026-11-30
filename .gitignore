@@ -19,6 +19,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+/.zeia-storage/
 
 # Next.js / Node
 frontend/node_modules/
@@ -31,6 +32,8 @@ frontend/out/
 Thumbs.db
 
 *.csv
+!/samples/historico_ejemplo.csv
+!/samples/iot_en_vivo_ejemplo.csv
 
 # Paquete privado de ejecución y entregables del cliente
 /data/

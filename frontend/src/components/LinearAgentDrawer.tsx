@@ -129,10 +129,8 @@ function FormattedMessage({ text }: { text: string }) {
 
 function LinearTraceDetails({
   trace,
-  latencyMs,
 }: {
   trace: ToolTraceStep[];
-  latencyMs?: number;
 }) {
   if (!trace.length) return null;
   return (
@@ -141,24 +139,16 @@ function LinearTraceDetails({
         <span className="flex items-center gap-2">
           <Database className="h-3.5 w-3.5 text-[#0052CC]" />
           <span>
-            Ver respaldo de cifras · {trace.length} {trace.length === 1 ? "consulta" : "consultas"}
-            {latencyMs ? ` · ${(latencyMs / 1000).toFixed(1)}s` : ""}
+            Ver respaldo de cifras
           </span>
         </span>
         <ChevronRight className="h-3.5 w-3.5 text-zinc-400 transition-transform group-open:rotate-90" />
       </summary>
       <ul className="space-y-1.5 border-t border-zinc-200 px-3 py-2">
-        {trace.map((t, i) => (
-          <li key={i} className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="flex min-w-0 items-center gap-1.5 truncate">
-              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" />
-              <span className="truncate font-medium text-zinc-900">{t.agent}</span>
-              <span className="text-zinc-400">→</span>
-              <code className="truncate font-mono text-[10px] text-[#0052CC]">{t.tool}()</code>
-            </span>
-            <span className="shrink-0 font-mono text-[10px] text-zinc-500 tabular-nums">
-              {t.duration_ms} ms
-            </span>
+        {[...new Set(trace.map(step => step.source))].map(source => (
+          <li key={source} className="flex items-center gap-2 text-[11px]">
+            <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" />
+            {source}
           </li>
         ))}
       </ul>
@@ -282,8 +272,6 @@ export function LinearAgentDrawer({
     }
   }
 
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-  const liveGemini = lastAssistant?.mode === "gemini";
 
   return (
     <dialog
@@ -318,21 +306,6 @@ export function LinearAgentDrawer({
           </div>
 
           <div className="mt-2.5 flex items-center justify-between gap-2">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                liveGemini
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-zinc-200 bg-zinc-50 text-zinc-600"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  liveGemini ? "bg-emerald-600" : "bg-zinc-400"
-                }`}
-              />
-              {liveGemini ? "Asistente IA · En línea" : "Motor Verificado · En línea"}
-            </span>
-
             <span className="truncate text-[11px] font-medium text-zinc-500">
               {siteName} · {monthLabel}
             </span>
@@ -365,7 +338,7 @@ export function LinearAgentDrawer({
                     <FormattedMessage text={m.text} />
 
                     {m.toolTrace && m.toolTrace.length > 0 && (
-                      <LinearTraceDetails trace={m.toolTrace} latencyMs={m.latencyMs} />
+                      <LinearTraceDetails trace={m.toolTrace} />
                     )}
 
                     {m.id !== "welcome" && m.mode && (

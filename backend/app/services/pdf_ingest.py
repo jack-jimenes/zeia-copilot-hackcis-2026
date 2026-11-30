@@ -1,108 +1,191 @@
-"""Servicio de ingesta automática en vivo de recibos PDF con trazabilidad por etapas."""
+"""Lectura de recibos y persistencia por sede sin enviar documentos a servicios externos."""
 
 from __future__ import annotations
 
-import json
-import shutil
+import io
+import math
+import re
+import subprocess
 import sys
-import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from uuid import uuid4
 
-from app.core.config import settings
-from app.services.analytics import get_dashboard_payload, load_active_invoices
-from app.services.custom_sites import reset_custom_state
+import pdfplumber
+from pdfplumber.utils.exceptions import PdfminerException
+from PIL import Image, ImageOps
+from postgrest.exceptions import APIError
 
-if str(settings.root_dir) not in sys.path:
-    sys.path.insert(0, str(settings.root_dir))
+from app.core.config import ROOT_DIR
+from app.services.storage import SiteNotFound, storage
 
-from pipelines.parse_kallpa_pdf import parse_kallpa_pdf  # noqa: E402
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+from pipelines.parse_kallpa_pdf import MONTH_MAP, parse_kallpa_pdf
 
-_INVOICE_LOCK = threading.Lock()
+DOCUMENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+_NUMBER = r"([0-9]+(?:[.,][0-9]+)*)"
+_CURRENCY = r"(US\$|USD|S\s*/\.?|PEN)"
 
 
-def _save_active_invoices(invoices: list[dict[str, Any]]) -> None:
-    invoices.sort(key=lambda x: x["ym"])
-    out_path = settings.data_gold / "invoices_active.json"
-    tmp_path = out_path.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(invoices, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp_path.replace(out_path)
+class InvalidDocument(ValueError):
+    pass
 
 
-def ingest_invoice_pdf(file_bytes: bytes, filename: str, tc: float | None = None) -> dict[str, Any]:
-    """Procesa un recibo PDF mensual y actualiza el panel ejecutivo."""
-    tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
+def validate_document(filename: str, content: bytes) -> tuple[str, str]:
+    ext = Path(filename).suffix.lower()
+    mime = DOCUMENT_TYPES.get(ext)
+    if mime == "application/pdf" and content.startswith(b"%PDF-"):
+        return ext, mime
+    if mime in _IMAGE_FORMATS:
+        try:
+            with Image.open(io.BytesIO(content)) as image:
+                if image.format == _IMAGE_FORMATS[mime] and image.width * image.height <= 24_000_000:
+                    image.verify()
+                    return ext, mime
+        except (OSError, ValueError, Image.DecompressionBombError):
+            pass
+    raise InvalidDocument("El archivo debe ser un PDF, PNG, JPG o WEBP válido.")
 
-    # 1. Lectura estructurada del recibo
+
+def _number(raw: str) -> float:
+    if "." in raw and "," in raw:
+        decimal = "." if raw.rfind(".") > raw.rfind(",") else ","
+        raw = raw.replace("," if decimal == "." else ".", "").replace(decimal, ".")
+    elif "," in raw:
+        raw = raw.replace(",", "" if len(raw.rsplit(",", 1)[1]) == 3 else ".")
+    elif "." in raw and len(raw.rsplit(".", 1)[1]) == 3:
+        raw = raw.replace(".", "")
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("El recibo contiene un importe inválido.")
+    return value
+
+
+def _ocr(image: Image.Image) -> str:
+    image = ImageOps.exif_transpose(image)
+    image.thumbnail((2400, 2400))
+    stream = io.BytesIO()
+    image.convert("L").save(stream, format="PNG")
     try:
-        parsed = parse_kallpa_pdf(file_bytes, filename=filename)
-    except Exception as exc:
-        raise ValueError(
-            "El documento no corresponde a un recibo válido o no contiene los datos de facturación requeridos."
-        ) from exc
+        result = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "spa", "--psm", "6"],
+            input=stream.getvalue(), capture_output=True, timeout=20, check=True,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError) as exc:
+        raise ValueError("No se pudo leer el recibo escaneado. Intenta con un PDF que contenga texto.") from exc
+    return result.stdout.decode("utf-8", errors="replace")
 
-    # 2. Guardado atómico sin duplicar mes
-    with _INVOICE_LOCK:
-        invoices = [inv for inv in load_active_invoices() if inv["ym"] != parsed["ym"]]
-        invoices.append(parsed)
-        _save_active_invoices(invoices)
 
-    dashboard = get_dashboard_payload(tc=tc_val, month=parsed["ym"])
-    k = dashboard["current_kpis"]
-
-    # 3. Síntesis ejecutiva sin jerga técnica
-    agent_insight = (
-        f"Recibo de {parsed['label']} procesado: factura total de S/ {k['total_bill_pen']:,.2f}. "
-        f"El alza externa de tarifa explica S/ {k['efecto_mercado_pen']:,.2f} frente a abril pese a menor volumen consumido, "
-        f"y se detectaron S/ {k['desperdicio_total_pen']:,.2f}/mes en desperdicio recuperable dentro de la tienda."
+def _extract_generic(text: str) -> dict:
+    total = re.search(
+        rf"(?:total\s+a\s+pagar|importe\s+total|total\s+facturado|total\s+del\s+mes)\s*[:\-]?\s*{_CURRENCY}?\s*{_NUMBER}",
+        text, re.IGNORECASE,
     )
+    if total is None or _number(total[2]) <= 0:
+        raise ValueError("No se pudo identificar el total a pagar en el recibo.")
 
-    pipeline_steps = [
-        {
-            "stage": "Lectura de recibo",
-            "status": "done",
-            "detail": f"Archivo '{filename}' validado: {parsed['mes']} · Suministro {parsed['suministro']}.",
-        },
-        {
-            "stage": "Cruce por zonas",
-            "status": "done",
-            "detail": f"Consumo desagregado: {k['covered_pct']}% medido por área + {k['unmetered_pct']}% resto de sede.",
-        },
-        {
-            "stage": "Cálculo de ahorro",
-            "status": "done",
-            "detail": f"Impacto financiero y proyección a 30 días actualizados (multa por ventilación: S/ {parsed['reactiva_pen_con_igv']:,.2f}).",
-        },
-        {
-            "stage": "Diagnóstico listo",
-            "status": "done",
-            "detail": agent_insight,
-        },
-    ]
+    month = re.search(
+        r"(?:mes|per[ií]odo|facturaci[oó]n)\s*:?\s*([A-Za-z]+)(?:\s+de)?\s+(20\d{2})",
+        text, re.IGNORECASE,
+    )
+    numeric_month = re.search(r"(?:mes|per[ií]odo)\s*:?\s*(0?[1-9]|1[0-2])[/\-](20\d{2})\b", text, re.IGNORECASE)
+    now = datetime.now(timezone(timedelta(hours=-5)))
+    if month and month[1].lower() in MONTH_MAP:
+        mm, short = MONTH_MAP[month[1].lower()]
+        ym, label = f"{month[2]}-{mm}", f"{short} {month[2]}"
+    elif numeric_month:
+        mm = int(numeric_month[1])
+        ym, label = f"{numeric_month[2]}-{mm:02d}", f"{mm:02d}/{numeric_month[2]}"
+    else:
+        ym, label = now.strftime("%Y-%m"), now.strftime("%m/%Y")
 
+    energy = re.search(rf"{_NUMBER}\s*(MWh|kWh)\b", text, re.IGNORECASE)
+    reactive = re.search(rf"(?:cargo\s+(?:por\s+)?|energ[ií]a\s+)?reactiva\s*:\s*{_CURRENCY}\s*{_NUMBER}", text, re.IGNORECASE)
+    total_usd = _number(total[2]) if (total[1] or "").upper() in {"US$", "USD"} else 0.0
+    total_pen = 0.0 if total_usd else _number(total[2])
+    energy_kwh = _number(energy[1]) * (1000 if energy[2].lower() == "mwh" else 1) if energy else 0
+    payload = {"ym": ym, "label": label, "total_pen": total_pen, "total_usd": total_usd, "medidor_kwh": energy_kwh}
+    if reactive:
+        key = "reactive_usd" if reactive[1].upper() in {"US$", "USD"} else "reactiva_pen_con_igv"
+        payload[key] = _number(reactive[2])
+    return payload
+
+
+def parse_invoice(content: bytes, filename: str) -> tuple[dict, str, str]:
+    ext, mime = validate_document(filename, content)
+    if ext != ".pdf":
+        with Image.open(io.BytesIO(content)) as image:
+            return _extract_generic(_ocr(image)), ext, mime
+    try:
+        parsed = parse_kallpa_pdf(content)
+    except (ValueError, AttributeError, IndexError, PdfminerException):
+        parsed = None
+    if parsed and re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", parsed["ym"]):
+        # Conserva los campos de análisis. El PDF original queda como un archivo privado.
+        metrics = {key: value for key, value in parsed.items() if isinstance(value, (int, float))}
+        if not all(math.isfinite(value) for value in metrics.values()):
+            raise ValueError("El recibo contiene un importe inválido.")
+        return {**metrics, "ym": parsed["ym"], "label": parsed["label"]}, ext, mime
+    try:
+        with pdfplumber.open(io.BytesIO(content)) as pdf:
+            pages = pdf.pages[:4]
+            text = "\n".join(page.extract_text() or "" for page in pages)
+            try:
+                return _extract_generic(text), ext, mime
+            except ValueError:
+                if text.strip():
+                    raise
+            text = "\n".join(_ocr(page.to_image(resolution=130).original) for page in pages)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("No se pudo leer el PDF. Comprueba que el archivo sea válido.") from exc
+    return _extract_generic(text), ext, mime
+
+
+def invoice_record(owner: str, site_id: str, payload: dict, ext: str) -> dict:
     return {
-        "ingested_invoice": parsed,
-        "pipeline_steps": pipeline_steps,
-        "agent_insight": agent_insight,
-        "dashboard": dashboard,
+        "owner_id": owner, "site_id": site_id, "ym": payload["ym"], "payload": payload,
+        "asset_key": f"{owner}/{site_id}/bill-{uuid4().hex}{ext}",
     }
 
 
-def load_september_sample(tc: float | None = None) -> dict[str, Any]:
-    """Carga el recibo oficial de Setiembre para demostración ejecutiva en vivo."""
-    sep_path = settings.data_raw / "recibos" / "SET 2026 - Kallpa (Salaverry) (1).pdf"
-    if not sep_path.exists():
-        raise FileNotFoundError("No se encontró el recibo de muestra de Setiembre 2026.")
-    return ingest_invoice_pdf(sep_path.read_bytes(), filename=sep_path.name, tc=tc)
+def ingest_invoice_pdf(owner: str, site_id: str, file_bytes: bytes, filename: str, tc: float) -> dict:
+    from app.services.analytics import get_dashboard_payload
 
-
-def reset_demo_invoices(tc: float | None = None) -> dict[str, Any]:
-    """Restaura la vista inicial de 5 meses (Abril-Agosto 2026) y limpia sedes/aprobaciones de prueba."""
-    seed_path = settings.data_bronze / "invoices_seed_5m.json"
-    active_path = settings.data_gold / "invoices_active.json"
-    with _INVOICE_LOCK:
-        tmp_path = active_path.with_suffix(".tmp")
-        shutil.copyfile(seed_path, tmp_path)
-        Path(tmp_path).replace(active_path)
-    reset_custom_state()
-    return get_dashboard_payload(tc=tc, month="2026-08")
+    storage.get_site(owner, site_id)
+    payload, ext, mime = parse_invoice(file_bytes, filename)
+    invoice = invoice_record(owner, site_id, payload, ext)
+    key = invoice["asset_key"]
+    storage.put_asset(key, file_bytes, mime)
+    try:
+        old_key = storage.put_invoice(invoice)
+    except (SiteNotFound, APIError, OSError):
+        storage.discard_replaced_asset(key)
+        raise
+    if old_key:
+        storage.discard_replaced_asset(old_key)
+    dashboard = get_dashboard_payload(tc=tc, month=payload["ym"], site_id=site_id, owner_id=owner)
+    total = dashboard["current_kpis"]["total_bill_pen"]
+    insight = f"Recibo de {payload['label']} procesado. El total registrado es S/ {total:,.2f}."
+    return {
+        "ingested_invoice": {key: payload[key] for key in ("ym", "label", "total_usd", "total_pen")},
+        "pipeline_steps": [
+            {"stage": stage, "status": "done", "detail": detail}
+            for stage, detail in (
+                ("Lectura de recibo", "Período e importe registrados."),
+                ("Cruce por zonas", "Distribución de referencia por área actualizada."),
+                ("Cálculo de ahorro", "Oportunidades del período recalculadas."),
+                ("Diagnóstico listo", insight),
+            )
+        ],
+        "agent_insight": insight, "dashboard": dashboard,
+    }
