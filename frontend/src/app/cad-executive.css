@@ -1,0 +1,63 @@
+.cad-audit dl { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-top: 19px; }
+.cad-audit dl > div { padding: 11px 14px; border-block-start: 1px solid var(--rule); background: #f6f8f3; min-width: 0; }
+.cad-audit dt, .cad-audit dd + small { color: var(--quiet); font-size: .8125rem; }
+.cad-audit dd { font-size: 1.375rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cad-explorer { display: grid; grid-template-columns: minmax(113px, .23fr) minmax(0, 1fr); gap: 21px; }
+.cad-levels { height: fit-content; max-height: 540px; overflow: auto; padding: 10px; border-radius: 9px; background: #f3f6f0; }
+.cad-levels strong { display: flex; gap: 6px; align-items: center; padding: 5px 6px 9px; font-size: .875rem; }
+.cad-levels button { display: block; width: 100%; text-align: left; padding: 6px 8px; font-size: .875rem; border-radius: 6px; }
+.cad-levels button:hover, .cad-lines button:hover { background: #eef5eb; }
+.cad-levels button[aria-pressed=true], .cad-lines button[aria-pressed=true] { background: #e2eee2; color: #184e37; font-weight: 650; }
+.cad-level-content, .cad-map-column { min-width: 0; }
+.cad-split { display: grid; grid-template-columns: minmax(142px,.32fr) minmax(0,1fr); gap: 14px; margin-top: 16px; }
+.cad-lines { min-width: 0; }
+.cad-lines h3 { font-size: .9375rem; font-weight: 650; }
+.cad-lines button {
+  display: grid; width: 100%; text-align: left; gap: 1px; padding: 8px 9px; margin-top: 6px;
+  background: #fff; border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere;
+}
+.cad-lines small, .cad-lines span, .cad-lines strong { font-size: .8125rem; }
+.cad-lines span { color: #32604b; }
+.cad-plan { padding: 11px; border-radius: 10px; border: 1px solid var(--rule); background: #f1f6ee; }
+.cad-plan figcaption { padding: 4px 8px; }
+.cad-plan figcaption small { display: block; }
+.cad-plan > svg { width: 100%; height: auto; display: block; }
+.cad-wire { fill: none; stroke: #8aa898; stroke-width: 1.5; }
+.cad-wire.active { stroke: #a05a2b; stroke-width: 2.6; }
+.cad-room { fill: #fbfdf8; stroke: #adc4b4; stroke-width: 1.5; }
+.cad-room.active { fill: #fff6e6; stroke: #a05a2b; stroke-width: 2; }
+.cad-board-label { fill: #fff; font-size: 17px; font-weight: 650; }
+.cad-room-label,.cad-device-label { fill: #233d32; font-weight: 650; font-size: 16px; }
+.cad-device-label { font-size: 14px; }
+.cad-device-spend { fill: #435f51; font-size: 12px; }
+.cad-device rect { fill: transparent; }
+.cad-device.active rect { fill: #f5e8d1; }
+.cad-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 3px 8px; font-size: .75rem; }
+.cad-legend li { display: inline-flex; align-items: center; gap: 3px; }
+.cad-legend svg { flex: none; }
+.cad-impact {
+  display: flex; align-items: flex-start; gap: 10px; padding: 13px; margin-bottom: 12px;
+  border-radius: 9px; background: #f9efe1; color: #694521; border: 1px solid #e5d1b8;
+}
+.cad-impact > svg { flex: none; margin-top: 2px; }
+.cad-impact h3 { font-weight: 650; }
+.cad-impact ul { margin: 6px 0 0 18px; list-style: disc; font-size: .875rem; }
+.cad-review > ul { margin-top: 15px; }
+.cad-review > ul > li { padding-block: 10px; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.cad-review-row,.cad-pagination { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 9px; align-items: start; }
+.cad-review-form { display: flex; align-items: end; gap: 9px; flex-wrap: wrap; margin-top: 12px; }
+.cad-review-form label { display: grid; gap: 3px; font-size: .8125rem; }
+.cad-review-form select,.cad-review-form input { border: 1px solid var(--rule); border-radius: 7px; padding: 6px 8px; max-width: 230px; }
+.cad-pagination { font-size: .8125rem; align-items: center; border-top: 1px solid var(--rule); padding-top: 10px; }
+.cad-pagination button:disabled { opacity: .6; cursor: default; }
+@media (max-width: 940px) {
+  .cad-explorer { grid-template-columns: minmax(0,1fr); gap: 13px; }
+  .cad-levels { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .cad-levels button { width: auto; }
+}
+@media (max-width: 650px) {
+  .cad-audit dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .cad-split { grid-template-columns: minmax(0,1fr); }
+  .cad-lines { max-height: 264px; overflow: auto; padding: 2px 4px 7px; }
+  .cad-plan { padding-inline: 5px; }
+}

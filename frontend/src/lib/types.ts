@@ -366,10 +366,85 @@ export interface LocatedEquipment {
   source: string;
 }
 
+export type CadCategory = "climatizacion" | "iluminacion" | "emergencia" | "tomas" | "fuerza" | "seguridad" | "reserva";
+
+export interface CadBoard {
+  id: string;
+  codigo: string;
+  nombre: string;
+}
+
+export interface CadArea {
+  id: string;
+  nombre: string;
+  ambiente: string | null;
+  categoria: CadCategory | null;
+  meter_code: string | null;
+  manual: boolean;
+}
+
+export interface CadFloor {
+  id: string;
+  nombre: string;
+  orden: number;
+  tableros: CadBoard[];
+  areas: CadArea[];
+}
+
+export interface CadConnection {
+  id: string;
+  tablero_id: string;
+  tablero_destino_id: string | null;
+  codigo: string;
+  nombre: string;
+  categoria: CadCategory | null;
+  areas_ids: string[];
+  pisos_ids: string[];
+  meter_code: string | null;
+  contexto?: string;
+}
+
+export interface CadAssignment {
+  piso_id: string | null;
+  tablero_id: string | null;
+  piso_nombre: string | null;
+}
+
+export interface CadReview {
+  id: string;
+  texto: string;
+  motivo: string;
+  codigo: string | null;
+  tablero_id: string | null;
+  coordenadas: { x: number | null; y: number | null };
+  asignacion?: CadAssignment;
+}
+
+export interface CadExecutive {
+  resumen_gerencial: { titulo: string; descripcion: string; contexto?: string; redaccion: "local" | "gemini" };
+  pisos: CadFloor[];
+  tableros: CadBoard[];
+  conexiones_identificadas: CadConnection[];
+  por_revisar: CadReview[];
+  metricas_auditoria: {
+    total_tableros: number;
+    circuitos_activos: number;
+    circuitos_reserva: number;
+    conexiones: number;
+    por_revisar: number;
+    revisados: number;
+    porcentaje_identificadas: number | null;
+    porcentaje_por_revisar: number | null;
+    textos_extraidos: number;
+    islas: number;
+  };
+}
+
 export interface SiteUnifilar {
   format: "dwg" | "dxf";
   partial?: boolean;
   inventory?: LocatedEquipment[];
+  executive?: CadExecutive;
   boards: { id: string; code: string; name: string; use?: string | null; evidence: UnifilarEvidence }[];
   outlets: {
     id: string;

@@ -1,6 +1,8 @@
 import type {
   ActionToggleResponse,
   AuthSession,
+  CadAssignment,
+  CadExecutive,
   ChatResponse,
   DashboardPayload,
   IotStatus,
@@ -256,6 +258,11 @@ export async function onboardSiteStream(formData: FormData, onProgress: (event: 
 
 export function fetchSiteCircuits(siteId: string, signal?: AbortSignal): Promise<SiteCatalog> {
   return request<SiteCatalog>(`/api/sites/${encodeURIComponent(siteId)}/circuits`, { signal });
+}
+
+export function assignCadElement(siteId: string, elementId: string, assignment: CadAssignment) {
+  return request<CadExecutive>(`/api/sites/${encodeURIComponent(siteId)}/cad/review/${encodeURIComponent(elementId)}`,
+    jsonBody(assignment));
 }
 
 export function fetchIotStatus(siteId: string, signal?: AbortSignal): Promise<IotStatus> {

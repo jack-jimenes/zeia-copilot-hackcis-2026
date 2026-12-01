@@ -3,6 +3,7 @@ import { Box, Droplets, Fan, Lightbulb, Plug, Snowflake } from "lucide-react";
 import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, unavailableSpend } from "@/lib/infrastructure";
 import type { DashboardPayload, LocatedEquipment, SiteUnifilar } from "@/lib/types";
 import { SingleLineExplorer } from "./SingleLineExplorer";
+import { ExecutiveInfrastructure } from "./ExecutiveInfrastructure";
 
 const icons = {
   climatizacion: Snowflake, refrigeracion: Snowflake, iluminacion: Lightbulb,
@@ -98,6 +99,10 @@ function InventoryExplorer({ items, data }: { items: LocatedEquipment[]; data: D
 
 export function CadInfrastructure({ topology, data }: { topology: SiteUnifilar; data: DashboardPayload }) {
   const [view, setView] = useState<"floors" | "distribution">(topology.inventory?.length ? "floors" : "distribution");
+  if (topology.executive) return <div className="space-y-4">
+    <InfrastructureBill data={data}/>
+    <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data}/>
+  </div>;
   return <div className="space-y-4">
     <InfrastructureBill data={data}/>
     <div className="unifilar-filter inventory-switch" role="group" aria-label="Vista de infraestructura">

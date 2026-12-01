@@ -525,6 +525,97 @@ def test_cad_floor_inventory_is_available_for_existing_sites(client, manager):
     assert json.loads(storage.get_asset(key))["inventory"] == inventory
 
 
+def test_executive_cad_recovers_vertical_columns_and_saves_review(client, manager):
+    import gzip
+    import ezdxf
+
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    nested = doc.blocks.new("Subbloque")
+    nested.add_attdef("USO", insert=(0, 0), dxfattribs={"height": 2})
+    wrapper = doc.blocks.new("Envolvente")
+    wrapper.add_blockref("Subbloque", (5, 0), dxfattribs={"rotation": 90}).add_auto_attribs({"USO": "Atributo interno"})
+    model.add_blockref("Envolvente", (100, 100), dxfattribs={"rotation": 90})
+    orphan = doc.blocks.new("Definición no insertada")
+    orphan.add_text("Texto conservado en la definición")
+    model.add_text("TG-01", dxfattribs={"insert": (16, 19), "height": 2})
+    model.add_text("PISO 1", dxfattribs={"insert": (0, 22), "height": 2})
+    model.add_text("TOMAS: ZONA SIN ASIGNAR", dxfattribs={"insert": (220, 210), "height": 2})
+    for x, code, load in ((10, "1", "TOMAS: OFICINAS PISO 1"), (25, "2", "RESERVA")):
+        for y, value, rotation in ((0, load, 90), (3, "2.5 mm2", 0), (7, code, 0), (13, "2x25A", 0)):
+            model.add_text(value, dxfattribs={"insert": (x, y), "height": 2, "rotation": rotation, "color": 3})
+    for y, value, rotation in ((0, "BOMBA EN SOTANO", 90), (2, "4mm2", 0), (70, "3", 0),
+                               (79, "3X16A", 0), (85, "C3-ST3", 0), (130, "TD-ST3", 0)):
+        model.add_text(value, dxfattribs={"insert": (400, y), "height": 2, "rotation": rotation})
+    output = io.StringIO()
+    doc.write(output)
+    response = register_plan(client, manager[1], output.getvalue().encode("utf-8"), "ejemplo.dxf")
+    assert response.status_code == 200, response.text
+    site = response.json()["site"]["site_id"]
+    catalog_url = f"/api/sites/{site}/circuits"
+    document = client.get(catalog_url, headers=manager[1]).json()["unifilar"]["executive"]
+    links = {row["codigo"]: row for row in document["conexiones_identificadas"]}
+    assert links["C-1"]["areas_ids"] and links["C-1"]["categoria"] == "tomas"
+    assert links["C-2"]["categoria"] == "reserva"
+    assert links["C-3"]["datos_tecnicos"]["calibre"]["texto"] == "4mm2"
+    assert links["C-3"]["pisos_ids"] == ["nivel:-1"]
+    assert document["metricas_auditoria"]["circuitos_reserva"] == 1
+    evidence_url = f"/api/sites/{site}/cad/evidence"
+    evidence = json.loads(gzip.decompress(client.get(evidence_url, headers=manager[1]).content))
+    inherited = next(row for row in evidence["textos"] if row["text"] == "Atributo interno" and not row["definition"])
+    assert inherited["inserted_through"] and inherited["x"] == pytest.approx(100) and inherited["y"] == pytest.approx(105)
+    assert any(row["rotation"] == 90 and row["color"] == 3 for row in evidence["textos"])
+    assert any(row["definition"] and "Texto conservado" in row["text"] for row in evidence["textos"])
+    assert evidence["islas"]
+    assert client.get(evidence_url).status_code == 401
+
+    item = next(row for row in document["por_revisar"] if "ZONA SIN ASIGNAR" in row["texto"])
+    assert item["coordenadas"]["x"] == 220
+    review_url = f"/api/sites/{site}/cad/review/{item['id']}"
+    rejected = client.post(review_url, headers=manager[1], json={"piso_id": "nivel:90"})
+    assert rejected.status_code == 422
+    saved = client.post(review_url, headers=manager[1], json={"piso_id": "nivel:1", "tablero_id": links["C-1"]["tablero_id"]})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["metricas_auditoria"]["revisados"] == 1
+    persistent = client.get(catalog_url, headers=manager[1]).json()["unifilar"]["executive"]
+    assert any(area["manual"] for floor in persistent["pisos"] if floor["id"] == "nivel:1" for area in floor["areas"])
+    assert persistent["conexiones_identificadas"] == document["conexiones_identificadas"]
+
+
+def test_executive_translation_only_receives_aggregate_categories(monkeypatch):
+    from types import SimpleNamespace
+    from google import genai
+    from app.services import cad_translation
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def generate_content(self, *, model, contents, config):
+            assert json.loads(contents) == [{"tipo": "tablero", "grupos_con_ese_perfil": 1,
+                                             "conteo_por_uso": {"seguridad": 1}}]
+            assert config.response_mime_type == "application/json"
+            assert config.response_json_schema
+            return SimpleNamespace(text=json.dumps({
+                "resumen": "El plano declara circuitos de comunicaciones.",
+                "categorias": [{"categoria": "seguridad", "impacto": "Apoya la continuidad de las comunicaciones."}],
+            }))
+
+    monkeypatch.setattr(cad_translation.settings, "GEMINI_API_KEY", "prueba")
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    document = {"resumen_gerencial": {}, "conexiones_identificadas": [{"categoria": "seguridad", "areas_ids": ["local"]}]}
+    islands = [{"tipo": "tablero", "rows": [SimpleNamespace(text="RACK DE COMUNICACIONES — Identificador privado", x=9)]}]
+    cad_translation.apply_manager_copy(document, islands)
+    assert document["resumen_gerencial"]["redaccion"] == "gemini"
+    assert document["conexiones_identificadas"][0]["areas_ids"] == ["local"]
+
+
 def test_rotated_plan_catalogue_and_stream_progress(client, manager):
     result = register_plan(client, manager[1], stream=True)
     assert result.status_code == 200 and result.headers["content-type"].startswith("text/event-stream")

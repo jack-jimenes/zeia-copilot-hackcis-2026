@@ -15,6 +15,7 @@ supabase==2.34.1
 PyJWT==2.15.1
 Pillow==13.0.0
 ezdxf>=1.4,<2
+scikit-learn>=1.6,<2
 shapely>=2.0,<3
 pypdfium2==5.15.2
 pytesseract==0.3.13

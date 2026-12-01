@@ -81,6 +81,7 @@ alter table public.sites add column if not exists data_status text not null defa
 alter table public.sites add column if not exists history_summary jsonb not null default '{}'::jsonb;
 alter table public.sites add column if not exists history_write_id uuid;
 alter table public.sites add column if not exists history_write_until timestamptz;
+alter table public.sites add column if not exists cad_review_assignments jsonb not null default '{}'::jsonb;
 alter table public.site_floors add column if not exists floor_number integer check (floor_number between 1 and 8);
 alter table public.site_floors add column if not exists image_storage_path text;
 alter table public.site_floors add column if not exists metrics jsonb not null default '{}'::jsonb;
@@ -104,6 +105,19 @@ revoke all on public.users, public.sites, public.site_floors, public.circuit_cat
 grant select, insert on public.users to service_role;
 grant select, insert, update, delete on public.sites, public.site_floors, public.circuit_catalog,
     public.invoices, public.approved_actions, public.iot_live_state to service_role;
+
+create or replace function public.zeia_assign_cad_element(
+    p_owner uuid, p_site uuid, p_element text, p_assignment jsonb
+) returns boolean language plpgsql security invoker set search_path = '' as $$
+begin
+    update public.sites
+       set cad_review_assignments = cad_review_assignments || jsonb_build_object(p_element, p_assignment)
+     where owner_id = p_owner and site_id = p_site and not deleting;
+    return found;
+end;
+$$;
+revoke all on function public.zeia_assign_cad_element(uuid, uuid, text, jsonb) from public, anon, authenticated;
+grant execute on function public.zeia_assign_cad_element(uuid, uuid, text, jsonb) to service_role;
 
 create or replace function public.zeia_create_site(
     p_owner uuid, p_site uuid, p_name text, p_archetype text,

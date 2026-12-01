@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_IMAGE_MODEL: str = "gemini-3.1-flash-image"
     FLOORPLAN_IMAGE_MODE: Literal["auto", "svg"] = "auto"
+    CAD_CLUSTER_EPS: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    CAD_COLUMN_TOLERANCE: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""

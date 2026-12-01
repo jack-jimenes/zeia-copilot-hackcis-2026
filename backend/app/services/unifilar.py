@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import math
+import gzip
+import json
 import re
 import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
@@ -19,6 +22,9 @@ from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
 from app.services.cad_inventory import collect_inventory
+from app.services.cad_executive import build_executive
+from app.services.cad_extraction import archive, extract_text, segment
+from app.services.cad_translation import apply_manager_copy
 from app.services.plan_extractor import _CLASSIFIERS, _plain, normalize_code
 
 CAD_TYPES = {".dwg": "application/acad", ".dxf": "application/dxf"}
@@ -62,6 +68,10 @@ def asset_key(owner: str, site: str) -> str:
     return f"{owner}/{site}/unifilar.json"
 
 
+def evidence_key(owner: str, site: str) -> str:
+    return f"{owner}/{site}/cad-evidence.json.gz"
+
+
 def _main_board(label: Label) -> bool:
     return _plain(label.code).startswith("tablero general") or normalize_code(label.code).startswith("tg")
 
@@ -76,12 +86,19 @@ def _convert(folder: Path, content: bytes) -> Path:
     if not re.fullmatch(rb"AC10\d{2}", content[:6]):
         raise ValueError("El archivo no tiene una cabecera DWG válida.")
     executable = shutil.which("dwg2dxf", path=str(Path(sys.executable).parent)) or shutil.which("dwg2dxf")
-    if not executable:
-        raise ValueError("Este servidor requiere LibreDWG para abrir archivos DWG. Puedes subir un DXF.")
+    oda = shutil.which("ODAFileConverter") if not executable else None
+    if not executable and not oda:
+        raise ValueError("Este servidor requiere LibreDWG u ODA File Converter para abrir archivos DWG. Puedes subir un DXF.")
     source, target = folder / "plano.dwg", folder / "plano.dxf"
     source.write_bytes(content)
     try:
-        subprocess.run([executable, "-o", str(target), str(source)], cwd=folder,
+        command = [executable, "-o", str(target), str(source)]
+        if oda:
+            output = folder / "dxf"
+            output.mkdir()
+            target = output / "plano.dxf"
+            command = [oda, str(folder), str(output), "ACAD2018", "DXF", "0", "1", "plano.dwg"]
+        subprocess.run(command, cwd=folder,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=25)
         if not 0 < target.stat().st_size <= 50 * 1024 * 1024:
             raise ValueError("El DXF generado supera el tamaño admitido.")
@@ -364,7 +381,7 @@ def _resolve(labels: list[Label], segments: list[LineString]) -> list[tuple[Labe
     return [(outlet, source, target) for outlet, (source, target) in result.items()]
 
 
-def import_unifilar(content: bytes, extension: str) -> tuple[dict, list[dict]]:
+def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[bytes], None] | None = None) -> tuple[dict, list[dict]]:
     with TemporaryDirectory(prefix="zeia-cad-") as tmp:
         path = Path(tmp) / "plano.dxf"
         if extension == ".dwg":
@@ -454,4 +471,11 @@ def import_unifilar(content: bytes, extension: str) -> tuple[dict, list[dict]]:
                          "floor_number": 1, "equipment_type": equipment,
                          "area_id": equipment if equipment not in {"refrigeracion", "bombeo"} else "servicios"})
     topology["inventory"] = collect_inventory(inventory_cells, descriptions, topology["outlets"])
+    rows = extract_text(doc)
+    islands = segment(rows, _BOARD)
+    executive = build_executive(topology, rows, islands, _BOARD)
+    if save_evidence:
+        save_evidence(gzip.compress(json.dumps(archive(doc, rows, islands), ensure_ascii=False).encode("utf-8"), compresslevel=3))
+    apply_manager_copy(executive, islands)
+    topology["executive"] = executive
     return topology, circuits

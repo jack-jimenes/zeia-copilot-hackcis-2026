@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
+from postgrest.exceptions import APIError
 from starlette.concurrency import run_in_threadpool
 from storage3.exceptions import StorageApiError
 
@@ -21,16 +22,19 @@ from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
 from app.services import auth
 from app.services.analytics import get_dashboard_payload, get_portfolio_summary, public_floor
+from app.services.cad_executive import UNKNOWN_FLOOR, apply_assignments
+from app.services.cad_extraction import stable_id
 from app.services.custom_sites import onboard_new_site, onboard_site_events
 from app.services.history_ingest import ingest_history_csv
 from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
 from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
 from app.services.simulator import run_simulation
-from app.services.unifilar import CAD_TYPES, asset_key, import_unifilar
+from app.services.unifilar import CAD_TYPES, asset_key, evidence_key, import_unifilar
 from app.services.storage import OlderIotBlock, SiteBusy, SiteNotFound, storage
 from app.services.voice import generate_executive_briefing, stream_briefing_audio
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_CAD_BYTES = 25 * 1024 * 1024
 app = FastAPI(title="FisiOps · Zeia Copilot API", version="2.0.0")
 logger = logging.getLogger(__name__)
 
@@ -76,6 +80,12 @@ class SimulateRequest(SiteRequest):
 
 class ChatRequest(SiteRequest):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
+
+
+class CadAssignment(BaseModel):
+    piso_id: str | None = Field(default=None, max_length=80)
+    tablero_id: str | None = Field(default=None, max_length=80)
+    piso_nombre: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=65)] | None = None
 
 
 class ActionToggleRequest(BaseModel):
@@ -204,10 +214,10 @@ def api_voice_briefing_stream(user: CurrentUser, tc: float = Query(default=3.75,
     )
 
 
-async def _read_upload(file: UploadFile, kind: str) -> bytes:
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, detail=f"{kind} supera el límite permitido de 5 MB.")
+async def _read_upload(file: UploadFile, kind: str, limit: int = MAX_UPLOAD_BYTES) -> bytes:
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(413, detail=f"{kind} supera el límite permitido de {limit // (1024 * 1024)} MB.")
     return content
 
 
@@ -228,7 +238,8 @@ async def _onboard_args(user: CurrentUser, site_name: str = Form(..., min_length
                         plan_file: UploadFile | None = File(default=None), tc: float = Form(default=3.75, gt=0, le=15)) -> tuple:
     plan_name = (plan_file.filename or "") if plan_file else None
     bill = await _read_upload(bill_file, "El recibo")
-    plan = await _read_upload(plan_file, "El plano") if plan_file else None
+    limit = MAX_CAD_BYTES if Path(plan_name or "").suffix.lower() in CAD_TYPES else MAX_UPLOAD_BYTES
+    plan = await _read_upload(plan_file, "El plano", limit) if plan_file else None
     return user["id"], site_name, archetype, bill, bill_file.filename or "", plan, plan_name, tc
 
 
@@ -254,6 +265,33 @@ async def api_onboard_site_stream(args: Annotated[tuple, Depends(_onboard_args)]
     return StreamingResponse(events(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
 
+def _cad_topology(owner: str, site: str, record: dict) -> dict:
+    key = asset_key(owner, site)
+    asset = storage.get_asset(key)
+    if record.get("plan_type") not in CAD_TYPES.values() or asset is None:
+        raise HTTPException(404, detail="El mapa del unifilar no está disponible.")
+    topology = json.loads(asset)
+    if "inventory" not in topology or "executive" not in topology:
+        try:
+            plan = storage.get_asset(record["plan_key"])
+            if plan:
+                archives = []
+                refreshed, _ = import_unifilar(plan, Path(record["plan_key"]).suffix, save_evidence=archives.append)
+                storage.put_asset(evidence_key(owner, site), archives[0], "application/gzip", overwrite=True)
+                storage.put_asset(key, json.dumps(refreshed, ensure_ascii=False).encode("utf-8"),
+                                  "application/json", overwrite=True)
+                topology = refreshed
+                try:
+                    storage.get_site(owner, site)
+                except SiteNotFound:
+                    storage.discard_replaced_asset(key)
+                    storage.discard_replaced_asset(evidence_key(owner, site))
+                    raise
+        except (ValueError, OSError, StorageApiError):
+            logger.warning("No se pudo actualizar el análisis de un plano existente.")
+    return topology
+
+
 @app.get("/api/sites/{site_id}/circuits")
 def api_site_circuits(site_id: UUID, user: CurrentUser) -> dict:
     owner, site = user["id"], str(site_id)
@@ -262,28 +300,55 @@ def api_site_circuits(site_id: UUID, user: CurrentUser) -> dict:
     result = {"site_id": site, "floors": [public_floor(row, site) for row in storage.floors(owner, site) if row.get("floor_number")],
               "circuits": [{key: row[key] for key in fields} for row in storage.circuits(owner, site)]}
     if record.get("plan_type") in CAD_TYPES.values():
-        key = asset_key(owner, site)
-        asset = storage.get_asset(key)
-        if asset is None:
-            raise HTTPException(404, detail="El mapa del unifilar no está disponible.")
-        topology = json.loads(asset)
-        if "inventory" not in topology:
-            try:
-                plan = storage.get_asset(record["plan_key"])
-                if plan:
-                    refreshed, _ = import_unifilar(plan, Path(record["plan_key"]).suffix)
-                    topology["inventory"] = refreshed["inventory"]
-                    storage.put_asset(key, json.dumps(topology, ensure_ascii=False).encode("utf-8"),
-                                      "application/json", overwrite=True)
-                    try:
-                        storage.get_site(owner, site)
-                    except SiteNotFound:
-                        storage.discard_replaced_asset(key)
-                        raise
-            except (ValueError, OSError, StorageApiError):
-                logger.warning("No se pudo actualizar el inventario de un plano existente.")
+        topology = _cad_topology(owner, site, record)
+        if "executive" in topology:
+            topology["executive"] = apply_assignments(topology["executive"], record.get("cad_review_assignments", {}))
         result["unifilar"] = topology
     return result
+
+
+@app.post("/api/sites/{site_id}/cad/review/{element_id}")
+def api_assign_cad_review(site_id: UUID, element_id: str, request: CadAssignment, user: CurrentUser) -> dict:
+    owner, site = user["id"], str(site_id)
+    record = storage.get_site(owner, site)
+    base = _cad_topology(owner, site, record).get("executive")
+    if not base or not any(item["id"] == element_id for item in base["por_revisar"]):
+        raise HTTPException(404, detail="No encontramos el elemento por revisar.")
+    document = apply_assignments(base, record.get("cad_review_assignments", {}))
+    floors = {floor["id"]: floor for floor in document["pisos"]}
+    floor, board, floor_name = request.piso_id, request.tablero_id, request.piso_nombre
+    if floor and (floor_name or floor == UNKNOWN_FLOOR or floor not in floors):
+        raise HTTPException(422, detail="Selecciona un piso válido o escribe un nombre nuevo.")
+    if board and not any(item["id"] == board for item in document["tableros"]):
+        raise HTTPException(422, detail="Selecciona un tablero de esta sede.")
+    if floor_name:
+        floor = next((id for id, item in floors.items() if item["nombre"].casefold() == floor_name.casefold()), None)
+        floor = floor or f"manual:{stable_id(floor_name.casefold())}"
+    if not floor and not board:
+        raise HTTPException(422, detail="Indica un piso o un tablero.")
+    if floor and floor.startswith("manual:") and not floor_name:
+        floor_name = floors[floor]["nombre"]
+    try:
+        storage.assign_cad_element(owner, site, element_id, {"piso_id": floor, "piso_nombre": floor_name, "tablero_id": board})
+    except APIError as exc:
+        if exc.code not in {"PGRST202", "42883"}:
+            raise
+        raise HTTPException(503, detail="Aplica el esquema de Supabase actualizado para habilitar la revisión manual.") from exc
+    saved = storage.get_site(owner, site)
+    return apply_assignments(base, saved["cad_review_assignments"])
+
+
+@app.get("/api/sites/{site_id}/cad/evidence")
+def api_cad_evidence(site_id: UUID, user: CurrentUser) -> Response:
+    owner, site = user["id"], str(site_id)
+    record = storage.get_site(owner, site)
+    _cad_topology(owner, site, record)
+    evidence = storage.get_asset(evidence_key(owner, site))
+    if evidence is None:
+        raise HTTPException(404, detail="El archivo de auditoría CAD no está disponible.")
+    return Response(evidence, media_type="application/gzip",
+                    headers={"Content-Disposition": 'attachment; filename="evidencia-cad.json.gz"',
+                             "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/sites/{site_id}/floors/{floor_number}/image")

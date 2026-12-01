@@ -7,6 +7,7 @@ import type { DashboardPayload, OnboardProgress, PipelineStep } from "@/lib/type
 
 export type UploadTab = "monthly" | "onboard" | "history";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_CAD_BYTES = 25 * 1024 * 1024;
 
 interface PdfUploadModalProps {
   open: boolean;
@@ -106,8 +107,9 @@ export function PdfUploadModal({
       return;
     }
     if (processing) return;
-    if (billFile.size > MAX_UPLOAD_BYTES || (planFile && planFile.size > MAX_UPLOAD_BYTES)) {
-      setError("El recibo y el plano pueden pesar hasta 5 MB cada uno.");
+    const cad = /\.(dwg|dxf)$/i.test(planFile?.name ?? "");
+    if (billFile.size > MAX_UPLOAD_BYTES || (planFile && planFile.size > (cad ? MAX_CAD_BYTES : MAX_UPLOAD_BYTES))) {
+      setError("El recibo admite hasta 5 MB. El plano admite 25 MB en DWG o DXF y 5 MB en PDF o imagen.");
       return;
     }
     setProgress({ progress: 0, message: "Preparando los archivos..." });

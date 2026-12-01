@@ -16,7 +16,7 @@ from app.services.floorplan_generator import generate_and_store_floor_plans
 from app.services.pdf_ingest import invoice_record, parse_invoice, validate_document
 from app.services.plan_extractor import extract_plan_structure
 from app.services.storage import storage
-from app.services.unifilar import CAD_TYPES, asset_key, import_unifilar
+from app.services.unifilar import CAD_TYPES, asset_key, evidence_key, import_unifilar
 
 _STATE_LOCK = threading.Lock()
 CUSTOM_SITES_PATH = settings.data_gold / "custom_sites.json"
@@ -90,9 +90,10 @@ def onboard_site_events(
     plan_key = plan_type = topology_key = None
     extension = Path(plan_filename or "").suffix.lower()
     topology = None
+    cad_archives = []
     if extension in CAD_TYPES:
         yield {"type": "progress", "progress": 45, "message": "Leyendo tableros y salidas del unifilar…"}
-        topology, circuits = import_unifilar(plan_bytes or b"", extension)
+        topology, circuits = import_unifilar(plan_bytes or b"", extension, save_evidence=cad_archives.append)
         plan_type = CAD_TYPES[extension]
         plan_key = f"{owner}/{site_id}/plan{extension}"
         topology_key = asset_key(owner, site_id)
@@ -111,6 +112,8 @@ def onboard_site_events(
     invoice = invoice_record(owner, site_id, payload, bill_ext)
     bill_key = invoice["asset_key"]
     keys = [bill_key, plan_key, topology_key]
+    archive_key = evidence_key(owner, site_id) if cad_archives else None
+    keys.append(archive_key)
     saved_floors = []
     cleanup = True
     try:
@@ -118,6 +121,8 @@ def onboard_site_events(
             yield {"type": "progress", "progress": 80, "message": "Guardando el mapa de infraestructura…"}
             saved_floors = floors
             storage.put_asset(topology_key, json.dumps(topology, ensure_ascii=False).encode("utf-8"), "application/json")
+            if archive_key:
+                storage.put_asset(archive_key, cad_archives[0], "application/gzip")
         else:
             plans = generate_and_store_floor_plans(owner, site_id, floors, circuits)
             for i in range(len(floors)):

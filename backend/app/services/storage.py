@@ -149,6 +149,22 @@ class Storage:
             state["circuit_catalog"].extend({**circuit, **scope} for circuit in circuits)
             self._write(state)
 
+    def assign_cad_element(self, owner: str, site_id: str, element: str, assignment: dict) -> None:
+        if self.client:
+            result = self.client.rpc("zeia_assign_cad_element", {
+                "p_owner": owner, "p_site": site_id, "p_element": element, "p_assignment": assignment,
+            }).execute().data
+            if not result:
+                raise SiteNotFound
+            return
+        with self.lock:
+            state = self._read()
+            site = next((row for row in state["sites"] if self._matches(row, owner, site_id) and not row["deleting"]), None)
+            if site is None:
+                raise SiteNotFound
+            site.setdefault("cad_review_assignments", {})[element] = assignment
+            self._write(state)
+
     def floors(self, owner: str, site_id: str) -> list[dict]:
         if self.client:
             return self._scoped("site_floors", owner, site_id).order("floor_number").execute().data
