@@ -23,11 +23,12 @@ from shapely.strtree import STRtree
 
 from app.services.cad_inventory import collect_inventory
 from app.services.cad_executive import build_executive
-from app.services.cad_extraction import archive, extract_text, segment
+from app.services.cad_extraction import archive, extract_text, is_note, segment
 from app.services.cad_translation import apply_manager_copy
 from app.services.plan_extractor import _CLASSIFIERS, _plain, normalize_code
 
 CAD_TYPES = {".dwg": "application/acad", ".dxf": "application/dxf"}
+CAD_ANALYSIS_VERSION = 2
 MAX_SEGMENTS = 100_000
 MAX_LABELS = 1_200
 MAX_ENTITIES = 180_000
@@ -43,7 +44,10 @@ _LOAD_START = re.compile(
     r"ASCENSOR|CARGADOR|RESISTENCIA|RESERVA\b)", re.I,
 )
 _FEED_HEADER = re.compile(r"^alimentador(?:\s+n[°ºo.]*)?$", re.I)
-_FEED_CELL = re.compile(r"^(?:[1-9]\d{0,2}|[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)+)$", re.I)
+_FEED_CELL = re.compile(r"^(?:[1-9]\d{0,2}E?|[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)+)$", re.I)
+_NUMBERED_FEED = re.compile(r"([1-9]\d{0,2})(E?)", re.I)
+_POWER_ROW = re.compile(r"pot\.?\s*total\s*\(\s*kw\s*\)")
+_CURRENT_ROW = re.compile(r"corriente\s*\(\s*a\s*\)")
 
 
 @dataclass(frozen=True)
@@ -121,10 +125,12 @@ def _entities(entities, inherited=None, depth=0):
                 yield from _entities(instance.virtual_entities(), (layer, handle), depth + 1)
 
 
-def _layout_data(layout) -> tuple[list[Label], list[LineString], dict, bool]:
+def _layout_data(layout, panel_frames=None) -> tuple[list[Label], list[LineString], dict, bool]:
     labels, segments = [], {}
     cells = defaultdict(list)
     partial = False
+    frame_lines = set()
+    styles = {layer.dxf.name: layer.dxf.linetype for layer in layout.doc.layers} if panel_frames is not None else {}
     hidden = {layer.dxf.name.casefold() for layer in layout.doc.layers
               if layer.is_off() or layer.is_frozen()}
     for ordinal, (entity, layer, handle) in enumerate(_entities(layout)):
@@ -134,6 +140,15 @@ def _layout_data(layout) -> tuple[list[Label], list[LineString], dict, bool]:
         if layer.casefold() in hidden:
             continue
         kind = entity.dxftype()
+        if panel_frames is not None and kind in {"LWPOLYLINE", "POLYLINE"}:
+            closed = entity.closed if kind == "LWPOLYLINE" else entity.is_closed
+            count = len(entity) if kind == "LWPOLYLINE" else len(entity.vertices)
+            if closed and count in {4, 5}:
+                vertices = entity.vertices_in_wcs() if kind == "LWPOLYLINE" else entity.points_in_wcs()
+                corners = {(round(point[0], 6), round(point[1], 6)) for point in vertices}
+                xs, ys = {x for x, _ in corners}, {y for _, y in corners}
+                if len(corners) == 4 and len(xs) == len(ys) == 2 and all(map(math.isfinite, (*xs, *ys))):
+                    panel_frames.add((min(xs), min(ys), max(xs), max(ys)))
         if len(segments) >= MAX_SEGMENTS:
             partial = True
             lines = ()
@@ -151,6 +166,14 @@ def _layout_data(layout) -> tuple[list[Label], list[LineString], dict, bool]:
                     partial = True
                     break
                 segments.setdefault(coords, None)
+                if panel_frames is not None and kind == "LINE":
+                    style = entity.dxf.linetype.casefold()
+                    if style == "bylayer":
+                        style = styles.get(layer, "Continuous").casefold()
+                    if style not in {"continuous", "byblock", "bylayer"}:
+                        a, b = (tuple(round(value, 6) for value in point) for point in coords)
+                        if a != b and (a[0] == b[0] or a[1] == b[1]):
+                            frame_lines.add((a, b))
         if kind not in {"TEXT", "MTEXT", "ATTRIB"}:
             continue
         if kind == "MTEXT":
@@ -160,8 +183,13 @@ def _layout_data(layout) -> tuple[list[Label], list[LineString], dict, bool]:
             position, height = entity.ocs().to_wcs(position), entity.dxf.height
         if not all(abs(value) < 1e12 for value in (position.x, position.y, height)):
             continue
-        for row, raw in enumerate(entity.plain_text().splitlines()):
-            text = " ".join(raw.split())[:240]
+        raw_lines = entity.plain_text().splitlines()
+        if raw_lines and is_note(raw_lines[0]):
+            continue
+        for row, raw in enumerate(raw_lines):
+            text = " ".join(raw.split())
+            if not text or is_note(text):
+                continue
             board, outlet = _BOARD.match(text), _OUTLET.match(text)
             if board:
                 category, code, description = "board", board[0], ""
@@ -172,8 +200,6 @@ def _layout_data(layout) -> tuple[list[Label], list[LineString], dict, bool]:
                 category, code, description = "load", text, ""
             else:
                 category, code, description = "cell", text, ""
-            if not text:
-                continue
             label = Label(f"{layout.name}:{ordinal}:{row}", layout.name, layer, handle or "",
                           text, code, category, Vec2(position.x, position.y - row * height),
                           max(abs(height), 1e-7), description)
@@ -183,6 +209,17 @@ def _layout_data(layout) -> tuple[list[Label], list[LineString], dict, bool]:
                     labels.append(label)
                 else:
                     partial = True
+    if frame_lines:
+        vertical = defaultdict(set)
+        for a, b in frame_lines:
+            if a[0] == b[0]:
+                vertical[a].add(b[1])
+        for a, b in frame_lines:
+            if a[1] != b[1]:
+                continue
+            for top in vertical[a] & vertical[b]:
+                if ((a[0], top), (b[0], top)) in frame_lines:
+                    panel_frames.add((a[0], a[1], b[0], top))
     # Una geometría truncada puede ocultar un empalme. En ese caso se usan solo los cuadros de texto.
     return labels, [] if partial else [LineString(coords) for coords in segments], cells, partial
 
@@ -195,6 +232,25 @@ def _near_column(rows: list[Label], x: float, tolerance: float) -> Label | None:
     if len(matches) > 1 and abs(matches[1].position.x - x) - abs(matches[0].position.x - x) < tolerance * .15:
         return None
     return matches[0]
+
+
+def _schedule_measurements(cells, header, bottom, feeds, *, row):
+    x = header.position.x
+    h = header.height
+    for field, pattern in (("potencia_kw", _POWER_ROW), ("corriente_a", _CURRENT_ROW)):
+        headings = [label for label in cells if abs(label.position.x - x) <= h * 2
+                    and 0 < bottom - label.position.y <= h * 30
+                    and pattern.fullmatch(_plain(label.text))]
+        if len(headings) != 1:
+            continue
+        heading = headings[0]
+        for cell in row(heading.position.y):
+            literal = cell.text.replace(",", ".")
+            if not re.fullmatch(r"\d+(?:\.\d+)?", literal):
+                continue
+            feed = _near_column(feeds, cell.position.x, h * 3)
+            if feed:
+                yield feed.id, field, float(literal), heading, cell
 
 
 def _board_descriptions(labels: list[Label], cells: dict):
@@ -226,22 +282,37 @@ def _schedules(labels: list[Label], layers: dict):
     boards = [label for label in labels if label.kind == "board"]
     outlets = [label for label in labels if label.kind == "outlet"]
     for cells in layers.values():
-        headers = [label for label in cells if _FEED_HEADER.fullmatch(_plain(label.text))]
-        for header in headers:
+        headers = [label for label in cells if _FEED_HEADER.fullmatch(_plain(label.text).strip(" :"))]
+        tables = [(header, None, None) for header in headers]
+        # Algunas tablas de emergencia conservan las filas y la serie 1E…nE sin sus dos rótulos de la izquierda.
+        for total in cells:
+            if not _POWER_ROW.fullmatch(_plain(total.text)):
+                continue
+            x, y = total.position
+            h = total.height
+            if any(abs(item.position.x - x) <= h * 2 and 0 < item.position.y - y <= h * 30 for item in headers):
+                continue
+            first = [item for item in cells if item.text.upper() == "1E" and x + 5 * h < item.position.x < x + 50 * h
+                     and h * 3 < item.position.y - y <= h * 30]
+            if len(first) != 1:
+                continue
+            feed_y = first[0].position.y
+            targets = [item for item in cells if item.kind == "board" and abs(item.position.x - first[0].position.x) <= h * 3
+                       and h < feed_y - item.position.y <= h * 7]
+            if len(targets) == 1:
+                tables.append((total, feed_y, targets[0].position.y))
+        for header, feed_y, target_y in tables:
             x, y = header.position
             h = header.height
-            destinations = [label for label in cells if _plain(label.text) in {"tablero", "destino"}
-                            and abs(label.position.x - x) <= h * 2
-                            and h < abs(label.position.y - y) <= h * 7]
-            if len(destinations) != 1:
-                continue
-            destination = destinations[0]
-            titles = [board for board in boards if board.layer != header.layer and _main_board(board)
-                      and 0 < board.position.y - max(y, destination.position.y) <= h * 105
-                      and abs(board.position.x - x) <= h * 19]
-            if len({normalize_code(board.code) for board in titles}) != 1:
-                continue
-            source = min(titles, key=lambda board: board.position.distance(header.position))
+            destination = header
+            if feed_y is None:
+                destinations = [label for label in cells if _plain(label.text) in {"tablero", "destino"}
+                                and abs(label.position.x - x) <= h * 2
+                                and h < abs(label.position.y - y) <= h * 7]
+                if len(destinations) != 1:
+                    continue
+                destination = destinations[0]
+                feed_y, target_y = y, destination.position.y
             right = min((label.position.x for label in headers if label.position.x > x and abs(label.position.y - y) <= h),
                         default=x + 220 * h)
 
@@ -249,8 +320,8 @@ def _schedules(labels: list[Label], layers: dict):
                 return [label for label in cells if x + 5 * h < label.position.x < right
                         and abs(label.position.y - y_ref) <= h * .9]
 
-            feeds = [label for label in row(y) if _FEED_CELL.fullmatch(label.text)]
-            dest_cells = [label for label in row(destination.position.y) if label.kind in {"load", "board"}]
+            feeds = [label for label in row(feed_y) if _FEED_CELL.fullmatch(label.text)]
+            dest_cells = [label for label in row(target_y) if label.kind in {"load", "board"}]
             if not dest_cells or len({label.text for label in feeds}) != len(feeds):
                 continue
             equipment_headers = [label for label in cells if _plain(label.text) == "equipo"
@@ -259,18 +330,38 @@ def _schedules(labels: list[Label], layers: dict):
             columns = [(feed, _near_column(dest_cells, feed.position.x, h * 3)) for feed in feeds]
             if sum(target is not None for _, target in columns) < 2:
                 continue
-            if feeds and all(feed.text.isdigit() for feed in feeds):
-                numbers = {int(feed.text) for feed in feeds}
-                if numbers != set(range(1, max(numbers) + 1)):
+            numbered = [_NUMBERED_FEED.fullmatch(feed.text) for feed in feeds]
+            emergency = all(match and match[2] for match in numbered)
+            if all(numbered):
+                numbers = {int(match[1]) for match in numbered}
+                if len(numbers) != len(feeds) or numbers != set(range(1, max(numbers) + 1)):
                     continue
+            titles = [board for board in boards if _main_board(board)
+                      and 0 < board.position.y - max(feed_y, target_y) <= h * 105
+                      and abs(board.position.x - x) <= h * 19
+                      and (bool(normalize_code(board.code).startswith("tge")
+                                or re.search(r"\bemergencia\b", _plain(board.text))) == emergency)]
+            if len({normalize_code(board.code) for board in titles}) != 1:
+                continue
+            source = min(titles, key=lambda board: board.position.distance(header.position))
+            measurements = defaultdict(dict)
+            references = defaultdict(list)
+            conflicts = set()
+            for identity, field, value, heading, cell in _schedule_measurements(cells, header, min(feed_y, target_y), feeds, row=row):
+                if field in measurements[identity] and measurements[identity][field] != value:
+                    conflicts.add((identity, field))
+                measurements[identity][field] = value
+                references[identity].extend((heading, cell))
+            for identity, field in conflicts:
+                del measurements[identity][field]
             for feed, target in columns:
                 if not target:
                     continue
                 load = _near_column(equipment, feed.position.x, h * 3)
                 load = load if load and load.kind == "load" else None
-                yield source, feed, target, load, (header, destination)
+                yield source, feed, target, load, (header, destination), measurements[feed.id], references[feed.id]
             # El encabezado del tablero también puede ubicar la fila de llaves por encima del cuadro.
-            group = [outlet for outlet in outlets if y < outlet.position.y < source.position.y
+            group = [outlet for outlet in outlets if feed_y < outlet.position.y < source.position.y
                      and min(label.position.x for label in dest_cells) - 6 * h <= outlet.position.x <= max(
                          label.position.x for label in dest_cells
                      ) + 22 * h]
@@ -278,10 +369,10 @@ def _schedules(labels: list[Label], layers: dict):
                 if len([label for label in group if abs(label.position.y - outlet.position.y) <= h]) < 3:
                     continue
                 candidates = [label for label in labels if label.kind == "load" and label.layer != header.layer
-                              and y < label.position.y < outlet.position.y
+                              and feed_y < label.position.y < outlet.position.y
                               and outlet.position.y - label.position.y <= h * 24]
                 load = _near_column(candidates, outlet.position.x, h * 2.5)
-                yield source, outlet, None, load, (header, destination)
+                yield source, outlet, None, load, (header, destination), {}, []
 
 
 def _graph(labels: list[Label], segments: list[LineString]) -> tuple[dict, dict]:
@@ -393,11 +484,13 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
         except (ezdxf.DXFError, OSError, UnicodeError, ValueError) as exc:
             raise ValueError("No se pudo leer el DXF. Comprueba que sea un archivo CAD válido.") from exc
 
-    topology: dict = {"format": extension[1:], "boards": [], "outlets": [], "partial": False}
+    topology: dict = {"format": extension[1:], "boards": [], "outlets": [], "partial": False,
+                      "analysis_version": CAD_ANALYSIS_VERSION}
     inventory_cells = []
     descriptions = []
+    frames = defaultdict(set)
     for layout in doc.layouts:
-        labels, segments, cells, partial = _layout_data(layout)
+        labels, segments, cells, partial = _layout_data(layout, frames[layout.name])
         topology["partial"] |= partial
         layout_descriptions = list(_board_descriptions(labels, cells))
         uses = _board_uses(layout_descriptions)
@@ -406,6 +499,7 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
         topology["boards"].extend({"id": label.id, "code": label.code, "name": label.text,
                                    "use": uses.get(normalize_code(label.code)), "evidence": label.evidence()}
                                   for label in labels if label.kind == "board")
+        board_codes = {label.id: normalize_code(label.code) for label in labels if label.kind == "board"}
         routes = {}
         for outlet, source, target in _resolve(labels, segments):
             inline = source and not target and _LOAD_START.match(outlet.description)
@@ -419,17 +513,15 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
                 "evidence": [item.evidence() for item in (source, outlet, target) if item],
             }
         schedules = list(_schedules(labels, cells))
-        diagram = {(source.id, headers): {} for source, _, _, _, headers in schedules}
-        for source, feed, target, load, headers in schedules:
+        diagram = {(source.id, headers): {} for source, _, _, _, headers, _, _ in schedules}
+        for source, feed, target, load, headers, _, _ in schedules:
             if feed.kind == "outlet":
                 diagram[source.id, headers][feed] = load
-        aligned = Counter((source.id, headers) for source, feed, target, _, headers in schedules if target and any(
+        aligned = Counter((source.id, headers) for source, feed, target, _, headers, _, _ in schedules if target and any(
             load and normalize_code(load.text) == normalize_code(feed.text)
             for load in diagram[source.id, headers].values()
         ))
-        for source, feed, target, load, headers in schedules:
-            if routes.get(feed.id, {}).get("status") == "traced":
-                continue
+        for source, feed, target, load, headers, capacity, capacity_refs in schedules:
             original_feed = feed
             diagram_label = None
             if target:
@@ -440,21 +532,28 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
                 if not exact and aligned[source.id, headers] >= 2:
                     corresponding = _near_column(list(references), target.position.x, feed.height * 3)
                 if corresponding:
-                    if routes.get(corresponding.id, {}).get("status") == "traced":
-                        continue
                     feed, diagram_label = corresponding, references[corresponding]
             board_target = target if target and target.kind == "board" else None
             equipment = (load or target) if target is None or target.kind == "load" or load else None
             status = "label" if equipment or board_target else "pending"
+            existing = routes.get(feed.id, {})
+            if existing.get("status") == "traced":
+                same_target = (board_target and board_codes.get(existing["downstream_board_id"]) == normalize_code(board_target.code)
+                               or equipment and existing["load"] == _load_name(equipment.text))
+                if same_target and capacity:
+                    existing["capacidad_plano"] = capacity
+                    existing["evidence"].extend(item.evidence() for item in capacity_refs)
+                continue
             if feed.id in routes and routes[feed.id]["status"] == "label" and not target:
                 continue
             routes[feed.id] = {
-                "id": feed.id, "code": f"Línea {feed.code}" if feed.code.isdigit() else feed.code,
+                "id": feed.id, "code": f"Línea {feed.code}" if _NUMBERED_FEED.fullmatch(feed.code) else feed.code,
                 "board_id": source.id, "downstream_board_id": board_target.id if board_target else None,
                 "load": _load_name(equipment.text) if equipment else uses.get(normalize_code(board_target.code)) if board_target else None,
                 "status": status, "evidence": [item.evidence() for item in dict.fromkeys(
-                    (source, feed, original_feed, target, load, diagram_label, *headers)
+                    (source, feed, original_feed, target, load, diagram_label, *headers, *capacity_refs)
                 ) if item],
+                **({"capacidad_plano": capacity} if capacity else {}),
             }
         topology["outlets"].extend(routes.values())
 
@@ -472,8 +571,9 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
                          "area_id": equipment if equipment not in {"refrigeracion", "bombeo"} else "servicios"})
     topology["inventory"] = collect_inventory(inventory_cells, descriptions, topology["outlets"])
     rows = extract_text(doc)
-    islands = segment(rows, _BOARD)
-    executive = build_executive(topology, rows, islands, _BOARD)
+    circuit_rows = [row for row in rows if not is_note(row.text)]
+    islands = segment(circuit_rows, _BOARD)
+    executive = build_executive(topology, circuit_rows, islands, _BOARD, frames)
     if save_evidence:
         save_evidence(gzip.compress(json.dumps(archive(doc, rows, islands), ensure_ascii=False).encode("utf-8"), compresslevel=3))
     apply_manager_copy(executive, islands)

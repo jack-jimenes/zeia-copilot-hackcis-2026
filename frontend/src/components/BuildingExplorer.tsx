@@ -5,6 +5,7 @@ import { fetchFloorPlanBlobUrl, fetchSiteCircuits, formatPEN } from "@/lib/api";
 import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, liveEnergyRate, unavailableSpend } from "@/lib/infrastructure";
 import { areaTitles, number } from "./EnergyReport";
 import { CadInfrastructure, InfrastructureBill } from "./CadInfrastructure";
+import { BuildingCutaway } from "./BuildingCutaway";
 import type { DashboardPayload, FloorComparisonItem, HistoryMetrics, SiteCatalog } from "@/lib/types";
 
 const equipmentLabels: Record<string, string> = {
@@ -141,35 +142,11 @@ function monthlyEnergyCost(profile?: { cost_pen?: number }[]): number | null {
 function FloorSection({ floors, selected, onSelect }: {
   floors: FloorComparisonItem[]; selected?: string; onSelect: (id: string) => void;
 }) {
-  const topDown = [...floors].reverse();
-  const max = Math.max(1, ...floors.map(f => f.est_night_pen));
-  return <svg viewBox={`0 0 440 ${70 + 53 * floors.length}`} className="floor-section" role="group" aria-label="Corte esquemático, seleccionar piso de iluminación">
-    <defs><pattern id="plan-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#c5d5ca" strokeWidth=".55"/></pattern></defs>
-    <rect width="100%" height="100%" fill="url(#plan-grid)" />
-    {topDown.map((f, i) => {
-      const y = 46 + i * 53;
-      const active = f.circuit_id === selected;
-      const shade = 95 - 35 * f.est_night_pen / max;
-      return <g key={f.circuit_id} role="button" tabIndex={0} aria-pressed={active}
-        aria-label={`${f.floor_label}, ${formatPEN(f.est_night_pen)} de madrugada en el mes`}
-        onClick={() => onSelect(f.circuit_id)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(f.circuit_id); } }}
-        className={active ? "floor selected" : "floor"} transform={`translate(0 ${y})`}>
-        <title>{f.floor_label} · {formatPEN(f.est_night_pen)} de madrugada en el mes</title>
-        <rect x="17" y="-19" width="408" height="51" fill="transparent"/>
-        <g stroke={active ? "#145b46" : "#658579"} strokeWidth={active ? 1.6 : 1} strokeLinejoin="round">
-          <path d="M31 0 L76 -21 H273 L226 0 Z" fill="#f1f5ed"/>
-          <path d="M226 0 L273 -21 V8 L226 30 Z" fill={`hsl(151 21% ${shade - 8}%)`}/>
-          <path d="M31 0 H226 V30 H31 Z" fill={`hsl(150 32% ${shade}%)`}/>
-          {[50, 79, 108, 137, 166, 195].map(x => <path key={x} d={`M${x} 2 V27 M${x+3} 2 V27`} fill="none" opacity=".65"/>)}
-          <path d="M31 26 H226 L273 5 V10 L226 32 H31Z" fill="#ebf0e8"/>
-        </g>
-        <path d="M276 -6 H294" stroke={active ? "#145b46" : "#81988c"}/>
-        <text x="303" y="-2" fontSize="13" fill="#315846">{f.floor_label}</text>
-        <text x="303" y="18" fontSize="17" fontWeight="650" fill="#183c30">{formatPEN(f.est_night_pen)}</text>
-        {active && <circle cx="292" cy="-6" r="3.5" fill="#145b46"/>}
-      </g>;
-    })}
-  </svg>;
+  return <BuildingCutaway label="Corte esquemático, seleccionar piso de iluminación" selected={selected} onSelect={onSelect}
+    levels={[...floors].reverse().map(floor => ({
+      id: floor.circuit_id, label: floor.floor_label, metric: formatPEN(floor.est_night_pen),
+      weight: floor.est_night_pen, accessibleMetric: `${formatPEN(floor.est_night_pen)} de madrugada en el mes`,
+    }))}/>;
 }
 
 type ExplorerProps = {

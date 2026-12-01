@@ -20,7 +20,15 @@ from app.services.plan_extractor import _plain, normalize_code
 _BREAKER = re.compile(r"^\s*(?:[1234]\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*a\b", re.I)
 _GAUGE = re.compile(r"mm\s*[²2]|\bawg\b", re.I)
 _CIRCUIT_NUMBER = re.compile(r"^(?:C\s*[-:]?\s*)?([1-9]\d{0,2}[A-Z]?)$", re.I)
-_QUALIFIED_LINE = re.compile(r"^C\s*[-:]?\s*0*([1-9]\d{0,2}[A-Z]?)\s*-\s*([A-Z][A-Z0-9-]+)$", re.I)
+_QUALIFIED_LINE = re.compile(r"^C\s*[-:]?\s*0*([1-9]\d{0,2}[A-Z]?)\s*-\s*(\d*[A-Z][A-Z0-9-]+)$", re.I)
+_NOTE = re.compile(r"^(?:especificaciones\s+tecnicas\b|notas\s+generales\b|1\s*\.\s*-|a\s*\)|el\s+contratista\b)")
+_PANEL_LOAD = re.compile(r"^(c\s*\.\s*i|m\s*\.\s*d)\s*\.?\s*\(\s*kw\s*\)", re.I)
+_BRANCH = re.compile(r"^C\s*[-:]?\s*[1-9]\d{0,2}[A-Z]?$", re.I)
+
+
+def is_note(text: str) -> bool:
+    clean = " ".join(text.split())
+    return len(clean) > 80 or bool(_NOTE.match(_plain(clean)))
 
 
 def stable_id(*parts: object) -> str:
@@ -174,6 +182,68 @@ def column_index(rows: list[CadText]):
         group.sort(key=lambda row: row.x)
         result[layout] = ([row.x for row in group], group)
     return result
+
+
+def scoped_columns(layout_index, frames, board_pattern, classify, board_codes):
+    """Relaciona rótulos de salida con su propio recuadro o encabezado de tablero."""
+    for space, (_, rows) in layout_index.items():
+        headings = [(match[0], row) for row in rows if not _vertical(row)
+                    and (match := board_pattern.match(row.text.strip()))]
+        statistics = [(match[0][0].casefold(), row) for row in rows if (match := _PANEL_LOAD.match(row.text.strip()))]
+        panels = []
+        for code, heading in headings:
+            x, y = heading.x, heading.y
+            unit = heading.height or 1
+            for left, bottom, right, top in frames.get(space, ()):
+                if (left <= x <= right and bottom <= y <= top and unit * 6 <= right - left <= unit * 230
+                        and unit * 8 <= top - bottom <= unit * 125):
+                    panels.append((code, heading, left, bottom, right, top, True))
+            nearby = {kind for kind, row in statistics if abs(row.x - x) <= unit * 8 and abs(row.y - y) <= unit * 12}
+            if len(nearby) == 2:
+                panels.append((code, heading, x - unit * 4, y - unit * 105, x + unit * 210, y + unit * 12, False))
+
+        tags = [row for row in rows if _QUALIFIED_LINE.fullmatch(row.text.strip()) or _BRANCH.fullmatch(row.text.strip())]
+        switches = [row for row in rows if _BREAKER.match(row.text)]
+        cables = [row for row in rows if _GAUGE.search(row.text)]
+        for load in rows:
+            if not _vertical(load) or not classify(load.text):
+                continue
+            scopes = sorted((panel for panel in panels if panel[2] <= load.x <= panel[4]
+                             and panel[3] <= load.y < panel[1].y),
+                            key=lambda panel: (not panel[6], (panel[4] - panel[2]) * (panel[5] - panel[3]) if panel[6] else 0,
+                                               math.hypot(load.x - panel[1].x, load.y - panel[1].y)))
+            if not scopes:
+                continue
+            code, heading, left, bottom, right, top, _ = scopes[0]
+            size = min(load.height or 1, heading.height or 1)
+            limit = settings.CAD_COLUMN_TOLERANCE or size * 3.5
+            candidates = [row for row in tags if bottom <= load.y < row.y < top and left <= row.x <= right
+                          and abs(row.x - load.x) <= limit and row.y - load.y <= size * 125]
+            qualified = [row for row in candidates if _QUALIFIED_LINE.fullmatch(row.text.strip())]
+            ranked = sorted(qualified or candidates, key=lambda row: (abs(row.x - load.x), row.y - load.y))
+            if not ranked or len(ranked) > 1 and abs(ranked[1].x - load.x) - abs(ranked[0].x - load.x) < size * .08:
+                continue
+            tag = ranked[0]
+            switch = min((row for row in switches if load.y < row.y < top and left <= row.x <= right
+                          and abs(row.x - load.x) <= limit and abs(row.y - tag.y) <= size * 20),
+                         key=lambda row: abs(row.x - load.x) + .7 * abs(row.y - tag.y), default=None)
+            cable = min((row for row in cables if bottom <= row.y <= tag.y and left <= row.x <= right
+                         and abs(row.x - load.x) <= limit and abs(row.y - load.y) <= size * 18),
+                        key=lambda row: (abs(row.x - load.x), abs(row.y - load.y)), default=None)
+            if switch or cable or classify(load.text) == "reserva":
+                marker = tag.text.strip().upper()
+                if qualified_match := _QUALIFIED_LINE.fullmatch(marker):
+                    suffix = normalize_code(qualified_match[2])
+                    named = [key for key in board_codes if key == suffix or key.removeprefix("td") == suffix]
+                    if named and (len(named) != 1 or named[0] != normalize_code(code)):
+                        continue
+                    if named:
+                        marker = f"C{qualified_match[1]}"
+                match = _CIRCUIT_NUMBER.fullmatch(marker)
+                number = match[1] if match else marker
+                details = {key: row for key, row in (("tablero", heading), ("numero", tag), ("llave", switch),
+                                                     ("calibre", cable), ("carga", load)) if row is not None}
+                yield load, code, number, details
 
 
 def vertical_columns(island, board_pattern, classify, layout_index, board_codes):

@@ -2,12 +2,20 @@
 .cad-audit dl > div { padding: 11px 14px; border-block-start: 1px solid var(--rule); background: #f6f8f3; min-width: 0; }
 .cad-audit dt, .cad-audit dd + small { color: var(--quiet); font-size: .8125rem; }
 .cad-audit dd { font-size: 1.375rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-.cad-explorer { display: grid; grid-template-columns: minmax(113px, .23fr) minmax(0, 1fr); gap: 21px; }
-.cad-levels { height: fit-content; max-height: 540px; overflow: auto; padding: 10px; border-radius: 9px; background: #f3f6f0; }
-.cad-levels strong { display: flex; gap: 6px; align-items: center; padding: 5px 6px 9px; font-size: .875rem; }
-.cad-levels button { display: block; width: 100%; text-align: left; padding: 6px 8px; font-size: .875rem; border-radius: 6px; }
-.cad-levels button:hover, .cad-lines button:hover { background: #eef5eb; }
-.cad-levels button[aria-pressed=true], .cad-lines button[aria-pressed=true] { background: #e2eee2; color: #184e37; font-weight: 650; }
+.cad-explorer {
+  display: grid; grid-template-columns: minmax(0,1.55fr) minmax(300px,1fr);
+  grid-template-areas: "details building"; align-items: start; gap: 16px;
+}
+.cad-building { grid-area: building; position: sticky; top: 16px; min-width: 0; }
+.cad-building-scroll { overflow-y: auto; max-height: min(60svh, 35rem); margin-block: 16px 4px; }
+.cad-building-scroll .floor-section { margin: 0; }
+.cad-building .floor.selected .floor-hit-area { fill: #fbfdf7; stroke: #377258; stroke-width: 1.5; }
+.cad-building .floor:hover .floor-hit-area { stroke: #688f7f; stroke-width: 1.5; }
+.cad-other-levels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.cad-other-levels button { border: 1px solid var(--rule); border-radius: 6px; padding: 5px 8px; font-size: .8125rem; }
+.cad-other-levels button:hover, .cad-lines button:hover { background: #eef5eb; }
+.cad-other-levels button[aria-pressed=true], .cad-lines button[aria-pressed=true] { background: #e2eee2; color: #184e37; font-weight: 650; }
+.cad-level-content { grid-area: details; scroll-margin-top: 16px; }
 .cad-level-content, .cad-map-column { min-width: 0; }
 .cad-split { display: grid; grid-template-columns: minmax(142px,.32fr) minmax(0,1fr); gap: 14px; margin-top: 16px; }
 .cad-lines { min-width: 0; }
@@ -50,10 +58,10 @@
 .cad-review-form select,.cad-review-form input { border: 1px solid var(--rule); border-radius: 7px; padding: 6px 8px; max-width: 230px; }
 .cad-pagination { font-size: .8125rem; align-items: center; border-top: 1px solid var(--rule); padding-top: 10px; }
 .cad-pagination button:disabled { opacity: .6; cursor: default; }
-@media (max-width: 940px) {
-  .cad-explorer { grid-template-columns: minmax(0,1fr); gap: 13px; }
-  .cad-levels { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-  .cad-levels button { width: auto; }
+@media (max-width: 900px) {
+  .cad-explorer { grid-template-columns: minmax(0,1fr); grid-template-areas: "building" "details"; gap: 13px; }
+  .cad-building { position: static; }
+  .cad-building-scroll { max-width: 440px; max-height: 48svh; margin-inline: auto; }
 }
 @media (max-width: 650px) {
   .cad-audit dl { grid-template-columns: repeat(2,minmax(0,1fr)); }

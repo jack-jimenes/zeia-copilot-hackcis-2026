@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AlertTriangle, Box, CircuitBoard, Droplets, Layers3, Lightbulb, Plug, Radio, Snowflake } from "lucide-react";
+import { AlertTriangle, Box, CircuitBoard, Droplets, Lightbulb, Plug, Radio, Snowflake } from "lucide-react";
 import { assignCadElement, fetchProtectedAsset } from "@/lib/api";
-import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, unavailableSpend } from "@/lib/infrastructure";
+import { billedEnergyRate, estimatedSpend, formatDesignPower, formatInfrastructureSpend, unavailableSpend } from "@/lib/infrastructure";
 import type { CadArea, CadBoard, CadCategory, CadConnection, CadExecutive, CadFloor, DashboardPayload, SiteUnifilar } from "@/lib/types";
+import { BuildingCutaway } from "./BuildingCutaway";
 import { SingleLineExplorer } from "./SingleLineExplorer";
 
 const categories = {
@@ -105,6 +106,8 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
   const [boardId, setBoard] = useState<string>();
   const [lineId, setLine] = useState<string>();
   const [hoverId, setHover] = useState<string>();
+  const detailsId = useId();
+  const details = useRef<HTMLElement>(null);
   const floor = document.pisos.find(row => row.id === floorId) ?? document.pisos.find(row => row.id === "nivel:1") ?? document.pisos[0];
   if (!floor) return <p className="evidence-panel">El plano todavía no tiene pisos identificados. Puedes asignarlos en Por revisar.</p>;
   const floorLines = document.conexiones_identificadas.filter(line => line.pisos_ids.includes(floor.id));
@@ -118,23 +121,51 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
   const active = connections.find(line => line.id === (hoverId ?? lineId)) ?? connections[0];
   const affected = new Set(document.pisos.flatMap(level => level.areas.filter(area => active?.areas_ids.includes(area.id))
     .map(area => `${area.ambiente || area.nombre} (${level.nombre})`)));
-  const floorHistory = data.floors.find(item => item.label === floor.nombre)?.metrics?.energy_kwh;
-  const floorSpend = estimatedSpend(billedEnergyRate(data), floorHistory);
+  const rate = billedEnergyRate(data);
+  const activePower = active?.capacidad_plano?.potencia_kw;
+  const designCost = estimatedSpend(rate, activePower);
+  const energyByFloor = new Map(data.floors.map(item => [item.label, item.metrics?.energy_kwh]));
+  const floorSpend = estimatedSpend(rate, energyByFloor.get(floor.nombre));
+  const levels = document.pisos.filter(level => level.id.startsWith("nivel:"))
+    .sort((a, b) => b.orden - a.orden)
+    .map(level => {
+      const energy = energyByFloor.get(level.nombre);
+      const spend = estimatedSpend(rate, energy);
+      return {
+        id: level.id, label: level.nombre,
+        metric: spend === null ? (energy === undefined ? "Sin medición" : "Sin estimación") : formatInfrastructureSpend(spend),
+        accessibleMetric: spend === null ? unavailableSpend(rate, energy) : `${formatInfrastructureSpend(spend)} de gasto estimado`,
+        weight: spend ?? undefined,
+      };
+    });
+  const otherLevels = document.pisos.filter(level => !level.id.startsWith("nivel:"));
   function chooseLevel(id: string) {
     setFloor(id);
     setBoard(undefined);
     setLine(undefined);
     setHover(undefined);
+    if (window.matchMedia("(max-width: 900px)").matches) {
+      details.current?.scrollIntoView({ block: "start" });
+    }
   }
-  return <section className="evidence-panel cad-explorer" aria-label="Mapa por piso">
-    <nav className="cad-levels" aria-label="Niveles del edificio">
-      <strong><Layers3 size={17} aria-hidden="true"/>Pisos</strong>
-      {document.pisos.map(level => <button type="button" key={level.id} aria-pressed={level.id === floor.id}
-        onClick={() => chooseLevel(level.id)}>{level.nombre}</button>)}
-    </nav>
-    <div className="cad-level-content">
+  return <div className="cad-explorer" aria-label="Mapa por piso">
+    <section className="drawing-panel cad-building" aria-labelledby={`${detailsId}-building`}>
+      <h2 id={`${detailsId}-building`}>Edificio por pisos</h2>
+      <p>{levels.length ? "Selecciona un piso para ver su gasto y sus circuitos." : "Selecciona uno de los espacios identificados en el plano."}</p>
+      {levels.length > 0 && <div className="cad-building-scroll">
+        <BuildingCutaway levels={levels} selected={floor.id} onSelect={chooseLevel} controls={detailsId}
+          label="Corte esquemático del edificio"/>
+      </div>}
+      {otherLevels.length > 0 && <div className="cad-other-levels" role="group" aria-label="Otros espacios del plano">
+        {otherLevels.map(level => <button type="button" key={level.id} aria-pressed={level.id === floor.id}
+          aria-controls={detailsId} onClick={() => chooseLevel(level.id)}>{level.nombre}</button>)}
+      </div>}
+    </section>
+    <section id={detailsId} ref={details} className="evidence-panel cad-level-content" aria-labelledby={`${detailsId}-title`}>
       <div className="unifilar-header">
-        <div><h2>{floor.nombre}</h2>{floorSpend !== null && <p>Gasto estimado del piso <strong>{formatInfrastructureSpend(floorSpend)}</strong></p>}</div>
+        <div aria-live="polite"><h2 id={`${detailsId}-title`}>{floor.nombre}</h2>
+          {floor.detalle && <p>{floor.detalle}</p>}
+          {floorSpend !== null && <p>Gasto estimado del piso <strong>{formatInfrastructureSpend(floorSpend)}</strong></p>}</div>
         {floor.tableros.length > 0 && <label className="inventory-picker">Tablero
           <select value={board?.id} onChange={event => { setBoard(event.target.value); setLine(undefined); setHover(undefined); }}>
             {floor.tableros.map(row => <option key={row.id} value={row.id}>{row.codigo}</option>)}
@@ -151,6 +182,8 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
             onClick={() => setLine(line.id)}>
             <small>{line.codigo}</small><strong>{line.nombre}</strong>
             <span>{line.categoria === "reserva" ? "Reserva" : amount(data, line.meter_code)}</span>
+            {line.categoria !== "reserva" && line.capacidad_plano?.potencia_kw !== undefined &&
+              <span>{formatDesignPower(line.capacidad_plano.potencia_kw)} según el plano</span>}
           </button>)}
           {assigned.length > 0 && <p>{assigned.length} {assigned.length === 1 ? "elemento asignado" : "elementos asignados"} en revisión.</p>}
         </div>
@@ -163,14 +196,17 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
                   <ul>{[...affected].map(area => <li key={area}>{area}</li>)}</ul></>
                 : <p>Las áreas afectadas están por confirmar. El plano identifica el destino como {active.nombre}.</p>}
               {active.contexto && <p>{active.contexto}</p>}
-              {active.categoria !== "reserva" && <p>Gasto estimado de esta línea <strong>{amount(data, active.meter_code)}</strong></p>}
+              {active.categoria !== "reserva" && <p>Gasto estimado del período <strong>{amount(data, active.meter_code)}</strong></p>}
+              {active.categoria !== "reserva" && activePower !== undefined && <p>Potencia de diseño <strong>{formatDesignPower(activePower)}</strong>
+                {designCost !== null && <> · 1 h a plena carga <strong>≈ {formatInfrastructureSpend(designCost)}</strong></>}
+              </p>}
             </div>
           </aside>}
           <FloorDiagram floor={floor} board={board} connections={connections} selected={active} data={data}/>
         </div>
       </div>
-    </div>
-  </section>;
+    </section>
+  </div>;
 }
 
 const pageSize = 10;
@@ -277,7 +313,8 @@ export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnif
       <dl>
         <div><dt>Tableros detectados</dt><dd>{audit.total_tableros}</dd></div>
         <div><dt>Circuitos activos según el plano</dt><dd>{audit.circuitos_activos}</dd></div>
-        <div><dt>En reserva</dt><dd>{audit.circuitos_reserva}</dd></div>
+        <div><dt>En reserva</dt><dd>{audit.circuitos_reserva}</dd>
+          {!!audit.reservas_sin_tablero && <small>{audit.reservas_sin_tablero} rótulos sin tablero vinculado</small>}</div>
         <div><dt>Conexiones identificadas</dt><dd>{audit.porcentaje_identificadas === null ? "—" : `${audit.porcentaje_identificadas}%`}</dd>
           <small>{audit.porcentaje_por_revisar === null ? "Sin elementos evaluados" : `${audit.porcentaje_por_revisar}% por revisar`}</small></div>
       </dl>

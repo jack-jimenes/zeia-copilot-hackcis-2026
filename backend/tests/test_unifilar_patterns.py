@@ -1,0 +1,140 @@
+import gzip
+import io
+import json
+import sys
+from pathlib import Path
+
+import ezdxf
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.services.unifilar import import_unifilar  # noqa: E402
+
+
+def analyze(doc, **kwargs):
+    stream = io.StringIO()
+    doc.write(stream)
+    return import_unifilar(stream.getvalue().encode(), ".dxf", **kwargs)[0]
+
+
+def label(model, text, x, y, *, layer="0", rotation=0):
+    return model.add_text(text, dxfattribs={"insert": (x, y), "height": 1, "layer": layer, "rotation": rotation})
+
+
+def test_feeder_matrices_join_normal_and_emergency_power_by_column():
+    doc = ezdxf.new()
+    doc.layers.new("CUADRO_ALIM", dxfattribs={"color": 1})
+    model = doc.modelspace()
+    label(model, "TG-TR1 (TIENDA)", 0, 100)
+    label(model, "TGE-TR1 EMERGENCIA", 500, 100)
+
+    for text, x, y in (("ALIMENTADOR N°", 0, 30), ("TABLERO", 0, 26), ("POT. (Fuerza kW)", 0, 24),
+                       ("POT. TOTAL (Kw)", 0, 22), ("CORRIENTE (A)", 0, 18),
+                       ("POT. TOTAL (Kw)", 500, 22), ("CORRIENTE (A)", 500, 18)):
+        label(model, text, x, y, layer="CUADRO_ALIM")
+    for x, number, board, kw, amps in ((20, "1", "TD-A1", "86", "150"), (32, "2", "TD-A2", "0", "0"),
+                                       (520, "1E", "TDE-A1", "17,14", "36.16"), (532, "2E", "TDE-A2", "-", "42.71")):
+        for text, dx, y in ((number, 0, 30), (board, 0, 26), (kw, .3, 21.6), (amps, .6, 17.6)):
+            label(model, text, x + dx, y, layer="CUADRO_ALIM")
+    label(model, "993", 20, 24, layer="CUADRO_ALIM")
+
+    topology = analyze(doc)
+    executive = topology["executive"]
+    codes = {board["id"]: board["codigo"] for board in executive["tableros"]}
+    routes = {(codes[route["tablero_id"]], route["codigo"], codes[route["tablero_destino_id"]]): route["capacidad_plano"]
+              for route in executive["conexiones_identificadas"]}
+    assert routes == {
+        ("TG-TR1", "Línea 1", "TD-A1"): {"potencia_kw": 86.0, "corriente_a": 150.0},
+        ("TG-TR1", "Línea 2", "TD-A2"): {"potencia_kw": 0.0, "corriente_a": 0.0},
+        ("TGE-TR1", "Línea 1E", "TDE-A1"): {"potencia_kw": 17.14, "corriente_a": 36.16},
+        ("TGE-TR1", "Línea 2E", "TDE-A2"): {"corriente_a": 42.71},
+    }
+    emergency = next(outlet for outlet in topology["outlets"] if outlet["code"] == "Línea 1E")
+    assert "17,14" in {ref["text"] for ref in emergency["evidence"]}
+
+
+def test_closed_frames_and_power_headings_disambiguate_tightly_spaced_vertical_circuits():
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    doc.linetypes.new("PUNTEADO", dxfattribs={"pattern": [1.0, .5, -.5]})
+    for x, code in ((0, "TD-F TABLERO FUERZA NORMAL"), (17, "TD-FE")):
+        corners = [(x, 0), (x + 14, 0), (x + 14, 40), (x, 40)]
+        style = {"linetype": "PUNTEADO"}
+        if x == 0:
+            model.add_lwpolyline(corners, close=True, dxfattribs=style)
+        else:
+            for start, end in zip(corners, corners[1:] + corners[:1]):
+                model.add_line(start, end, dxfattribs=style)
+        label(model, code, x + 2, 38)
+    label(model, "TD-F3", 400, 38)
+    label(model, "C.I. (kW) = 12", 401, 44)
+    label(model, "M.D. (kW) = 10", 401, 41)
+    for x, code, load, switch in ((7, "C1", "LETRERO LUMINOSO", "2x25A"), (8.4, "C2", "SECAMANOS", "2x20A"),
+                                  (24, "C1", "PUNTO FUERZA", "2x32A"),
+                                  (407, "C1-1F1", "LETRERO LUMINOSO", "2x25A"),
+                                  (409, "C1-1F2", "SECAMANOS", "2x20A")):
+        label(model, switch, x + .15, 28)
+        label(model, code, x, 23)
+        label(model, "3x4mm2", x + .2, 9, rotation=90)
+        label(model, load, x, 7, rotation=90)
+
+    executive = analyze(doc)["executive"]
+    boards = {board["id"]: board["codigo"] for board in executive["tableros"]}
+    assert {(boards[route["tablero_id"]], route["codigo"], route["datos_tecnicos"]["llave"]["texto"])
+            for route in executive["conexiones_identificadas"]} == {
+        ("TD-F", "C-1", "2x25A"), ("TD-F", "C-2", "2x20A"), ("TD-FE", "C-1", "2x32A"),
+        ("TD-F3", "C1-1F1", "2x25A"), ("TD-F3", "C1-1F2", "2x20A"),
+    }
+    assert not executive["por_revisar"]
+
+
+def test_notes_stay_out_of_the_analysis_and_reserves_stay_out_of_review():
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    notes = ["ESPECIFICACIONES TÉCNICAS BOMBAS", "NOTAS GENERALES ILUMINACIÓN", "1.- BOMBAS", "a) TOMAS",
+             "EL CONTRATISTA SUMINISTRARÁ CLIMATIZACIÓN", "ILUMINACIÓN " + "x" * 75]
+    for index, note in enumerate(notes):
+        label(model, note, index * 3, 20, rotation=90)
+    model.add_mtext("NOTAS GENERALES\\PBOMBAS DEL SEGUNDO PISO", dxfattribs={"insert": (60, 20), "char_height": 1})
+    label(model, "RESERVA", 24, 20, rotation=90)
+    label(model, "ILUMINACIÓN DE LA TIENDA", 26, 20, rotation=90)
+    archives = []
+
+    topology = analyze(doc, save_evidence=archives.append)
+    executive = topology["executive"]
+    assert len(topology["inventory"]) == 0
+    assert [row["texto"] for row in executive["por_revisar"]] == ["ILUMINACIÓN DE LA TIENDA"]
+    assert executive["metricas_auditoria"]["circuitos_reserva"] == 1
+    assert executive["metricas_auditoria"]["reservas_sin_tablero"] == 1
+    assert executive["metricas_auditoria"]["textos_extraidos"] == 2
+    assert notes[0] in {row["text"] for row in json.loads(gzip.decompress(archives[0]))["textos"]}
+
+
+def test_riser_maps_split_level_titles_and_inherits_floor_to_internal_loads():
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    for title, x, y in (("ESQUEMA DE MONTANTES", 20, 250), ("CUARTO PISO ESTACIONAMIENTOS", 0, 300),
+                        ("QUINTO PISO", 0, 330), ("CUARTO DE ASCENSORES", 12, 352), ("6° PISO", 12, 348),
+                        ("AZOTEA 7° PISO", 60, 375), ("TD-ES", 40, 298), ("TDE-ES", 60, 298),
+                        ("TDF-BH", 25, 350), ("AA-01", 70, 374), ("TD-LEJANO", 600, 300)):
+        label(model, title, x, y)
+    model.add_lwpolyline([(500, 0), (520, 0), (520, 40), (500, 40)], close=True)
+    label(model, "TD-ES", 502, 38)
+    label(model, "TABLERO TOMACORRIENTES CUARTO PISO", 502, 35)
+    label(model, "C1", 507, 23)
+    label(model, "2x25A", 507, 28)
+    label(model, "TOMAS OFICINAS ADMINISTRATIVAS", 507, 7, rotation=90)
+
+    executive = analyze(doc)["executive"]
+    floors = {floor["id"]: floor for floor in executive["pisos"]}
+    for level, expected in (("nivel:4", {"TD-ES", "TDE-ES"}), ("nivel:6", {"TDF-BH"}), ("nivel:100", {"AA-01"})):
+        assert {board["codigo"] for board in floors[level]["tableros"]} == expected
+    assert floors["nivel:4"]["detalle"] == "Estacionamientos"
+    assert floors["nivel:6"]["detalle"] == "Cuarto de ascensores"
+    assert floors["nivel:100"]["detalle"] == "Piso 7"
+    assert "nivel:7" not in floors
+    route, = executive["conexiones_identificadas"]
+    assert route["pisos_ids"] == ["nivel:4"]
+    assert len(route["areas_ids"]) == 1
+    affected = [area for area in floors["nivel:4"]["areas"] if area["id"] in route["areas_ids"]]
+    assert [area["ambiente"] for area in affected] == ["Oficinas"]

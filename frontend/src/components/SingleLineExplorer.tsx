@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownRight, ArrowRight, CircleHelp, CircuitBoard, Download, Droplets, Fan, Lightbulb, Plug, Snowflake, Zap } from "lucide-react";
 import { fetchProtectedAsset } from "@/lib/api";
-import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, liveEnergyRate, unavailableSpend } from "@/lib/infrastructure";
+import { billedEnergyRate, estimatedSpend, formatDesignPower, formatInfrastructureSpend, liveEnergyRate, unavailableSpend } from "@/lib/infrastructure";
 import type { DashboardPayload, SiteUnifilar } from "@/lib/types";
 
 const sortCodes = new Intl.Collator("es-PE", { numeric: true, sensitivity: "base" });
@@ -62,6 +62,8 @@ export function SingleLineExplorer({ topology, data }: { topology: SiteUnifilar;
     .find(reading => reading.normalized_code === meter) : undefined;
   const rate = billedEnergyRate(data);
   const cost = estimatedSpend(rate, historical?.energy_kwh);
+  const designPower = selected?.capacidad_plano?.potencia_kw;
+  const designCost = estimatedSpend(rate, designPower);
   const pace = estimatedSpend(liveEnergyRate(data), live?.active_kw);
 
   useEffect(() => {
@@ -192,6 +194,8 @@ export function SingleLineExplorer({ topology, data }: { topology: SiteUnifilar;
         {selected.load?.includes(" · ") && <p>Equipo <strong>{selected.load.split(" · ")[1]}</strong></p>}
         {selected.status !== "pending" && <dl className="unifilar-readings">
           <div><dt>Gasto estimado del período</dt><dd>{cost === null ? unavailableSpend(rate, historical?.energy_kwh) : formatInfrastructureSpend(cost)}</dd></div>
+          {designPower !== undefined && <div><dt>Potencia de diseño</dt><dd>{formatDesignPower(designPower)}</dd></div>}
+          {designCost !== null && <div><dt>1 h a plena carga</dt><dd>≈ {formatInfrastructureSpend(designCost)}</dd></div>}
           {pace !== null && <div><dt>Al ritmo de la última lectura</dt><dd>{formatInfrastructureSpend(pace)} por hora</dd></div>}
         </dl>}
       </aside>}

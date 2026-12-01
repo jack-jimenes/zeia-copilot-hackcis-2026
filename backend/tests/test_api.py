@@ -488,7 +488,7 @@ def test_feeder_schedule_keeps_board_and_destinations_when_geometry_is_too_large
 def test_cad_floor_inventory_is_available_for_existing_sites(client, manager):
     import ezdxf
     from app.services.storage import storage
-    from app.services.unifilar import asset_key
+    from app.services.unifilar import CAD_ANALYSIS_VERSION, asset_key
 
     doc = ezdxf.new()
     model = doc.modelspace()
@@ -523,6 +523,14 @@ def test_cad_floor_inventory_is_available_for_existing_sites(client, manager):
     assert {row["floor"] for row in multiple} == {1, 2, 3}
     assert all(row["meter_code"] is None for row in multiple)
     assert json.loads(storage.get_asset(key))["inventory"] == inventory
+
+    old_map = result.json()["unifilar"]
+    old_map["analysis_version"] = CAD_ANALYSIS_VERSION - 1
+    storage.put_asset(key, json.dumps(old_map).encode(), "application/json", overwrite=True)
+    refreshed = client.get(f"/api/sites/{site_id}/circuits", headers=manager[1])
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["unifilar"]["analysis_version"] == CAD_ANALYSIS_VERSION
+    assert json.loads(storage.get_asset(key))["analysis_version"] == CAD_ANALYSIS_VERSION
 
 
 def test_executive_cad_recovers_vertical_columns_and_saves_review(client, manager):

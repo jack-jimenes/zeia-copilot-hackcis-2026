@@ -29,7 +29,7 @@ from app.services.history_ingest import ingest_history_csv
 from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
 from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
 from app.services.simulator import run_simulation
-from app.services.unifilar import CAD_TYPES, asset_key, evidence_key, import_unifilar
+from app.services.unifilar import CAD_ANALYSIS_VERSION, CAD_TYPES, asset_key, evidence_key, import_unifilar
 from app.services.storage import OlderIotBlock, SiteBusy, SiteNotFound, storage
 from app.services.voice import generate_executive_briefing, stream_briefing_audio
 
@@ -271,7 +271,7 @@ def _cad_topology(owner: str, site: str, record: dict) -> dict:
     if record.get("plan_type") not in CAD_TYPES.values() or asset is None:
         raise HTTPException(404, detail="El mapa del unifilar no está disponible.")
     topology = json.loads(asset)
-    if "inventory" not in topology or "executive" not in topology:
+    if topology.get("analysis_version") != CAD_ANALYSIS_VERSION or "inventory" not in topology or "executive" not in topology:
         try:
             plan = storage.get_asset(record["plan_key"])
             if plan:

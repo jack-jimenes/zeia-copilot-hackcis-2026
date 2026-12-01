@@ -1,9 +1,14 @@
 import type { DashboardPayload } from "./types";
 
 const soles = new Intl.NumberFormat("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const kilowatts = new Intl.NumberFormat("es-PE", { maximumFractionDigits: 2 });
 
 export function formatInfrastructureSpend(amount: number): string {
   return `S/ ${soles.format(amount)}`;
+}
+
+export function formatDesignPower(kw: number): string {
+  return `${kilowatts.format(kw)} kW`;
 }
 
 export function billedEnergyRate(data: DashboardPayload): number | null {

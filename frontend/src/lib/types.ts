@@ -386,6 +386,7 @@ export interface CadArea {
 export interface CadFloor {
   id: string;
   nombre: string;
+  detalle?: string;
   orden: number;
   tableros: CadBoard[];
   areas: CadArea[];
@@ -402,6 +403,12 @@ export interface CadConnection {
   pisos_ids: string[];
   meter_code: string | null;
   contexto?: string;
+  capacidad_plano?: CadCapacity;
+}
+
+interface CadCapacity {
+  potencia_kw?: number;
+  corriente_a?: number;
 }
 
 export interface CadAssignment {
@@ -430,6 +437,7 @@ export interface CadExecutive {
     total_tableros: number;
     circuitos_activos: number;
     circuitos_reserva: number;
+    reservas_sin_tablero?: number;
     conexiones: number;
     por_revisar: number;
     revisados: number;
@@ -454,6 +462,7 @@ export interface SiteUnifilar {
     load: string | null;
     status: "traced" | "label" | "pending";
     meter_code?: string;
+    capacidad_plano?: CadCapacity;
     evidence: UnifilarEvidence[];
   }[];
 }
