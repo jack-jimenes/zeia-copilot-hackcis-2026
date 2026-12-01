@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, Layers3, LoaderCircle, MessageCircle, Square, Volume2 } from "lucide-react";
+import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, HelpCircle, Layers3, LoaderCircle, MessageCircle, Square, Volume2 } from "lucide-react";
 import {
   deleteSite,
   fetchDashboard,
@@ -31,6 +31,7 @@ import { LinearAgentDrawer } from "@/components/LinearAgentDrawer";
 import { PdfUploadModal, type UploadTab } from "@/components/PdfUploadModal";
 import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
+import { startZeiaTour } from "@/components/GuidedTour";
 import { ManagerAuthGate } from "@/components/ManagerAuthGate";
 
 const tc = 3.75;
@@ -42,7 +43,9 @@ function liveVersion(status?: IotStatus): string {
 
 export default function HomePage() {
   const snapshot = useSyncExternalStore(subscribeToAuth, getAuthSnapshot, () => null);
-  const token = parseAuthSession(snapshot)?.token;
+  const session = parseAuthSession(snapshot);
+  const token = session?.token;
+  const isDemo = Boolean(session?.is_demo);
   const [verification, setVerification] = useState<{ token: string; user?: ManagerUser; error?: string }>();
   const [authRetry, setAuthRetry] = useState(0);
   useEffect(() => {
@@ -67,7 +70,7 @@ export default function HomePage() {
       <button onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
     </main>;
   }
-  return <ManagerConsole key={token} user={verification.user} />;
+  return <ManagerConsole key={token} user={verification.user} isDemo={isDemo} />;
 }
 
 function releaseAudio(audio: HTMLAudioElement | null, objectUrl: string | null) {
@@ -80,7 +83,7 @@ function releaseAudio(audio: HTMLAudioElement | null, objectUrl: string | null) 
   if (objectUrl) URL.revokeObjectURL(objectUrl);
 }
 
-function ManagerConsole({ user }: { user: ManagerUser }) {
+function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: boolean }) {
   const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
   const [siteId, setSiteId] = useState<string>();
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
@@ -125,6 +128,14 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
   const version = useRef("");
 
   useEffect(() => { version.current = liveVersion(dashboard?.iot_status); }, [dashboard?.iot_status]);
+
+  useEffect(() => {
+    if (!dashboard || dashboard.empty_state || typeof window === "undefined") return;
+    if (window.sessionStorage.getItem("zeia_demo_tour_pending") !== "1") return;
+    window.sessionStorage.removeItem("zeia_demo_tour_pending");
+    const timer = window.setTimeout(() => startZeiaTour(), 450);
+    return () => window.clearTimeout(timer);
+  }, [dashboard]);
 
   useEffect(() => {
     if (!activeSiteId || activeReportSite !== activeSiteId || (selectedMonth && selectedMonth !== activeReportMonth)) return;
@@ -419,9 +430,9 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         <div className="wordmark"><span><AudioLines size={25} /></span>zeia</div>
         {!dashboard.empty_state && <nav aria-label="Navegación principal">
           <button aria-current={activeView === "overview" ? "page" : undefined} onClick={() => {setActiveView("overview"); setExtra(null)}}><ChartNoAxesColumnIncreasing size={17}/>Gasto y oportunidades</button>
-          <button aria-current={activeView === "infrastructure" ? "page" : undefined} onClick={() => {setActiveView("infrastructure"); setExtra(null)}}><Layers3 size={17}/>Infraestructura</button>
+          <button data-tour="nav-infrastructure" aria-current={activeView === "infrastructure" ? "page" : undefined} onClick={() => {setActiveView("infrastructure"); setExtra(null)}}><Layers3 size={17}/>Infraestructura</button>
         </nav>}
-        {!dashboard.empty_state && <button className="ask-agent" onClick={() => setAgentDrawerOpen(true)} disabled={Boolean(pending)}><MessageCircle size={16}/>Preguntar a Zeia</button>}
+        {!dashboard.empty_state && <button data-tour="ask-agent" className="ask-agent" onClick={() => setAgentDrawerOpen(true)} disabled={Boolean(pending)}><MessageCircle size={16}/>Preguntar a Zeia</button>}
         <div className="manager-account">
           <div><strong>{user.name}</strong><small>{user.company}</small></div>
           <button type="button" onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
@@ -450,18 +461,27 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
             {dashboard.active_months.map(m => <option key={m.ym} value={m.ym}>{m.label}</option>)}
           </select></label>
           <div className="context-actions">
+          <button type="button" className="tour-button" onClick={() => startZeiaTour()} title="Ver guía rápida">
+            <HelpCircle size={16} aria-hidden="true"/>Guía rápida
+          </button>
           <button type="button" className="listen-button" title={voiceLabel} aria-label={voiceLabel}
             disabled={voiceLoading || Boolean(pending) || tc !== dashboard.exchange_rate} onClick={handleToggleVoice}>
             {voiceLoading ? <LoaderCircle className="animate-spin motion-reduce:animate-none" size={18}/> : isSpeaking ? <Square size={16}/> : <Volume2 size={19}/>}
           </button>
-          <details className="tools-menu"><summary>Herramientas</summary><div onClick={e => {
+          <details className="tools-menu" data-tour="tools-menu"><summary>Herramientas</summary><div onClick={e => {
             if (e.target instanceof HTMLButtonElement) e.currentTarget.closest("details")?.removeAttribute("open");
           }}>
             <button disabled={Boolean(pending)} onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo</button>
             <button disabled={Boolean(pending)} onClick={() => {setUploadTab("history"); setUploadOpen(true)}}>Cargar histórico</button>
             <button onClick={() => {setUploadTab("onboard"); setUploadOpen(true)}}>Incorporar sede</button>
             <button onClick={() => {setActiveView("overview"); setExtra("simulator")}}>Simular ahorro</button>
-            <button className="text-rose-700" onClick={removeSite} disabled={deleting || Boolean(pending)}>Eliminar sede actual</button>
+            <button
+              className={isDemo ? "text-zinc-400 cursor-not-allowed" : "text-rose-700"}
+              onClick={removeSite}
+              disabled={isDemo || deleting || Boolean(pending)}
+            >
+              {isDemo ? "Sede demo protegida" : "Eliminar sede actual"}
+            </button>
           </div></details>
           </div>
         </div>

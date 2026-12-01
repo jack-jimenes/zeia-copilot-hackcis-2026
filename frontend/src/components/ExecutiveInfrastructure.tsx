@@ -1,10 +1,13 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { AlertTriangle, Box, CircuitBoard, Droplets, Lightbulb, Plug, Radio, Snowflake } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Box, CircuitBoard, Droplets, Lightbulb, Maximize2, Plug, Radio, Snowflake } from "lucide-react";
 import { assignCadElement, fetchProtectedAsset } from "@/lib/api";
 import { billedEnergyRate, estimatedSpend, formatDesignPower, formatInfrastructureSpend, unavailableSpend } from "@/lib/infrastructure";
 import type { CadArea, CadBoard, CadCategory, CadConnection, CadExecutive, CadFloor, DashboardPayload, SiteUnifilar } from "@/lib/types";
-import { BuildingCutaway } from "./BuildingCutaway";
+import { FloorZoomModal } from "./FloorZoomModal";
+import { IsometricBuilding } from "./IsometricBuilding";
+import { NodeLocatorBar } from "./NodeLocatorBar";
 import { SingleLineExplorer } from "./SingleLineExplorer";
+import { buildRackFromCad } from "./iso/rackModel";
 
 const categories = {
   climatizacion: { name: "Climatización", icon: Snowflake, color: "#215a75" },
@@ -101,24 +104,37 @@ function FloorDiagram({ floor, board, connections, selected, data }: {
   </figure>;
 }
 
-function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPayload }) {
-  const [floorId, setFloor] = useState<string>();
+function ByFloor({
+  document,
+  data,
+  externalFloorId,
+  externalBoardId,
+  externalLineId,
+  onOpenZoom,
+}: {
+  document: CadExecutive;
+  data: DashboardPayload;
+  externalFloorId?: string;
+  externalBoardId?: string;
+  externalLineId?: string;
+  onOpenZoom?: () => void;
+}) {
   const [boardId, setBoard] = useState<string>();
   const [lineId, setLine] = useState<string>();
   const [hoverId, setHover] = useState<string>();
   const detailsId = useId();
-  const details = useRef<HTMLElement>(null);
-  const floor = document.pisos.find(row => row.id === floorId) ?? document.pisos.find(row => row.id === "nivel:1") ?? document.pisos[0];
-  if (!floor) return <p className="evidence-panel">El plano todavía no tiene pisos identificados. Puedes asignarlos en Por revisar.</p>;
+  const floor = document.pisos.find(row => row.id === externalFloorId) ?? document.pisos.find(row => row.id === "nivel:1") ?? document.pisos[0];
+  if (!floor) return <p className="evidence-panel">El plano todavía no tiene niveles identificados. Puedes asignarlos en Por revisar.</p>;
   const floorLines = document.conexiones_identificadas.filter(line => line.pisos_ids.includes(floor.id));
   const byBoard = new Map<string, number>();
   for (const line of floorLines) byBoard.set(line.tablero_id, (byBoard.get(line.tablero_id) ?? 0) + 1);
-  const board = floor.tableros.find(row => row.id === boardId) ??
+  const chosenBoard = boardId ?? externalBoardId;
+  const board = floor.tableros.find(row => row.id === chosenBoard) ??
     [...floor.tableros].sort((a, b) => (byBoard.get(b.id) ?? 0) - (byBoard.get(a.id) ?? 0))[0];
   const connections = floorLines.filter(line => line.tablero_id === board?.id);
   const assigned = board ? document.por_revisar.filter(row => row.asignacion?.tablero_id === board.id &&
     (!row.asignacion.piso_id || row.asignacion.piso_id === floor.id)) : [];
-  const active = connections.find(line => line.id === (hoverId ?? lineId)) ?? connections[0];
+  const active = connections.find(line => line.id === (hoverId ?? lineId ?? externalLineId)) ?? connections[0];
   const affected = new Set(document.pisos.flatMap(level => level.areas.filter(area => active?.areas_ids.includes(area.id))
     .map(area => `${area.ambiente || area.nombre} (${level.nombre})`)));
   const rate = billedEnergyRate(data);
@@ -126,56 +142,26 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
   const designCost = estimatedSpend(rate, activePower);
   const energyByFloor = new Map(data.floors.map(item => [item.label, item.metrics?.energy_kwh]));
   const floorSpend = estimatedSpend(rate, energyByFloor.get(floor.nombre));
-  const levels = document.pisos.filter(level => level.id.startsWith("nivel:"))
-    .sort((a, b) => b.orden - a.orden)
-    .map(level => {
-      const energy = energyByFloor.get(level.nombre);
-      const spend = estimatedSpend(rate, energy);
-      return {
-        id: level.id, label: level.nombre,
-        metric: spend === null ? (energy === undefined ? "Sin medición" : "Sin estimación") : formatInfrastructureSpend(spend),
-        accessibleMetric: spend === null ? unavailableSpend(rate, energy) : `${formatInfrastructureSpend(spend)} de gasto estimado`,
-        weight: spend ?? undefined,
-      };
-    });
-  const otherLevels = document.pisos.filter(level => !level.id.startsWith("nivel:"));
-  function chooseLevel(id: string) {
-    setFloor(id);
-    setBoard(undefined);
-    setLine(undefined);
-    setHover(undefined);
-    if (window.matchMedia("(max-width: 900px)").matches) {
-      details.current?.scrollIntoView({ block: "start" });
-    }
-  }
-  return <div className="cad-explorer" aria-label="Mapa por piso">
-    <section className="drawing-panel cad-building" aria-labelledby={`${detailsId}-building`}>
-      <h2 id={`${detailsId}-building`}>Edificio por pisos</h2>
-      <p>{levels.length ? "Selecciona un piso para ver su gasto y sus circuitos." : "Selecciona uno de los espacios identificados en el plano."}</p>
-      {levels.length > 0 && <div className="cad-building-scroll">
-        <BuildingCutaway levels={levels} selected={floor.id} onSelect={chooseLevel} controls={detailsId}
-          label="Corte esquemático del edificio"/>
-      </div>}
-      {otherLevels.length > 0 && <div className="cad-other-levels" role="group" aria-label="Otros espacios del plano">
-        {otherLevels.map(level => <button type="button" key={level.id} aria-pressed={level.id === floor.id}
-          aria-controls={detailsId} onClick={() => chooseLevel(level.id)}>{level.nombre}</button>)}
-      </div>}
-    </section>
-    <section id={detailsId} ref={details} className="evidence-panel cad-level-content" aria-labelledby={`${detailsId}-title`}>
+  return <section id={detailsId} className="evidence-panel cad-level-content" aria-labelledby={`${detailsId}-title`}>
       <div className="unifilar-header">
         <div aria-live="polite"><h2 id={`${detailsId}-title`}>{floor.nombre}</h2>
           {floor.detalle && <p>{floor.detalle}</p>}
-          {floorSpend !== null && <p>Gasto estimado del piso <strong>{formatInfrastructureSpend(floorSpend)}</strong></p>}</div>
-        {floor.tableros.length > 0 && <label className="inventory-picker">Tablero
-          <select value={board?.id} onChange={event => { setBoard(event.target.value); setLine(undefined); setHover(undefined); }}>
-            {floor.tableros.map(row => <option key={row.id} value={row.id}>{row.codigo}</option>)}
-          </select>
-        </label>}
+          {floorSpend !== null && <p>Gasto estimado del nivel <strong>{formatInfrastructureSpend(floorSpend)}</strong></p>}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          {floor.tableros.length > 0 && <label className="inventory-picker">Tablero
+            <select value={board?.id} onChange={event => { setBoard(event.target.value); setLine(undefined); setHover(undefined); }}>
+              {floor.tableros.map(row => <option key={row.id} value={row.id}>{row.codigo}</option>)}
+            </select>
+          </label>}
+          {onOpenZoom && <button type="button" className="approval-button inline-flex items-center gap-1.5" onClick={onOpenZoom}>
+            <Maximize2 size={14} aria-hidden="true"/>Zoom y Mapa de Calor
+          </button>}
+        </div>
       </div>
       <div className="cad-split">
         <div className="cad-lines">
-          <h3>Líneas del tablero</h3>
-          {connections.length === 0 && <p>Este piso aún no tiene líneas vinculadas.</p>}
+          <h3>Circuitos del tablero ({connections.length})</h3>
+          {connections.length === 0 && <p>Este nivel aún no tiene circuitos vinculados.</p>}
           {connections.map(line => <button type="button" key={line.id} aria-pressed={active?.id === line.id}
             onPointerEnter={event => { if (event.pointerType !== "touch") setHover(line.id); }}
             onPointerLeave={() => setHover(undefined)} onFocus={() => setHover(line.id)} onBlur={() => setHover(undefined)}
@@ -183,7 +169,7 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
             <small>{line.codigo}</small><strong>{line.nombre}</strong>
             <span>{line.categoria === "reserva" ? "Reserva" : amount(data, line.meter_code)}</span>
             {line.categoria !== "reserva" && line.capacidad_plano?.potencia_kw !== undefined &&
-              <span>{formatDesignPower(line.capacidad_plano.potencia_kw)} según el plano</span>}
+              <span>Diseño: {formatDesignPower(line.capacidad_plano.potencia_kw)}</span>}
           </button>)}
           {assigned.length > 0 && <p>{assigned.length} {assigned.length === 1 ? "elemento asignado" : "elementos asignados"} en revisión.</p>}
         </div>
@@ -205,20 +191,30 @@ function ByFloor({ document, data }: { document: CadExecutive; data: DashboardPa
           <FloorDiagram floor={floor} board={board} connections={connections} selected={active} data={data}/>
         </div>
       </div>
-    </section>
-  </div>;
+    </section>;
 }
 
 const pageSize = 10;
-function ReviewQueue({ document, site, onSave }: { document: CadExecutive; site: string; onSave: (value: CadExecutive) => void }) {
+function ReviewQueue({
+  document,
+  site,
+  focusedPendingId,
+  onSave,
+}: {
+  document: CadExecutive;
+  site: string;
+  focusedPendingId?: string | null;
+  onSave: (value: CadExecutive) => void;
+}) {
   const [assigned, setAssigned] = useState(false);
   const [page, setPage] = useState(0);
-  const [edit, setEdit] = useState<string>();
+  const [edit, setEdit] = useState<string | undefined>(focusedPendingId ?? undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = document.por_revisar.filter(item => Boolean(item.asignacion) === assigned);
   const pages = Math.max(1, Math.ceil(pending.length / pageSize));
-  const current = Math.min(page, pages - 1);
+  const focusedIdx = focusedPendingId && !assigned ? pending.findIndex(item => item.id === focusedPendingId) : -1;
+  const current = focusedIdx >= 0 && edit === focusedPendingId ? Math.floor(focusedIdx / pageSize) : Math.min(page, pages - 1);
   const floors = document.pisos.filter(floor => floor.id !== "sin-piso");
   return <section className="evidence-panel cad-review" aria-labelledby="cad-review-heading">
     <div className="unifilar-header">
@@ -287,8 +283,18 @@ export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnif
   const [view, setView] = useState<"floor" | "distribution" | "review">("floor");
   const [edited, setEdited] = useState<CadExecutive>();
   const [downloadError, setDownloadError] = useState("");
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [selectedLevelId, setSelectedLevelId] = useState<string>("nivel:2");
+  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [selectedCircuitId, setSelectedCircuitId] = useState<string | null>(null);
+  const [focusedPendingId, setFocusedPendingId] = useState<string | null>(null);
   const document = edited ?? topology.executive;
   const audit = document.metricas_auditoria;
+  const rack = useMemo(() => buildRackFromCad(document, data), [document, data]);
+  const effectiveLevelId = rack.levels.some((l) => l.id === selectedLevelId)
+    ? selectedLevelId
+    : rack.levels.find((l) => l.id === "nivel:1")?.id ?? rack.levels[0]?.id ?? "";
+
   return <div className="space-y-4">
     <section className="evidence-panel cad-audit" aria-labelledby="cad-audit-title">
       <div className="unifilar-header">
@@ -319,13 +325,66 @@ export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnif
           <small>{audit.porcentaje_por_revisar === null ? "Sin elementos evaluados" : `${audit.porcentaje_por_revisar}% por revisar`}</small></div>
       </dl>
     </section>
+
+    <NodeLocatorBar
+      rack={rack}
+      onJumpToLocation={({ levelId, boardId, circuitId, openZoom }) => {
+        setView("floor");
+        setSelectedLevelId(levelId);
+        setSelectedBoardId(boardId ?? null);
+        setSelectedCircuitId(circuitId ?? null);
+        if (openZoom) setZoomOpen(true);
+      }}
+      onJumpToPending={(pendingId) => {
+        setFocusedPendingId(pendingId);
+        setView("review");
+      }}
+    />
+
     <div className="unifilar-filter inventory-switch" role="group" aria-label="Vista de infraestructura">
-      <button type="button" aria-pressed={view === "floor"} onClick={() => setView("floor")}>Por piso</button>
+      <button type="button" aria-pressed={view === "floor"} onClick={() => setView("floor")}>Por nivel</button>
       <button type="button" aria-pressed={view === "distribution"} onClick={() => setView("distribution")}>Distribución eléctrica</button>
       <button type="button" aria-pressed={view === "review"} onClick={() => setView("review")}>Por revisar <span>{audit.por_revisar}</span></button>
     </div>
-    {view === "floor" && <ByFloor document={document} data={data}/>}
+    {view === "floor" && <>
+      <IsometricBuilding
+        rack={rack}
+        activeLevelId={effectiveLevelId}
+        onSelectLevel={(level) => {
+          setSelectedLevelId(level.id);
+          setSelectedBoardId(null);
+          setSelectedCircuitId(null);
+        }}
+        onOpenZoom={(level) => {
+          setSelectedLevelId(level.id);
+          setZoomOpen(true);
+        }}
+      />
+      <ByFloor
+        key={`${effectiveLevelId}/${selectedBoardId ?? ""}/${selectedCircuitId ?? ""}`}
+        document={document}
+        data={data}
+        externalFloorId={effectiveLevelId}
+        externalBoardId={selectedBoardId ?? undefined}
+        externalLineId={selectedCircuitId ?? undefined}
+        onOpenZoom={() => setZoomOpen(true)}
+      />
+      <FloorZoomModal
+        open={zoomOpen}
+        rack={rack}
+        selectedLevelId={effectiveLevelId}
+        initialBoardId={selectedBoardId}
+        initialCircuitId={selectedCircuitId}
+        onSelectLevelId={(id) => {
+          setSelectedLevelId(id);
+          setSelectedBoardId(null);
+          setSelectedCircuitId(null);
+        }}
+        onOpenReview={() => setView("review")}
+        onClose={() => setZoomOpen(false)}
+      />
+    </>}
     {view === "distribution" && <SingleLineExplorer topology={topology} data={data}/>}
-    {view === "review" && <ReviewQueue document={document} site={data.site_id} onSave={setEdited}/>}
+    {view === "review" && <ReviewQueue key={focusedPendingId ?? "review"} document={document} site={data.site_id} focusedPendingId={focusedPendingId} onSave={setEdited}/>}
   </div>;
 }

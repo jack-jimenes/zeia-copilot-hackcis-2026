@@ -61,7 +61,12 @@ body {
 .report-title p,.section-intro p,.drawing-panel p,.evidence-panel p,.muted,.energy-app small,.coverage-note { color: var(--quiet); }
 .report-title p,.section-intro p,.drawing-panel p,.evidence-panel p { margin-top: 6px; }
 .bill-panel,.infrastructure-grid { display: grid; grid-template-columns: 1fr 1fr; }
-.bill-panel { background: #fff; border: 1px solid var(--rule); border-radius: 14px; }
+.bill-panel {
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  box-shadow: 0 8px 24px rgba(16, 40, 31, 0.04);
+}
 .bill-copy,.bill-history,.drawing-panel,.evidence-panel { padding: clamp(20px,3vw,36px); min-width: 0; }
 .bill-copy { border-radius: 13px 0 0 13px; background: #e5efde; }
 .bill-copy h2,.bill-history h3 { font-size: 17px; font-weight: 600; }
@@ -325,20 +330,159 @@ input[type="checkbox"][switch].zeia-switch:focus-visible {
   border-radius: 9999px;
 }
 
+.tour-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--rule);
+  background: #ffffff;
+  color: var(--green);
+  border-radius: 7px;
+  padding: 7px 11px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.tour-button:hover {
+  background: #e5efde;
+}
+
+.bill-chart-shell h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.composition-card {
+  margin-top: 22px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(200px, 240px);
+  gap: 24px;
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  padding: clamp(18px, 2.8vw, 30px);
+}
+.composition-copy h2 {
+  font-size: clamp(19px, 2vw, 23px);
+  font-weight: 600;
+  letter-spacing: -.02em;
+}
+.composition-copy p {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--quiet);
+}
+.composition-legend {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+.composition-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: #f8faf6;
+  font-size: 13px;
+  text-align: left;
+}
+.composition-item:not(:disabled):hover {
+  background: #eaf1e6;
+}
+.composition-item:disabled {
+  cursor: default;
+  opacity: 0.9;
+}
+.composition-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+.composition-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.composition-donut-wrap {
+  position: relative;
+  width: 210px;
+  height: 210px;
+  margin-inline: auto;
+}
+.composition-center {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+.composition-center small {
+  font-size: 11.5px;
+  color: var(--quiet);
+}
+.composition-center strong {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--green);
+  line-height: 1.1;
+}
+@media (max-width: 720px) {
+  .composition-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.zeia-driver-popover.driver-popover {
+  background: #ffffff;
+  color: #1c342c;
+  border: 1px solid #d6ded5;
+  border-radius: 12px;
+  box-shadow: 0 18px 42px rgba(16, 40, 31, 0.22);
+}
+.zeia-driver-popover .driver-popover-title {
+  color: #185640;
+  font-weight: 700;
+}
+.zeia-driver-popover .driver-popover-description {
+  color: #42594e;
+}
+.zeia-driver-popover .driver-popover-next-btn {
+  background: #185640;
+  color: #ffffff;
+  border: none;
+  text-shadow: none;
+  border-radius: 7px;
+}
+.zeia-driver-popover .driver-popover-prev-btn {
+  background: #eef3eb;
+  color: #1c342c;
+  border: 1px solid #d6ded5;
+  text-shadow: none;
+  border-radius: 7px;
+}
+
 @media print {
-  aside,
-  header,
-  dialog,
+  .energy-app aside,
+  .energy-app header,
+  .energy-app dialog,
   .no-print {
     display: none !important;
   }
   body,
-  main {
+  .energy-app main {
     background: #ffffff !important;
     padding: 0 !important;
     margin: 0 !important;
   }
-  section {
+  .energy-app section {
     break-inside: avoid;
     box-shadow: none !important;
   }

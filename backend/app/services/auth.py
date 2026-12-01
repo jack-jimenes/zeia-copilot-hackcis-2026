@@ -66,6 +66,29 @@ def login(email: str, password: str) -> dict:
     return _session(user)
 
 
+def demo_available() -> bool:
+    return storage.find_demo_user() is not None or bool(settings.DEMO_EMAIL.strip() and settings.DEMO_PASSWORD)
+
+
+def login_demo() -> dict:
+    demo_user = storage.find_demo_user()
+    if demo_user is not None:
+        return {**_session(demo_user), "is_demo": True}
+    demo_email = settings.DEMO_EMAIL.strip().lower()
+    demo_password = settings.DEMO_PASSWORD
+    if not demo_email or not demo_password:
+        raise HTTPException(503, detail="La cuenta demo no está configurada en este entorno.")
+    return {**login(demo_email, demo_password), "is_demo": True}
+
+
+def is_demo_user(user_id: str) -> bool:
+    record = storage.find_user(id=user_id)
+    if record is None:
+        return False
+    demo_email = settings.DEMO_EMAIL.strip().lower()
+    return bool(record.get("is_demo") or (demo_email and record.get("email") == demo_email))
+
+
 def get_current_user(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> dict:
     if credentials is None:
         raise _unauthorized()

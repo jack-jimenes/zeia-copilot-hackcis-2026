@@ -44,7 +44,7 @@ app.add_middleware(
     allow_origins=origins or ["http://localhost:3000", "http://127.0.0.1:3000",
                               "http://localhost:3001", "http://127.0.0.1:3001"],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -86,6 +86,17 @@ class CadAssignment(BaseModel):
     piso_id: str | None = Field(default=None, max_length=80)
     tablero_id: str | None = Field(default=None, max_length=80)
     piso_nombre: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=65)] | None = None
+
+
+class CuratedCadExecutivePayload(BaseModel):
+    resumen_gerencial: dict
+    pisos: list[dict]
+    tableros: list[dict]
+    conexiones_identificadas: list[dict]
+    por_revisar: list[dict]
+    metricas_auditoria: dict
+    boards: list[dict] | None = None
+    outlets: list[dict] | None = None
 
 
 class ActionToggleRequest(BaseModel):
@@ -131,6 +142,16 @@ def api_register(req: RegisterRequest) -> dict:
 @app.post("/api/auth/login")
 def api_login(req: LoginRequest) -> dict:
     return auth.login(req.email, req.password)
+
+
+@app.get("/api/auth/demo-status")
+def api_demo_status() -> dict:
+    return {"enabled": auth.demo_available()}
+
+
+@app.post("/api/auth/demo")
+def api_demo_login() -> dict:
+    return auth.login_demo()
 
 
 @app.get("/api/auth/me")
@@ -268,10 +289,12 @@ async def api_onboard_site_stream(args: Annotated[tuple, Depends(_onboard_args)]
 def _cad_topology(owner: str, site: str, record: dict) -> dict:
     key = asset_key(owner, site)
     asset = storage.get_asset(key)
-    if record.get("plan_type") not in CAD_TYPES.values() or asset is None:
+    if asset is None:
         raise HTTPException(404, detail="El mapa del unifilar no está disponible.")
     topology = json.loads(asset)
-    if topology.get("analysis_version") != CAD_ANALYSIS_VERSION or "inventory" not in topology or "executive" not in topology:
+    if not topology.get("curated") and record.get("plan_type") in CAD_TYPES.values() and (
+        topology.get("analysis_version") != CAD_ANALYSIS_VERSION or "inventory" not in topology or "executive" not in topology
+    ):
         try:
             plan = storage.get_asset(record["plan_key"])
             if plan:
@@ -299,12 +322,34 @@ def api_site_circuits(site_id: UUID, user: CurrentUser) -> dict:
     fields = ("raw_code", "normalized_code", "friendly_name", "floor_number", "area_id", "equipment_type")
     result = {"site_id": site, "floors": [public_floor(row, site) for row in storage.floors(owner, site) if row.get("floor_number")],
               "circuits": [{key: row[key] for key in fields} for row in storage.circuits(owner, site)]}
-    if record.get("plan_type") in CAD_TYPES.values():
+    if record.get("plan_type") in CAD_TYPES.values() or storage.get_asset(asset_key(owner, site)) is not None:
         topology = _cad_topology(owner, site, record)
         if "executive" in topology:
             topology["executive"] = apply_assignments(topology["executive"], record.get("cad_review_assignments", {}))
         result["unifilar"] = topology
     return result
+
+
+@app.put("/api/sites/{site_id}/cad/executive")
+def api_put_cad_executive(site_id: UUID, req: CuratedCadExecutivePayload, user: CurrentUser) -> dict:
+    owner, site = user["id"], str(site_id)
+    record = storage.get_site(owner, site)
+    key = asset_key(owner, site)
+    existing = storage.get_asset(key)
+    topology = json.loads(existing) if existing else {"format": "dxf", "boards": [], "outlets": []}
+    topology["analysis_version"] = CAD_ANALYSIS_VERSION
+    topology["curated"] = True
+    topology["executive"] = req.model_dump(exclude={"boards", "outlets"})
+    if req.boards is not None:
+        topology["boards"] = req.boards
+    if req.outlets is not None:
+        topology["outlets"] = req.outlets
+    storage.put_asset(key, json.dumps(topology, ensure_ascii=False).encode("utf-8"), "application/json", overwrite=True)
+    return {
+        "ok": True,
+        "site_id": site,
+        "executive": apply_assignments(topology["executive"], record.get("cad_review_assignments", {})),
+    }
 
 
 @app.post("/api/sites/{site_id}/cad/review/{element_id}")
@@ -403,6 +448,8 @@ def api_get_site_plan(site_id: UUID, user: CurrentUser) -> Response:
 
 @app.delete("/api/sites/{site_id}")
 def api_delete_site(site_id: UUID, user: CurrentUser) -> dict:
+    if auth.is_demo_user(user["id"]):
+        raise HTTPException(403, detail="La sede de demostración está protegida contra eliminación.")
     storage.delete_site(user["id"], str(site_id))
     return {"ok": True, "deleted_site_id": str(site_id)}
 

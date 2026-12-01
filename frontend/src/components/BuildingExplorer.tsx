@@ -6,6 +6,9 @@ import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, liveEnergy
 import { areaTitles, number } from "./EnergyReport";
 import { CadInfrastructure, InfrastructureBill } from "./CadInfrastructure";
 import { BuildingCutaway } from "./BuildingCutaway";
+import { FloorZoomModal } from "./FloorZoomModal";
+import { IsometricBuilding } from "./IsometricBuilding";
+import { buildRackFromDashboard } from "./iso/rackModel";
 import type { DashboardPayload, FloorComparisonItem, HistoryMetrics, SiteCatalog } from "@/lib/types";
 
 const equipmentLabels: Record<string, string> = {
@@ -31,6 +34,7 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
   const [catalogError, setCatalogError] = useState(false);
   const [selection, setSelection] = useState<string>();
   const [image, setImage] = useState<{ floor: number; revision: number; source: string | null }>();
+  const [zoomOpen, setZoomOpen] = useState(false);
   const { floor_number: floorNumber, image_url: floorImage } = floor;
 
   useEffect(() => {
@@ -74,8 +78,43 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
   const floorPace = estimatedSpend(liveRate, floor.live?.demand_kw);
   const circuitPace = estimatedSpend(liveRate, liveCircuit?.active_kw);
   if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data}/>;
+  const rack = buildRackFromDashboard(data);
+  const activeIsoId = `nivel:${floorNumber}`;
   return <div className="space-y-4">
     <InfrastructureBill data={data}/>
+    <IsometricBuilding
+      rack={rack}
+      activeLevelId={activeIsoId}
+      onSelectLevel={(level) => {
+        if (level.floorNumber != null && level.floorNumber !== floorNumber) {
+          setSelectedFloor(level.floorNumber);
+          setSelection(undefined);
+          setImage(undefined);
+        }
+      }}
+      onOpenZoom={(level) => {
+        if (level.floorNumber != null && level.floorNumber !== floorNumber) {
+          setSelectedFloor(level.floorNumber);
+          setSelection(undefined);
+          setImage(undefined);
+        }
+        setZoomOpen(true);
+      }}
+    />
+    <FloorZoomModal
+      open={zoomOpen}
+      rack={rack}
+      selectedLevelId={activeIsoId}
+      onSelectLevelId={(id) => {
+        const match = id.match(/^nivel:(\d+)$/);
+        if (match) {
+          setSelectedFloor(Number(match[1]));
+          setSelection(undefined);
+          setImage(undefined);
+        }
+      }}
+      onClose={() => setZoomOpen(false)}
+    />
     <div className="explorer-controls">
       <div role="group" aria-label="Seleccionar piso" className="flex flex-wrap gap-2">
         {data.floors.map(item => <button key={item.floor_number} type="button"

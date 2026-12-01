@@ -1060,3 +1060,62 @@ def test_iot_validates_quarters_and_meters(client, manager):
     assert client.post("/api/iot/ingest", headers=manager[1], json={**payload, "interval_minutes": 10}).status_code == 422
     payload["readings"] = [reading("equipo-que-no-existe", 50)]
     assert client.post("/api/iot/ingest", headers=manager[1], json=payload).status_code == 400
+
+
+def test_demo_auth_and_curated_cad_executive_upload(client, manager, site, monkeypatch):
+    monkeypatch.setattr(settings, "DEMO_EMAIL", "")
+    monkeypatch.setattr(settings, "DEMO_PASSWORD", "")
+    assert client.get("/api/auth/demo-status").json() == {"enabled": False}
+    assert client.post("/api/auth/demo").status_code == 503
+
+    monkeypatch.setattr(settings, "DEMO_EMAIL", manager[0]["user"]["email"])
+    monkeypatch.setattr(settings, "DEMO_PASSWORD", PASSWORD)
+    assert client.get("/api/auth/demo-status").json() == {"enabled": True}
+    demo = client.post("/api/auth/demo")
+    assert demo.status_code == 200, demo.text
+    assert demo.json()["is_demo"] is True
+    assert demo.json()["user"]["id"] == manager[0]["user"]["id"]
+
+    site_id = site["site_id"]
+    curated = {
+        "resumen_gerencial": {"titulo": "Mapa curado Salaverry", "descripcion": "Pisos validados", "redaccion": "local"},
+        "pisos": [{"id": "nivel:1", "nombre": "Piso 1", "orden": 1,
+                   "tableros": [{"id": "b1", "codigo": "TD-A1", "nombre": "Tablero Piso 1"}],
+                   "areas": [{"id": "a1", "nombre": "Iluminación sala ventas", "ambiente": "Sala de ventas",
+                              "categoria": "iluminacion", "meter_code": "tda1", "manual": False}]}],
+        "tableros": [{"id": "b1", "codigo": "TD-A1", "nombre": "Tablero Piso 1"}],
+        "conexiones_identificadas": [{"id": "c1", "tablero_id": "b1", "tablero_destino_id": None,
+                                      "codigo": "C-1", "nombre": "Alumbrado Piso 1",
+                                      "categoria": "iluminacion", "areas_ids": ["a1"],
+                                      "pisos_ids": ["nivel:1"], "meter_code": "tda1"}],
+        "por_revisar": [],
+        "metricas_auditoria": {"total_tableros": 1, "circuitos_activos": 1, "circuitos_reserva": 0,
+                               "conexiones": 1, "por_revisar": 0, "revisados": 0,
+                               "porcentaje_identificadas": 100, "porcentaje_por_revisar": 0,
+                               "textos_extraidos": 12, "islas": 1},
+    }
+    _, other_headers = register(client, "otro-cad@example.test")
+    assert client.put(f"/api/sites/{site_id}/cad/executive", headers=other_headers, json=curated).status_code == 404
+
+    saved = client.put(f"/api/sites/{site_id}/cad/executive", headers=manager[1], json=curated)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ok"] is True
+    circuits = client.get(f"/api/sites/{site_id}/circuits", headers=manager[1])
+    assert circuits.status_code == 200, circuits.text
+    assert circuits.json()["unifilar"]["executive"]["resumen_gerencial"]["titulo"] == "Mapa curado Salaverry"
+    assert circuits.json()["unifilar"]["curated"] is True
+
+    # Verifica modo is_demo desde almacenamiento sin DEMO_EMAIL/DEMO_PASSWORD y bloqueo DELETE 403
+    monkeypatch.setattr(settings, "DEMO_EMAIL", "")
+    monkeypatch.setattr(settings, "DEMO_PASSWORD", "")
+    state = storage._read()
+    for row in state["users"]:
+        if row["id"] == manager[0]["user"]["id"]:
+            row["is_demo"] = True
+    storage._write(state)
+    assert client.get("/api/auth/demo-status").json() == {"enabled": True}
+    demo_db = client.post("/api/auth/demo")
+    assert demo_db.status_code == 200, demo_db.text
+    assert demo_db.json()["is_demo"] is True
+    demo_headers = {"Authorization": f"Bearer {demo_db.json()['token']}"}
+    assert client.delete(f"/api/sites/{site_id}", headers=demo_headers).status_code == 403

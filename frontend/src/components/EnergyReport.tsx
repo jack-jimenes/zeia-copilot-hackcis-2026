@@ -2,6 +2,8 @@ import { useState } from "react";
 import { ArrowUpRight, Fan, Lightbulb, Plug, Snowflake } from "lucide-react";
 import { formatPEN, postToggleAction } from "@/lib/api";
 import type { DashboardPayload, SavingsLedgerItem } from "@/lib/types";
+import { BillVsUsageChart, SpendCompositionChart } from "./DashboardCharts";
+import { InfoTip } from "./InfoTip";
 
 export const number = (value: number, digits = 1) =>
   value.toLocaleString("es-PE", { maximumFractionDigits: digits });
@@ -29,7 +31,6 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
   const current = data.current_kpis;
   const months = data.monthly_forensic;
   const previous = months[months.findIndex(row => row.ym === current.ym) - 1];
-  const maxBill = Math.max(1, ...months.map(row => row.total_bill_pen));
   const highestFloor = [...data.floor_comparison].sort((a, b) => b.est_night_pen - a.est_night_pen)[0];
   const measured = Boolean(highestFloor && data.telemetry_month === data.selected_month);
   const change = previous && previous.total_bill_pen > 0 ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1) : null;
@@ -51,9 +52,15 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
     }
   }
   return <>
-    <section className="bill-panel" aria-label="Resumen de facturación">
+    <section className="bill-panel" aria-label="Resumen de facturación" data-tour="bill-panel">
       <div className="bill-copy">
-        <h2>{data.is_simulated ? "Factura proyectada" : "Factura del mes"}</h2>
+        <div className="flex items-center gap-2">
+          <h2>{data.is_simulated ? "Factura proyectada" : "Factura del mes"}</h2>
+          <InfoTip
+            label="Cómo leer esta tarjeta"
+            text="Separa el impacto de la tarifa externa en Hora Punta del gasto recuperable dentro de la sede (madrugada, picos de demanda y reactiva)."
+          />
+        </div>
         {data.has_invoice === false ? <p className="mt-3 text-lg font-semibold">Aún no hay recibo para este período.</p> :
           <div className="bill-amount">{formatPEN(current.total_bill_pen)}</div>}
         {change !== null && previous && <p className="comparison"><strong>{change > 0 ? "+" : ""}{number(change)} %</strong> frente a {previous.label}</p>}
@@ -65,16 +72,18 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
           <p>Los cargos en dólares se convirtieron a S/ {number(data.exchange_rate, 4)} por US$ 1 y se sumaron a los cargos en soles.</p>
         </details>}
       </div>
-      <div className="bill-history"><h3>Historial de la factura</h3><span className="muted">Miles de soles</span>
-        <div className="bill-bars" role="group" aria-label="Elegir mes por factura">
-          {months.map(row => <button key={row.ym} onClick={() => onMonth(row.ym)} aria-pressed={row.ym === current.ym} aria-label={`${row.label}, ${formatPEN(row.total_bill_pen)}`}>
-            <span className="bar-track"><span className="bar-fill" style={{ height: `${100 * row.total_bill_pen / maxBill}%` }}><b>{number(row.total_bill_pen / 1000, 0)}</b></span></span>
-            <span className="bar-month">{row.label}</span>
-          </button>)}
-        </div>
+      <div className="bill-history">
+        <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} />
       </div>
     </section>
-    <section className="opportunities">
+    <SpendCompositionChart
+      areas={data.business_areas}
+      wastePen={current.desperdicio_total_pen}
+      coveredPct={current.covered_pct}
+      unmeteredPct={current.unmetered_pct}
+      onInspect={onInspect}
+    />
+    <section className="opportunities" data-tour="opportunities">
       <div className="section-intro"><div><h2>Oportunidades de ahorro</h2><p>Estimación mensual por área, ordenada por impacto.</p></div></div>
       {approvalError && <p role="alert" className="status-note">{approvalError}</p>}
       {available.map(item => {

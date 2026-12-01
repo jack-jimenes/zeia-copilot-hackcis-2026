@@ -87,6 +87,13 @@ class Storage:
         with self.lock:
             return next((row for row in self._read()["users"] if row[key] == value), None)
 
+    def find_demo_user(self) -> dict | None:
+        if self.client:
+            rows = self.client.table("users").select("*").eq("is_demo", True).limit(1).execute().data
+            return next(iter(rows), None)
+        with self.lock:
+            return next((row for row in self._read()["users"] if row.get("is_demo")), None)
+
     def create_user(self, user: dict) -> dict:
         if self.client:
             from postgrest.exceptions import APIError

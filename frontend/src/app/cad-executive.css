@@ -69,3 +69,223 @@
   .cad-lines { max-height: 264px; overflow: auto; padding: 2px 4px 7px; }
   .cad-plan { padding-inline: 5px; }
 }
+
+/* --- InfoTip (Popover hint + Anchor Positioning progresivo) --- */
+.zeia-tip-wrap { position: relative; display: inline-flex; align-items: center; vertical-align: middle; }
+.zeia-tip-btn {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px;
+  color: #356048; background: #e8f0e6; border: 1px solid #c9d8c7; transition: background-color .15s ease;
+}
+.zeia-tip-btn:hover, .zeia-tip-btn[aria-expanded=true] { background: #185640; color: #fff; border-color: #185640; }
+.zeia-tip-popover {
+  max-width: min(300px, calc(100vw - 28px)); padding: 10px 12px; border-radius: 10px;
+  border: 1px solid #c8d6c9; background: #173328; color: #f6f8f3; font-size: 12.5px; line-height: 1.45;
+  box-shadow: 0 12px 28px rgba(16, 40, 31, 0.24); z-index: 60;
+}
+@supports not selector(:popover-open) {
+  [popover]:not(.\:popover-open) { display: none; }
+}
+@supports (position-area: block-start) {
+  .zeia-tip-popover {
+    inset: auto; margin: 0 0 8px 0; position-area: block-start;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+}
+
+/* --- Bastidor Isométrico Estilo Anatomy (4 tonos + física de resorte) --- */
+.zeia-anatomy-wrap {
+  --anatomy-card: #fbfcf9;
+  --anatomy-paper: #fbfcf9;
+  --anatomy-top: #ffffff;
+  --anatomy-shade-0: #d5dfd7;
+  --anatomy-shade-1: #e0e8e1;
+  --anatomy-shade-2: #eaefe9;
+  --anatomy-shade-3: #f3f6f2;
+  --anatomy-lit-top: #ffffff;
+  --anatomy-lit-shade: #e4efe6;
+  --anatomy-hi: #1c342c;
+  --anatomy-mid: #6d8377;
+  --anatomy-lo: #a9b9ae;
+  --anatomy-faint: #d4dfd7;
+  --anatomy-lit: #185640;
+  --anatomy-red: #dc2626;
+  --anatomy-green: #185640;
+  --anatomy-blue: #3b6e8c;
+  --anatomy-halo: #183428;
+  --anatomy-halo-opacity: .18;
+}
+.zeia-anatomy-wrap .iso-figure { margin: 0; }
+.zeia-anatomy-wrap .iso-plate {
+  border-radius: 14px;
+  padding: 46px 22px 44px;
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px var(--rule), 0 10px 28px rgba(16, 40, 31, 0.05);
+}
+.zeia-anatomy-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(270px, .85fr);
+  gap: 20px;
+  align-items: start;
+}
+.zeia-anatomy-figure { min-width: 0; }
+.zeia-tray { cursor: pointer; }
+.zeia-tray:focus-visible { outline: none; }
+.zeia-tray.is-unassigned .iso-top { fill: #f7f4ec; }
+
+.zeia-led { display: inline-block; width: 8px; height: 8px; border-radius: 999px; flex: none; }
+.zeia-thermal-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--rule); background: #fff; font-size: 11.5px; font-weight: 650; color: var(--ink);
+}
+
+.zeia-rack-console { display: grid; gap: 12px; min-width: 0; }
+.zeia-rack-readout {
+  background: #f4f7f2; border: 1px solid var(--rule); border-radius: 12px; padding: 16px;
+}
+.zeia-rack-readout h3 { margin-top: 8px; font-size: 19px; font-weight: 680; letter-spacing: -.02em; color: var(--ink); }
+.zeia-rack-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.zeia-rack-kpis > div { background: #fff; border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; }
+.zeia-rack-kpis dt { font-size: 11px; color: var(--quiet); }
+.zeia-rack-kpis dd { font-size: 14.5px; font-weight: 700; color: var(--ink); margin-top: 1px; font-variant-numeric: tabular-nums; }
+
+.zeia-rack-list {
+  background: #fff; border: 1px solid var(--rule); border-radius: 12px; overflow: hidden;
+}
+.zeia-rack-list-head {
+  display: flex; justify-content: space-between; align-items: center; padding: 9px 12px;
+  background: #f6f8f4; border-bottom: 1px solid var(--rule); font-size: 12px; font-weight: 650;
+}
+.zeia-rack-list-scroll { max-height: 245px; overflow-y: auto; }
+.zeia-rack-list-scroll button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-top: 1px solid #edf2eb; font-size: 12.5px; transition: background-color .14s ease;
+}
+.zeia-rack-list-scroll button:first-child { border-top: none; }
+.zeia-rack-list-scroll button:hover { background: #f2f7f0; }
+.zeia-rack-list-scroll button[aria-pressed=true] { background: #e3efe4; }
+.zeia-rack-list-scroll button strong { display: block; font-size: 12.5px; font-weight: 650; }
+.zeia-rack-list-scroll button small { display: block; font-size: 11px; color: var(--quiet); }
+
+/* --- Ubicador Global de Infraestructura --- */
+.zeia-locator {
+  background: #fff; border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px;
+}
+.zeia-locator-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.zeia-locator-search {
+  flex: 1 1 280px; display: flex; align-items: center; gap: 8px;
+  border: 1px solid var(--rule); border-radius: 8px; padding: 7px 11px; background: #f8faf6; color: var(--quiet);
+}
+.zeia-locator-search input {
+  width: 100%; background: transparent; border: none; outline: none; font-size: 13.5px; color: var(--ink);
+}
+.zeia-locator-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.zeia-locator-chips button {
+  border: 1px solid var(--rule); border-radius: 999px; padding: 5px 10px;
+  font-size: 12px; font-weight: 600; color: var(--quiet); background: #fff;
+}
+.zeia-locator-chips button:hover { background: #eef5eb; color: var(--ink); }
+.zeia-locator-chips button[aria-pressed=true] { background: #185640; color: #fff; border-color: #185640; }
+
+.zeia-locator-results { margin-top: 10px; border-top: 1px solid var(--rule); padding-top: 10px; }
+.zeia-locator-meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--quiet); margin-bottom: 6px; }
+.zeia-locator-results ul { display: grid; gap: 4px; max-height: 290px; overflow-y: auto; }
+.zeia-locator-results li { display: flex; align-items: center; gap: 6px; }
+.zeia-locator-row {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 7px 10px;
+  border: 1px solid #e7eee6; border-radius: 8px; background: #fbfcf9;
+}
+.zeia-locator-row:hover { background: #eaf3ea; border-color: #b7ceb9; }
+.zeia-locator-icon {
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
+  background: #e5efde; color: #185640; flex: none;
+}
+.zeia-locator-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+  padding: 2px 7px; border-radius: 6px; background: #edf3ec; color: #244738; white-space: nowrap;
+}
+.zeia-locator-zoom {
+  display: inline-flex; align-items: center; gap: 4px; padding: 7px 10px; border-radius: 8px;
+  border: 1px solid var(--rule); background: #fff; font-size: 12px; font-weight: 600; color: var(--green);
+}
+.zeia-locator-zoom:hover { background: #e5efde; }
+
+/* --- Modal Nativo <dialog> Instrumento de Zoom por Nivel --- */
+dialog.zeia-zoom-dialog {
+  margin: auto; width: min(1120px, calc(100vw - 24px)); max-height: min(90vh, 860px);
+  border: 1px solid #c9d6ca; border-radius: 16px; padding: 0; background: #fff; color: var(--ink);
+  box-shadow: 0 24px 60px rgba(12, 32, 24, 0.34); overflow: hidden;
+}
+dialog.zeia-zoom-dialog[open] { display: grid; }
+dialog.zeia-zoom-dialog:modal { overscroll-behavior: contain; }
+dialog.zeia-zoom-dialog::backdrop {
+  overflow: hidden; overscroll-behavior: contain;
+  background: rgba(16, 40, 31, 0.56); backdrop-filter: blur(4px);
+}
+.zeia-zoom-shell { display: grid; grid-template-rows: auto auto minmax(0, 1fr); max-height: min(90vh, 860px); }
+.zeia-zoom-header {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 15px 20px; border-bottom: 1px solid var(--rule); background: #f6f8f3;
+}
+.zeia-zoom-eyebrow { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: #356048; }
+.zeia-zoom-header h1 { font-size: 21px; font-weight: 680; letter-spacing: -.02em; }
+.zeia-zoom-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.zeia-zoom-close {
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px;
+  border: 1px solid var(--rule); background: #fff; color: var(--ink);
+}
+.zeia-zoom-close:hover { background: #e8f0e6; }
+.zeia-zoom-tabs {
+  display: flex; gap: 6px; overflow-x: auto; padding: 10px 20px; border-bottom: 1px solid var(--rule); background: #fff;
+}
+.zeia-zoom-tabs button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid var(--rule); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.zeia-zoom-tabs button[aria-pressed=true] { background: #185640; color: #fff; border-color: #185640; }
+
+.zeia-zoom-body {
+  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .95fr); gap: 16px;
+  padding: 16px 20px; overflow: auto;
+}
+.zeia-zoom-left { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.zeia-din-rail {
+  background: #f4f7f2; border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px;
+}
+.zeia-din-label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--quiet); margin-bottom: 8px; }
+.zeia-din-modules { display: flex; flex-wrap: wrap; gap: 6px; }
+.zeia-din-modules button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px;
+  border: 1px solid var(--rule); background: #fff; font-size: 12px;
+}
+.zeia-din-modules button small { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--quiet); }
+.zeia-din-modules button[aria-pressed=true] { background: #185640; color: #fff; border-color: #185640; }
+.zeia-din-modules button[aria-pressed=true] small { color: #d6eac9; }
+
+.zeia-zoom-canvas { background: #f3f7f1; border: 1px solid var(--rule); border-radius: 12px; padding: 10px; overflow: auto; }
+.zeia-zoom-canvas svg { width: 100%; height: auto; display: block; }
+.zeia-zoom-node { cursor: pointer; }
+
+.zeia-zoom-inspector { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.zeia-zoom-active-card { background: #f8faf6; border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
+.zeia-zoom-active-card h2 { font-size: 17px; font-weight: 680; margin-top: 8px; }
+.zeia-zoom-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.zeia-zoom-metrics > div { background: #fff; border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; }
+.zeia-zoom-metrics dt { font-size: 11px; color: var(--quiet); }
+.zeia-zoom-metrics dd { font-size: 13.5px; font-weight: 680; color: var(--ink); margin-top: 2px; }
+
+.zeia-zoom-circuits-box { background: #fff; border: 1px solid var(--rule); border-radius: 12px; padding: 12px; }
+.zeia-zoom-filter {
+  margin-top: 8px; display: flex; align-items: center; gap: 6px; padding: 6px 9px;
+  border: 1px solid var(--rule); border-radius: 8px; background: #f8faf6; color: var(--quiet);
+}
+.zeia-zoom-filter input { width: 100%; background: transparent; border: none; outline: none; font-size: 12.5px; color: var(--ink); }
+.zeia-zoom-circuit-list { margin-top: 8px; display: grid; gap: 4px; max-height: 270px; overflow-y: auto; }
+.zeia-zoom-circuit-list button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+  border: 1px solid #edf2eb; border-radius: 8px; background: #fbfcf9; font-size: 12.5px;
+}
+.zeia-zoom-circuit-list button:hover { background: #eef5eb; }
+.zeia-zoom-circuit-list button[aria-pressed=true] { background: #e3efe4; border-color: #185640; }
+
+@media (max-width: 860px) {
+  .zeia-anatomy-grid, .zeia-zoom-body { grid-template-columns: minmax(0, 1fr); }
+}

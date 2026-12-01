@@ -8,6 +8,7 @@ export interface ManagerUser {
 export interface AuthSession {
   token: string;
   user: ManagerUser;
+  is_demo?: boolean;
 }
 
 export interface SiteInfo {

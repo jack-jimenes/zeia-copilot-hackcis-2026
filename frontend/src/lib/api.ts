@@ -100,6 +100,14 @@ export function postLogin(body: { email: string; password: string }) {
   return request<AuthSession>("/api/auth/login", jsonBody(body), false);
 }
 
+export function fetchDemoStatus(signal?: AbortSignal) {
+  return request<{ enabled: boolean }>("/api/auth/demo-status", { signal }, false);
+}
+
+export function postDemoLogin() {
+  return request<AuthSession>("/api/auth/demo", { method: "POST" }, false);
+}
+
 export function fetchMe(signal?: AbortSignal) {
   return request<{ user: ManagerUser }>("/api/auth/me", { signal });
 }

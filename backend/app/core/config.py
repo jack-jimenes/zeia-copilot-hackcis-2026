@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     STORAGE_DIR: Path = ROOT_DIR / ".zeia-storage"
     JWT_SECRET: str = ""
     JWT_EXPIRES_HOURS: int = Field(default=72, gt=0)
+    DEMO_EMAIL: str = ""
+    DEMO_PASSWORD: str = ""
 
     @property
     def use_supabase(self) -> bool:

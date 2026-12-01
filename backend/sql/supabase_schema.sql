@@ -90,6 +90,8 @@ alter table public.circuit_catalog add column if not exists raw_code text;
 alter table public.circuit_catalog add column if not exists normalized_code text;
 alter table public.circuit_catalog add column if not exists equipment_type text;
 alter table public.circuit_catalog add column if not exists parent_code text;
+alter table public.users add column if not exists is_demo boolean not null default false;
+create unique index if not exists users_single_demo_idx on public.users (is_demo) where is_demo;
 
 -- El JWT de la aplicación se valida en FastAPI. Solo su rol de servidor usa la Data API.
 alter table public.users enable row level security;
