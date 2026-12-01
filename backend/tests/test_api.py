@@ -383,14 +383,146 @@ def read_events(response) -> list[dict]:
     return [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
 
 
-def test_rejects_autocad_with_friendly_notice(client, manager):
-    notice = ("Los planos de AutoCAD (.dwg) deben exportarse primero a PDF (Ctrl+P → DWG to PDF) "
-              "o imagen PNG para analizar sus pisos y circuitos.")
-    for suffix in (".DWG", ".dxf"):
+def test_rejects_invalid_cad(client, manager):
+    for suffix, notice in ((".DWG", "cabecera DWG válida"), (".dxf", "No se pudo leer el DXF")):
         for stream in (False, True):
-            response = register_plan(client, manager[1], b"AC1015", "plano" + suffix, stream)
-            assert response.status_code == 400
-            assert response.json()["detail"] == notice
+            response = register_plan(client, manager[1], b"invalid", "plano" + suffix, stream)
+            if stream:
+                assert read_events(response)[-1]["type"] == "error"
+                assert notice in read_events(response)[-1]["message"]
+            else:
+                assert response.status_code == 422
+                assert notice in response.json()["detail"]
+
+
+def unifilar_dxf() -> bytes:
+    import ezdxf
+
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    load = doc.blocks.new("Carga")
+    load.add_attdef("USO", insert=(0, 0), dxfattribs={"height": 1})
+
+    def label(text, x, y):
+        model.add_text(text, dxfattribs={"insert": (x, y), "height": 1})
+
+    model.add_line((0, 0), (40, 0))
+    label("TG-01", 0, 1)
+    for x, code in ((10, "C-01"), (20, "Línea 2"), (30, "C-03"), (40, "C-04")):
+        model.add_line((x, 0), (x, -25))
+        label(code, x + 1, -10)
+    model.add_blockref("Carga", (10, -25)).add_auto_attribs({"USO": "Bombas"})
+    model.add_mtext("AA-02 5 kW", dxfattribs={"insert": (21, -25), "char_height": 1})
+    label("TD-A2", 31, -25)
+    model.add_lwpolyline([(30, -25), (30, -50)])
+    label("C-01", 31, -40)
+    label("Iluminación", 31, -50)
+    # El texto queda en otro hilo. La intersección interior no representa un empalme.
+    model.add_line((33, -20), (53, -20))
+    label("Bombas de reserva", 53, -20)
+    label("C-99", 53, 3)
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
+
+
+def test_cad_onboarding_shows_connections_and_ambiguity(client, manager):
+    content = unifilar_dxf()
+    response = register_plan(client, manager[1], content, "UNIFILAR.DXF", stream=True)
+    events = read_events(response)
+    assert events[-1]["type"] == "done", events
+    site_id = events[-1]["result"]["site"]["site_id"]
+    catalog = client.get(f"/api/sites/{site_id}/circuits", headers=manager[1]).json()
+    topology = catalog["unifilar"]
+    boards = {board["id"]: board["code"] for board in topology["boards"]}
+    outlets = {(boards.get(row["board_id"]), row["code"]): row for row in topology["outlets"]}
+    assert outlets["TG-01", "C-01"]["load"] == "Bombas"
+    assert outlets["TG-01", "Línea 2"]["load"] == "Aire acondicionado · AA-02 5 kW"
+    assert boards[outlets["TG-01", "C-03"]["downstream_board_id"]] == "TD-A2"
+    assert outlets["TD-A2", "C-01"]["load"] == "Iluminación"
+    assert outlets["TG-01", "C-04"]["status"] == "pending"
+    assert outlets[None, "C-99"]["status"] == "pending"
+    assert {row["normalized_code"] for row in catalog["circuits"]} == {"linea2"}
+    assert outlets["TG-01", "C-01"]["evidence"][-1]["handle"]
+    original = client.get(f"/api/sites/{site_id}/plan", headers=manager[1])
+    assert original.content == content and original.headers["content-disposition"] == 'attachment; filename="unifilar.dxf"'
+
+
+def test_feeder_schedule_keeps_board_and_destinations_when_geometry_is_too_large(monkeypatch):
+    import ezdxf
+    from app.services import unifilar
+
+    monkeypatch.setattr(unifilar, "MAX_SEGMENTS", 2)
+    doc = ezdxf.new()
+    doc.layers.new("CUADRO")
+    model = doc.modelspace()
+
+    def label(text, x, y, layer="0"):
+        model.add_text(text, dxfattribs={"insert": (x, y), "height": 1, "layer": layer})
+
+    for x in range(3):
+        model.add_line((x, 60), (x, 90))
+    label("TG-01", 0, 100)
+    label("TD-A1", 500, 100)
+    label("TABLERO ALUMBRADO", 500, 97)
+    label("ALIMENTADOR N°", 0, 30, "CUADRO")
+    label("TABLERO", 0, 26, "CUADRO")
+    for idx, (x, target) in enumerate(((20, "TD-A1"), (32, "Bombas"), (44, "RESERVA")), 1):
+        label(str(idx), x, 30, "CUADRO")
+        label(target, x, 26, "CUADRO")
+    stream = io.StringIO()
+    doc.write(stream)
+    topology, circuits = unifilar.import_unifilar(stream.getvalue().encode("utf-8"), ".dxf")
+    assert topology["partial"]
+    boards = {board["id"]: board["code"] for board in topology["boards"]}
+    outlets = {outlet["code"]: outlet for outlet in topology["outlets"]}
+    assert boards[outlets["Línea 1"]["board_id"]] == "TG-01"
+    assert boards[outlets["Línea 1"]["downstream_board_id"]] == "TD-A1"
+    assert outlets["Línea 1"]["load"] == "Iluminación"
+    assert outlets["Línea 2"]["load"] == "Bombas"
+    assert outlets["Línea 3"]["load"] == "RESERVA"
+    assert {row["status"] for row in outlets.values()} == {"label"}
+    assert not circuits
+
+
+def test_cad_floor_inventory_is_available_for_existing_sites(client, manager):
+    import ezdxf
+    from app.services.storage import storage
+    from app.services.unifilar import asset_key
+
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    for text, x, y in (
+        ("FAN COIL : HALL ASCENSORES SOTANO", 0, 0),
+        ("SECAMANOS 4 to PISO SS. HH. MUJERES", 0, 10),
+        ("TD-A1", 0, 100),
+        ("TABLERO ALUMBRADO 1ER. PISO", 0, 97),
+        ("REFRIGERADORA · COCINA · PISO 2", 0, 30),
+        ("ALUMBRADO SALA VENTAS, 1°, 2° Y 3° PISO", 0, 40),
+    ):
+        model.add_text(text, dxfattribs={"insert": (x, y), "height": 1})
+    stream = io.StringIO()
+    doc.write(stream)
+    response = register_plan(client, manager[1], stream.getvalue().encode("utf-8"), "unifilar.dxf")
+    assert response.status_code == 200, response.text
+    site_id = response.json()["site"]["site_id"]
+    key = asset_key(manager[0]["user"]["id"], site_id)
+    old_map = json.loads(storage.get_asset(key))
+    old_map.pop("inventory")
+    storage.put_asset(key, json.dumps(old_map).encode(), "application/json", overwrite=True)
+
+    result = client.get(f"/api/sites/{site_id}/circuits", headers=manager[1])
+    assert result.status_code == 200, result.text
+    inventory = result.json()["unifilar"]["inventory"]
+    named = {(row["floor_name"], row["room"], row["name"]): row for row in inventory}
+    assert ("Sótano", "Hall de ascensores", "Aire acondicionado") in named
+    assert ("Piso 4", "Baños de mujeres", "Secamanos") in named
+    assert ("Piso 2", "Cocina", "Refrigeración") in named
+    assert any(row["floor"] == 1 and row["meter_code"] == "tda1" for row in inventory)
+    multiple = [row for row in inventory if row["source"].startswith("ALUMBRADO SALA VENTAS")]
+    assert {row["floor"] for row in multiple} == {1, 2, 3}
+    assert all(row["meter_code"] is None for row in multiple)
+    assert json.loads(storage.get_asset(key))["inventory"] == inventory
 
 
 def test_rotated_plan_catalogue_and_stream_progress(client, manager):

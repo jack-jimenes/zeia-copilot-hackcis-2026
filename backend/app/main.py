@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
+from storage3.exceptions import StorageApiError
 
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
@@ -25,7 +26,7 @@ from app.services.history_ingest import ingest_history_csv
 from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
 from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
 from app.services.simulator import run_simulation
-from app.services.plan_extractor import AUTOCAD_NOTICE
+from app.services.unifilar import CAD_TYPES, asset_key, import_unifilar
 from app.services.storage import OlderIotBlock, SiteBusy, SiteNotFound, storage
 from app.services.voice import generate_executive_briefing, stream_briefing_audio
 
@@ -226,8 +227,6 @@ async def _onboard_args(user: CurrentUser, site_name: str = Form(..., min_length
                         archetype: str = Form(default="mediano"), bill_file: UploadFile = File(...),
                         plan_file: UploadFile | None = File(default=None), tc: float = Form(default=3.75, gt=0, le=15)) -> tuple:
     plan_name = (plan_file.filename or "") if plan_file else None
-    if plan_name and Path(plan_name).suffix.lower() in {".dwg", ".dxf"}:
-        raise HTTPException(400, detail=AUTOCAD_NOTICE)
     bill = await _read_upload(bill_file, "El recibo")
     plan = await _read_upload(plan_file, "El plano") if plan_file else None
     return user["id"], site_name, archetype, bill, bill_file.filename or "", plan, plan_name, tc
@@ -258,10 +257,33 @@ async def api_onboard_site_stream(args: Annotated[tuple, Depends(_onboard_args)]
 @app.get("/api/sites/{site_id}/circuits")
 def api_site_circuits(site_id: UUID, user: CurrentUser) -> dict:
     owner, site = user["id"], str(site_id)
-    storage.get_site(owner, site)
+    record = storage.get_site(owner, site)
     fields = ("raw_code", "normalized_code", "friendly_name", "floor_number", "area_id", "equipment_type")
-    return {"site_id": site, "floors": [public_floor(row, site) for row in storage.floors(owner, site) if row.get("floor_number")],
-            "circuits": [{key: row[key] for key in fields} for row in storage.circuits(owner, site)]}
+    result = {"site_id": site, "floors": [public_floor(row, site) for row in storage.floors(owner, site) if row.get("floor_number")],
+              "circuits": [{key: row[key] for key in fields} for row in storage.circuits(owner, site)]}
+    if record.get("plan_type") in CAD_TYPES.values():
+        key = asset_key(owner, site)
+        asset = storage.get_asset(key)
+        if asset is None:
+            raise HTTPException(404, detail="El mapa del unifilar no está disponible.")
+        topology = json.loads(asset)
+        if "inventory" not in topology:
+            try:
+                plan = storage.get_asset(record["plan_key"])
+                if plan:
+                    refreshed, _ = import_unifilar(plan, Path(record["plan_key"]).suffix)
+                    topology["inventory"] = refreshed["inventory"]
+                    storage.put_asset(key, json.dumps(topology, ensure_ascii=False).encode("utf-8"),
+                                      "application/json", overwrite=True)
+                    try:
+                        storage.get_site(owner, site)
+                    except SiteNotFound:
+                        storage.discard_replaced_asset(key)
+                        raise
+            except (ValueError, OSError, StorageApiError):
+                logger.warning("No se pudo actualizar el inventario de un plano existente.")
+        result["unifilar"] = topology
+    return result
 
 
 @app.get("/api/sites/{site_id}/floors/{floor_number}/image")
@@ -307,7 +329,11 @@ def api_get_site_plan(site_id: UUID, user: CurrentUser) -> Response:
     asset = storage.get_asset(site["plan_key"])
     if asset is None:
         raise HTTPException(404, detail="El plano no está disponible.")
-    return Response(asset, media_type=site["plan_type"], headers={"X-Content-Type-Options": "nosniff"})
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if site["plan_type"] in CAD_TYPES.values():
+        extension = Path(site["plan_key"]).suffix
+        headers["Content-Disposition"] = f'attachment; filename="unifilar{extension}"'
+    return Response(asset, media_type=site["plan_type"], headers=headers)
 
 
 @app.delete("/api/sites/{site_id}")

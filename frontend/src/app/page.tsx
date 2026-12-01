@@ -403,10 +403,11 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
       stopVoice();
       setRetry(value => value + 1);
     }}
-    onOnboardSuccess={(newSiteId, message) => {
+    onOnboardSuccess={(newSiteId, message, hasUnifilar) => {
       setSiteId(newSiteId);
       setSelectedMonth(undefined);
-      setActiveView("overview");
+      if (hasUnifilar) setUploadOpen(false);
+      setActiveView(hasUnifilar ? "infrastructure" : "overview");
       setExtra(null);
       setBannerInsight(message);
       stopVoice();

@@ -6,7 +6,6 @@ import { onboardSiteStream, uploadInvoicePdf, uploadSiteHistoryCsv } from "@/lib
 import type { DashboardPayload, OnboardProgress, PipelineStep } from "@/lib/types";
 
 export type UploadTab = "monthly" | "onboard" | "history";
-const AUTOCAD_NOTICE = "Los planos de AutoCAD (.dwg) deben exportarse primero a PDF (Ctrl+P → DWG to PDF) o imagen PNG para analizar sus pisos y circuitos.";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 interface PdfUploadModalProps {
@@ -16,7 +15,7 @@ interface PdfUploadModalProps {
   siteId?: string;
   onClose: () => void;
   onSuccess: (dashboard: DashboardPayload, insight: string) => void;
-  onOnboardSuccess: (siteId: string, message: string) => void;
+  onOnboardSuccess: (siteId: string, message: string, hasUnifilar: boolean) => void;
 }
 
 const DEFAULT_STAGES: PipelineStep[] = [
@@ -45,9 +44,7 @@ export function PdfUploadModal({
   const [insight, setInsight] = useState<string | null>(null);
   const [progress, setProgress] = useState<OnboardProgress | null>(null);
   const [historyFile, setHistoryFile] = useState<File | null>(null);
-  const [planWarning, setPlanWarning] = useState("");
   const activeRequest = useRef<AbortController | null>(null);
-  const planInput = useRef<HTMLInputElement>(null);
 
   // Estado formulario "+ Nueva sede"
   const [siteName, setSiteName] = useState("");
@@ -108,7 +105,7 @@ export function PdfUploadModal({
       setError("Adjunta el recibo eléctrico en PDF o imagen para activar la nueva sede.");
       return;
     }
-    if (processing || planWarning) return;
+    if (processing) return;
     if (billFile.size > MAX_UPLOAD_BYTES || (planFile && planFile.size > MAX_UPLOAD_BYTES)) {
       setError("El recibo y el plano pueden pesar hasta 5 MB cada uno.");
       return;
@@ -133,7 +130,7 @@ export function PdfUploadModal({
       setSiteName("");
       setBillFile(null);
       setPlanFile(null);
-      onOnboardSuccess(res.site.site_id, res.message);
+      onOnboardSuccess(res.site.site_id, res.message, /\.(dwg|dxf)$/i.test(planFile?.name ?? ""));
     } catch (err) {
       if (!controller.signal.aborted) {
         setProgress(null);
@@ -143,12 +140,6 @@ export function PdfUploadModal({
       activeRequest.current = null;
       setProcessing(false);
     }
-  }
-
-  function selectPlan(file?: File) {
-    const cad = /\.(dwg|dxf)$/i.test(file?.name || "");
-    setPlanWarning(cad ? AUTOCAD_NOTICE : "");
-    setPlanFile(cad ? null : file ?? null);
   }
 
   async function handleHistorySubmit(event: React.FormEvent) {
@@ -227,7 +218,7 @@ export function PdfUploadModal({
             onClick={() => {
               if (tab !== "onboard") {
                 setBillFile(null);
-                selectPlan();
+                setPlanFile(null);
                 setProgress(null);
                 setInsight(null);
               }
@@ -377,27 +368,18 @@ export function PdfUploadModal({
             <label className="block rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-3">
               <span className="font-medium text-zinc-900">2. Plano o distribución de tienda (opcional)</span>
               <span className="mt-0.5 block text-[11px] text-zinc-500">
-                Adjunta un plano en PDF o imagen para identificar los pisos y sus equipos.
+                Usa el unifilar DWG o DXF para identificar qué alimenta cada salida. También puedes adjuntar un PDF o una imagen para identificar pisos y equipos.
               </span>
               <input
-                ref={planInput}
                 type="file"
                 accept=".png,.jpg,.jpeg,.webp,.pdf,.dwg,.dxf"
-                onChange={(e) => selectPlan(e.target.files?.[0])}
+                onChange={(e) => setPlanFile(e.target.files?.[0] ?? null)}
                 className="mt-2 block w-full text-[11px] text-zinc-700 file:mr-2 file:rounded file:border-0 file:bg-zinc-200 file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-zinc-900"
               />
             </label>
-            {planWarning && <div role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-900">
-              <p>{planWarning}</p>
-              <button type="button" className="mt-2 underline" onClick={() => {
-                if (planInput.current) planInput.current.value = "";
-                selectPlan();
-              }}>Quitar plano</button>
-            </div>}
-
             <button
               type="submit"
-              disabled={processing || Boolean(planWarning)}
+              disabled={processing}
               className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
               {processing ? (

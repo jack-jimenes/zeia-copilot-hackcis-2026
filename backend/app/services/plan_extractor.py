@@ -17,7 +17,6 @@ from PIL import Image, ImageOps
 from app.services.pdf_ingest import PDFIUM_LOCK, validate_document
 
 logger = logging.getLogger(__name__)
-AUTOCAD_NOTICE = "Los planos de AutoCAD (.dwg) deben exportarse primero a PDF (Ctrl+P → DWG to PDF) o imagen PNG para analizar sus pisos y circuitos."
 MAX_FLOORS = 8
 _DPI = 270
 _QUADRANTS = ((0, 0, .54, .54), (.46, 0, 1, .54), (0, .46, .54, 1), (.46, .46, 1, 1))

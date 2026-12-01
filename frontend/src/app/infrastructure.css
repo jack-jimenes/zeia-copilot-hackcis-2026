@@ -1,0 +1,47 @@
+.unifilar-node-cost { margin-top: auto; padding-top: 7px; font-size: .75rem; color: var(--green); font-weight: 650; }
+.infra-bill {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 26px; padding: 13px 18px;
+  background: #edf5ec; border: 1px solid var(--rule); border-radius: 10px;
+}
+.infra-bill span,.infra-bill strong { display: block; }
+.infra-bill span,.infra-bill p { color: var(--quiet); font-size: .8125rem; }
+.infra-bill strong { font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+.inventory-switch { width: fit-content; }
+.inventory-picker { display: flex; gap: 8px; align-items: center; color: var(--ink); font-size: .875rem; font-weight: 600; }
+.inventory-picker select { border: 1px solid var(--rule); border-radius: 8px; padding: 8px 12px; background: white; }
+.inventory-workspace {
+  display: grid; align-items: start; gap: 16px; margin-top: 18px;
+  grid-template-columns: minmax(0, 1fr) minmax(210px, .4fr);
+}
+.inventory-rooms {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px;
+  padding: 2px; background: #cfdbcf; border: 1px solid #cfdbcf; border-radius: 11px;
+}
+.inventory-room { min-width: 0; padding: 12px; border-radius: 7px; background: #f4f8f2; }
+.inventory-room:only-child,.inventory-room:nth-child(odd):has(+ .unknown-room) { grid-column: 1 / -1; }
+.inventory-room.unknown-room { background: #fbfaf6; border: 1px dashed #b5b5a3; grid-column: 1 / -1; }
+.inventory-room h3 { margin-bottom: 8px; font-size: .875rem; font-weight: 650; }
+.inventory-equipment { display: grid; gap: 5px; }
+.unknown-room .inventory-equipment { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.inventory-equipment button {
+  display: flex; align-items: flex-start; gap: 7px; padding: 6px; border: 1px solid transparent;
+  border-radius: 7px; text-align: left; overflow-wrap: anywhere;
+}
+.inventory-equipment button:hover { background: #e9f1e8; }
+.inventory-equipment button[aria-pressed=true] { background: #e7f1e7; border-color: #77a686; }
+.inventory-equipment button svg { flex: none; margin-top: 2px; color: var(--green); }
+.inventory-equipment strong,.inventory-equipment small { display: block; }
+.inventory-equipment strong { font-size: .8125rem; }
+.inventory-equipment small { font-size: .75rem; }
+.inventory-detail h3 { margin-top: 0; }
+.inventory-amount { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.inventory-amount span,.inventory-amount strong { display: block; }
+.inventory-amount span { font-size: .8125rem; color: var(--quiet); }
+.inventory-amount strong { color: var(--green); font-size: 1rem; margin-top: 3px; }
+.inventory-panel .unifilar-notice { margin-top: 14px; }
+@media (max-width: 760px) {
+  .inventory-workspace { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 480px) {
+  .inventory-rooms { grid-template-columns: minmax(0,1fr); }
+}

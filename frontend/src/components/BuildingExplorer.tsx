@@ -2,25 +2,31 @@ import { useEffect, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChevronRight, FileText, Network } from "lucide-react";
 import { fetchFloorPlanBlobUrl, fetchSiteCircuits, formatPEN } from "@/lib/api";
+import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, liveEnergyRate, unavailableSpend } from "@/lib/infrastructure";
 import { areaTitles, number } from "./EnergyReport";
-import type { DashboardPayload, FloorComparisonItem, HistoryMetrics, SiteCircuit } from "@/lib/types";
+import { CadInfrastructure, InfrastructureBill } from "./CadInfrastructure";
+import type { DashboardPayload, FloorComparisonItem, HistoryMetrics, SiteCatalog } from "@/lib/types";
 
 const equipmentLabels: Record<string, string> = {
   climatizacion: "Climatización", iluminacion: "Iluminación", ventilacion: "Ventilación",
   refrigeracion: "Refrigeración", bombeo: "Bombeo", servicios: "Servicios generales",
 };
 
-function Consumption({ metrics }: { metrics: HistoryMetrics }) {
+function Consumption({ metrics, rate }: { metrics?: HistoryMetrics | null; rate: number | null }) {
+  const spend = estimatedSpend(rate, metrics?.energy_kwh);
+  const night = estimatedSpend(rate, metrics?.night_kwh);
   return <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
-    <div className="rounded-lg bg-[#eef4ed] p-3"><dt>Consumo registrado</dt><dd className="mt-1 text-lg font-semibold">{number(metrics.energy_kwh, 2)} kWh</dd></div>
-    <div className="rounded-lg bg-[#eef4ed] p-3"><dt>Consumo de madrugada</dt><dd className="mt-1 text-lg font-semibold">{number(metrics.night_share_pct, 1)} %</dd></div>
+    <div className="rounded-lg bg-[#eef4ed] p-3"><dt>Gasto estimado</dt><dd className="mt-1 font-semibold">
+      {spend === null ? unavailableSpend(rate, metrics?.energy_kwh) : formatInfrastructureSpend(spend)}
+    </dd></div>
+    {night !== null && <div className="rounded-lg bg-[#eef4ed] p-3"><dt>Gasto de madrugada</dt><dd className="mt-1 font-semibold">{formatInfrastructureSpend(night)}</dd></div>}
   </dl>;
 }
 
 function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerProps, "onArea">) {
   const [selectedFloor, setSelectedFloor] = useState(data.floors[0].floor_number);
   const floor = data.floors.find(item => item.floor_number === selectedFloor) ?? data.floors[0];
-  const [catalog, setCatalog] = useState<SiteCircuit[]>();
+  const [catalog, setCatalog] = useState<SiteCatalog>();
   const [catalogError, setCatalogError] = useState(false);
   const [selection, setSelection] = useState<string>();
   const [image, setImage] = useState<{ floor: number; revision: number; source: string | null }>();
@@ -30,7 +36,7 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
     const controller = new AbortController();
     fetchSiteCircuits(data.site_id, controller.signal).then(result => {
       if (controller.signal.aborted) return;
-      setCatalog(result.circuits);
+      setCatalog(result);
       setCatalogError(false);
     }).catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
     return () => controller.abort();
@@ -56,13 +62,19 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
     };
   }, [data.site_id, floorNumber, floorImage, catalogRevision]);
 
-  const circuits = catalog?.filter(item => item.floor_number === floorNumber) ?? [];
+  const circuits = catalog?.circuits.filter(item => item.floor_number === floorNumber) ?? [];
   const selected = circuits.find(item => item.normalized_code === selection) ??
     circuits.find(item => item.area_id === areaId) ?? circuits[0];
   const usage = selected ? data.historical_circuit_metrics?.[selected.normalized_code] : undefined;
   const liveCircuit = selected ? floor.live?.readings.find(item => item.normalized_code === selected.normalized_code) : undefined;
   const displayedImage = image?.floor === floorNumber && image.revision === catalogRevision ? image : undefined;
+  const rate = billedEnergyRate(data);
+  const liveRate = liveEnergyRate(data);
+  const floorPace = estimatedSpend(liveRate, floor.live?.demand_kw);
+  const circuitPace = estimatedSpend(liveRate, liveCircuit?.active_kw);
+  if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data}/>;
   return <div className="space-y-4">
+    <InfrastructureBill data={data}/>
     <div className="explorer-controls">
       <div role="group" aria-label="Seleccionar piso" className="flex flex-wrap gap-2">
         {data.floors.map(item => <button key={item.floor_number} type="button"
@@ -78,9 +90,6 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
       </div>
       {data.plan_asset_url && <button type="button" className="simple-link" onClick={onPlan}><FileText size={16}/>Ver plano original</button>}
     </div>
-    {data.historical_metrics && <p className="rounded-lg bg-[#eef4ed] px-4 py-3 text-sm">
-      Consumo registrado en la sede <strong>{number(data.historical_metrics.energy_kwh, 2)} kWh</strong>
-    </p>}
     <div className="infrastructure-grid">
       <section className="drawing-panel">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -93,15 +102,17 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
         {floorImage && !displayedImage && <p role="status">Cargando plano del piso…</p>}
         {displayedImage?.source && <img className="mt-4 w-full rounded-xl border border-zinc-100" src={displayedImage.source} alt={`Esquema 2D de ${floor.label}`}/>}
         {displayedImage?.source === null && <p role="alert">No pudimos abrir el plano de este piso.</p>}
-        {floor.live && <p className="mt-4 rounded-lg bg-[#eef4ed] px-3 py-2 text-sm">
-          Demanda del último corte <strong>{number(floor.live.demand_kw, 2)} kW</strong>
+        {floorPace !== null && <p className="mt-4 rounded-lg bg-[#eef4ed] px-3 py-2 text-sm">
+          Al ritmo de la última lectura <strong>{formatInfrastructureSpend(floorPace)} por hora</strong>
         </p>}
-        {floor.metrics && <Consumption metrics={floor.metrics}/>}
+        <Consumption metrics={floor.metrics} rate={rate}/>
       </section>
       <section className="evidence-panel">
         <h2>Equipos del piso</h2>
         {catalogError ? <p role="alert">No pudimos cargar los equipos del piso.</p> : !catalog ? <p role="status">Cargando equipos…</p> :
-          circuits.length === 0 ? <p>El plano aún no tiene equipos identificados para este piso.</p> :
+          circuits.length === 0 ? <p>{data.plan_asset_url
+            ? "No se detectaron equipos para este piso. Usa una copia con rótulos legibles o el unifilar DWG/DXF."
+            : "Esta sede aún no tiene equipos identificados para este piso."}</p> :
           <div className="system-list">{circuits.map(item => <button key={item.normalized_code} type="button"
             aria-pressed={selected?.normalized_code === item.normalized_code} onClick={() => setSelection(item.normalized_code)}>
             <span>{item.friendly_name}<small>{equipmentLabels[item.equipment_type] ?? "Equipo de la sede"}</small></span>
@@ -109,8 +120,8 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
           </button>)}</div>}
         {selected && <div className="mt-4 border-t border-zinc-200 pt-3" aria-live="polite">
           <h3 className="font-semibold">{selected.friendly_name}</h3>
-          {liveCircuit && <p>Demanda en vivo <strong>{number(liveCircuit.active_kw, 2)} kW</strong></p>}
-          {usage ? <Consumption metrics={usage}/> : !liveCircuit && <p>Este equipo aún no tiene lecturas del período seleccionado.</p>}
+          {circuitPace !== null && <p>Al ritmo de la última lectura <strong>{formatInfrastructureSpend(circuitPace)} por hora</strong></p>}
+          <Consumption metrics={usage} rate={rate}/>
         </div>}
       </section>
     </div>

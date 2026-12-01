@@ -62,7 +62,11 @@ En Supabase, aplica [el esquema](backend/sql/supabase_schema.sql) desde el edito
 
 La imagen Docker incluye Tesseract con idioma español para leer recibos escaneados. Si ejecutas FastAPI directamente en tu equipo, instala Tesseract con el idioma `spa` para procesar imágenes o PDFs escaneados.
 
-Para incorporar una sede, adjunta su recibo y un plano en PDF, PNG, JPG o WEBP de hasta 5 MB por archivo. En **Infraestructura** puedes consultar los pisos detectados y sus esquemas. Con `GEMINI_API_KEY` se generan imágenes a partir de zonas genéricas. El servidor guarda los esquemas locales cuando el servicio de imágenes no está disponible.
+Para incorporar una sede, adjunta su recibo y, opcionalmente, un plano de hasta 5 MB. Con un DWG o DXF, **Infraestructura** muestra un mapa de distribución. Selecciona un tablero y una rama para consultar qué alimenta. El archivo original se puede descargar desde el mapa. El importador aprovecha tanto la geometría como los cuadros de alimentadores que relacionan una salida con un destino. Las ramas ambiguas quedan en **Por revisar**. Docker incluye LibreDWG para convertir DWG a DXF. Si ejecutas FastAPI directamente, instala `dwg2dxf` en el `PATH` o junto al ejecutable de Python del entorno virtual. Un archivo DXF se lee directamente.
+
+Para los planos PDF, PNG, JPG o WEBP, Infraestructura muestra los pisos detectados y sus esquemas. Con `GEMINI_API_KEY` se generan imágenes a partir de zonas genéricas. El servidor guarda los esquemas locales cuando el servicio de imágenes no está disponible.
+
+En **Por piso**, los archivos CAD muestran un croquis por ambiente a partir de las ubicaciones que declara el dibujo. El gasto estimado usa el consumo vinculado del período y el costo promedio por kWh de su recibo (importe total dividido entre la energía facturada). Cuando falta uno de esos datos, el mapa indica qué falta por medir o calcular.
 
 Desde **Herramientas → Cargar histórico**, selecciona un CSV de hasta 5 MB con fecha, equipo o medidor y potencia activa. Se aceptan columnas separadas de fecha y hora, potencia reactiva opcional y el formato original del reto. Se conservan las lecturas procesadas de 15 minutos en Storage. Los pisos con lecturas para el período seleccionado se identifican como **AUDITADO · HISTÓRICO**.
 

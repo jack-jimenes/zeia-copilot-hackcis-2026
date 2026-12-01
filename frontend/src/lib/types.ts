@@ -342,6 +342,45 @@ export interface SiteCatalog {
   site_id: string;
   floors: SiteFloor[];
   circuits: SiteCircuit[];
+  unifilar?: SiteUnifilar;
+}
+
+interface UnifilarEvidence {
+  layout: string;
+  layer: string;
+  handle: string;
+  text: string;
+  x: number;
+  y: number;
+}
+
+export interface LocatedEquipment {
+  id: string;
+  floor: number;
+  floor_name: string;
+  room: string | null;
+  name: string;
+  kind: string;
+  meter_code: string | null;
+  circuit: string | null;
+  source: string;
+}
+
+export interface SiteUnifilar {
+  format: "dwg" | "dxf";
+  partial?: boolean;
+  inventory?: LocatedEquipment[];
+  boards: { id: string; code: string; name: string; use?: string | null; evidence: UnifilarEvidence }[];
+  outlets: {
+    id: string;
+    code: string;
+    board_id: string | null;
+    downstream_board_id: string | null;
+    load: string | null;
+    status: "traced" | "label" | "pending";
+    meter_code?: string;
+    evidence: UnifilarEvidence[];
+  }[];
 }
 
 export interface OnboardProgress {

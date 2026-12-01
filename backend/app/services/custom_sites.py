@@ -16,6 +16,7 @@ from app.services.floorplan_generator import generate_and_store_floor_plans
 from app.services.pdf_ingest import invoice_record, parse_invoice, validate_document
 from app.services.plan_extractor import extract_plan_structure
 from app.services.storage import storage
+from app.services.unifilar import CAD_TYPES, asset_key, import_unifilar
 
 _STATE_LOCK = threading.Lock()
 CUSTOM_SITES_PATH = settings.data_gold / "custom_sites.json"
@@ -86,12 +87,22 @@ def onboard_site_events(
     yield {"type": "progress", "progress": 20, "message": "Leyendo recibo eléctrico..."}
     payload, bill_ext, bill_type = parse_invoice(bill_bytes, bill_filename)
     site_id = str(uuid4())
-    plan_key = plan_type = None
-    yield {"type": "progress", "progress": 45, "message": "Identificando pisos y zonas del plano..."}
-    if plan_filename is not None:
-        plan_ext, plan_type = validate_document(plan_filename, plan_bytes or b"")
-        plan_key = f"{owner}/{site_id}/plan{plan_ext}"
-    floors, circuits = extract_plan_structure(plan_bytes, plan_filename)
+    plan_key = plan_type = topology_key = None
+    extension = Path(plan_filename or "").suffix.lower()
+    topology = None
+    if extension in CAD_TYPES:
+        yield {"type": "progress", "progress": 45, "message": "Leyendo tableros y salidas del unifilar…"}
+        topology, circuits = import_unifilar(plan_bytes or b"", extension)
+        plan_type = CAD_TYPES[extension]
+        plan_key = f"{owner}/{site_id}/plan{extension}"
+        topology_key = asset_key(owner, site_id)
+        floors = [{"floor_number": 1, "label": "Unifilar de la sede", "image_storage_path": None}]
+    else:
+        yield {"type": "progress", "progress": 45, "message": "Identificando pisos y zonas del plano..."}
+        if plan_filename is not None:
+            plan_ext, plan_type = validate_document(plan_filename, plan_bytes or b"")
+            plan_key = f"{owner}/{site_id}/plan{plan_ext}"
+        floors, circuits = extract_plan_structure(plan_bytes, plan_filename)
 
     site = {
         "owner_id": owner, "site_id": site_id, "name": name, "archetype": archetype,
@@ -99,19 +110,24 @@ def onboard_site_events(
     }
     invoice = invoice_record(owner, site_id, payload, bill_ext)
     bill_key = invoice["asset_key"]
-    keys = [bill_key, plan_key]
+    keys = [bill_key, plan_key, topology_key]
     saved_floors = []
     cleanup = True
     try:
-        plans = generate_and_store_floor_plans(owner, site_id, floors, circuits)
-        for i in range(len(floors)):
-            yield {"type": "progress", "progress": 65 + (27 * i // max(len(floors) - 1, 1)),
-                   "message": f"Generando planos 2D por cada piso (Piso {i + 1} de {len(floors)})..."}
-            floor = next(plans)
-            keys.append(floor["image_storage_path"])
-            saved_floors.append(floor)
-        if len(floors) == 1:
-            yield {"type": "progress", "progress": 92, "message": "Generando planos 2D por cada piso (Piso 1 de 1)..."}
+        if topology_key and topology is not None:
+            yield {"type": "progress", "progress": 80, "message": "Guardando el mapa de infraestructura…"}
+            saved_floors = floors
+            storage.put_asset(topology_key, json.dumps(topology, ensure_ascii=False).encode("utf-8"), "application/json")
+        else:
+            plans = generate_and_store_floor_plans(owner, site_id, floors, circuits)
+            for i in range(len(floors)):
+                yield {"type": "progress", "progress": 65 + (27 * i // max(len(floors) - 1, 1)),
+                       "message": f"Generando planos 2D por cada piso (Piso {i + 1} de {len(floors)})..."}
+                floor = next(plans)
+                keys.append(floor["image_storage_path"])
+                saved_floors.append(floor)
+            if len(floors) == 1:
+                yield {"type": "progress", "progress": 92, "message": "Generando planos 2D por cada piso (Piso 1 de 1)..."}
         storage.put_asset(bill_key, bill_bytes, bill_type)
         if plan_key and plan_bytes and plan_type:
             storage.put_asset(plan_key, plan_bytes, plan_type)
