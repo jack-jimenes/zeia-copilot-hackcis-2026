@@ -33,37 +33,14 @@ if (!apiOrigin) {
   show("login-error", "El acceso aún no está habilitado. Comunícate con el administrador de ZEIA.");
 } else {
   const button = $("login-demo");
-  const localDemo = localHost && !configuredApiOrigin
-    ? import("./demo-admin.local.js").then(({ demoAdmin }) => demoAdmin).catch(() => null)
-    : null;
   button.hidden = false;
-  button.addEventListener("click", async () => {
+  button.addEventListener("click", () => {
     if (busy) return;
-    button.disabled = true;
-    try {
-      const demoAdmin = localDemo ? await localDemo : null;
-      const useLocalDemo = Boolean(demoAdmin?.email && demoAdmin?.password);
-      const saved = !useLocalDemo && "PasswordCredential" in window && navigator.credentials
-        ? await navigator.credentials.get({ password: true, mediation: "silent" }).catch(() => null)
-        : null;
-      if (busy || $("access").hidden) return;
-      const { email, password } = $("login").elements;
-      if (useLocalDemo) {
-        email.value = demoAdmin.email;
-        password.value = demoAdmin.password;
-      } else if (saved?.type === "password") {
-        email.value = saved.id;
-        password.value = saved.password;
-      }
-      if (email.value && password.value) {
-        show("login-error");
-        $("login-submit").focus();
-      } else {
-        (email.value ? password : email).focus();
-      }
-    } finally {
-      button.disabled = busy;
-    }
+    const { email, password } = $("login").elements;
+    email.value = "zeia@gmail.com";
+    password.value = "***";
+    show("login-error");
+    $("login-submit").focus();
   });
 }
 
