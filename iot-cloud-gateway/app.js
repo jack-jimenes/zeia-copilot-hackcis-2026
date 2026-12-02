@@ -8,10 +8,8 @@ let selectedGateway = 0;
 let busy = false;
 let sites = [];
 let managerRows = [];
-let replayPaused = false;
-let replayEligible = false;
-let replayRequest = false;
-let gatewayMode = "";
+let telemetryRequest = false;
+let hasDeviceBindings = false;
 
 function show(id, message = "") {
   $(id).textContent = message;
@@ -49,7 +47,16 @@ function options(select, entries, placeholder, preferred = select.value) {
 async function managers(preferred) {
   const { managers } = await query("/admin/managers");
   managerRows = managers;
-  options($("managers"), managers.map(row => [row.id, row.company + " · " + row.name]), "Sin gerentes", preferred);
+  const company = managers.find(row => row.id === preferred)?.company ?? $("companies").value;
+  const companies = [...new Set(managers.map(row => row.company))].sort((a, b) => a.localeCompare(b, "es"));
+  options($("companies"), companies.map(name => [name, name]), "Sin empresas", company);
+  $("known-companies").replaceChildren(...companies.map(name => new Option(name, name)));
+  await selectCompany(preferred);
+}
+
+async function selectCompany(preferred) {
+  const company = $("companies").value;
+  options($("managers"), managerRows.filter(row => row.company === company).map(row => [row.id, row.name]), "Sin gerentes", preferred);
   await listSites();
 }
 
@@ -61,7 +68,27 @@ async function listSites(preferred) {
   ++selectedGateway;
   sites = owner ? (await query(ownerPath())).sites : [];
   options($("sites"), sites.map(site => [site.site_id, site.name]), "Sin locales asignados", preferred);
+  renderAssignments();
   await selectSite();
+}
+
+function renderAssignments() {
+  const manager = managerRows.find(item => item.id === $("managers").value);
+  const rows = $("assignment-rows");
+  rows.replaceChildren(...sites.map(site => {
+    const row = document.createElement("tr");
+    for (const content of [manager.company, manager.name, site.name]) {
+      const cell = document.createElement("td");
+      cell.textContent = content;
+      row.append(cell);
+    }
+    return row;
+  }));
+  if (!sites.length) {
+    const cell = rows.insertRow().insertCell();
+    cell.colSpan = 3;
+    cell.textContent = "Todavía no hay locales asignados a este gerente.";
+  }
 }
 
 const localTime = new Intl.DateTimeFormat("es-PE", {
@@ -70,35 +97,58 @@ const localTime = new Intl.DateTimeFormat("es-PE", {
 const localMonth = new Intl.DateTimeFormat("es-PE", { timeZone: "UTC", month: "short", year: "numeric" });
 const monthList = months => months.map(month => localMonth.format(new Date(month + "-01T00:00:00Z"))).join(" · ");
 
-function renderDocuments(documents) {
-  const { plan_extension: extension, history_months: months, invoice_months: invoices } = documents;
+function renderDocuments({ plan_extension: extension, history_months: months, invoice_months: invoices }) {
   $("plan-state").textContent = extension ? "Plano cargado (" + extension.toUpperCase() + ")" : "Pendiente de carga · DWG o DXF";
   $("history-state").textContent = months.length ? monthList(months) : "Pendiente de carga · CSV";
-  $("invoice-state").textContent = invoices.length ? monthList(invoices) : "Pendiente de carga · PDF";
-  replayEligible = months.includes("2026-09");
+  const expected = [...new Set([...months, ...invoices])].sort();
+  $("invoice-count").textContent = expected.length ? `${invoices.length} de ${expected.length} recibos cargados` : "Sin recibos";
+  $("invoice-count").dataset.state = invoices.length === expected.length ? "ready" : "pending";
+  const list = $("invoice-list");
+  list.replaceChildren(...expected.map(month => {
+    const row = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = monthList([month]);
+    const state = document.createElement("span");
+    state.className = "state-chip";
+    state.dataset.state = invoices.includes(month) ? "ready" : "pending";
+    state.textContent = invoices.includes(month) ? "Cargado" : "Pendiente";
+    row.append(label, state);
+    return row;
+  }));
+  if (!expected.length) {
+    const row = document.createElement("li");
+    row.textContent = "Todavía no hay recibos para este local.";
+    list.append(row);
+  }
 }
 
-function renderReplay(status) {
-  const configured = status.source === "historical_replay";
-  replayPaused = Boolean(status.replay_paused);
-  const closed = Boolean(status.replay_finished);
-  const active = configured && !closed && !replayPaused;
-  const statusElement = $("replay-state");
-  statusElement.dataset.state = active || (!configured && status.is_live) ? "running" : replayPaused ? "paused" : "idle";
-  const mode = { simulated_gateway: "Gateway simulado", gateway: "Gateway del local" };
-  statusElement.textContent = configured
-    ? closed ? "Septiembre cerrado" : replayPaused ? "Reproducción en pausa" : "Reproduciendo histórico"
-    : mode[status.source || gatewayMode] || "Reproducción sin iniciar";
-  const stamp = status.last_virtual_ts ? localTime.format(new Date(status.last_virtual_ts)) : "";
-  $("replay-cut").textContent = stamp ? "Último corte · " + stamp
-    : configured ? "Histórico al 15 de septiembre incluido. Próximo corte · 16 sep, 00:00."
-    : replayEligible ? "Listo para iniciar el corte del 16 de septiembre." : "Carga un histórico con datos de septiembre para iniciar.";
-  $("replay").hidden = configured;
-  $("replay").disabled = !replayEligible;
-  $("replay-toggle").textContent = replayPaused ? "Reanudar" : "Pausar";
-  $("replay-toggle").disabled = !configured || closed;
-  $("replay-step").disabled = !configured || closed;
-  $("replay-reset").disabled = !configured;
+function renderTelemetry(status) {
+  const timestamp = Date.parse(status.received_at ?? "");
+  const mins = Number.isFinite(timestamp) ? Math.max(0, Math.floor((Date.now() - timestamp) / 60000)) : null;
+  const state = $("telemetry-state");
+  state.dataset.connected = String(Boolean(status.is_live));
+  const points = status.is_live ? status.matched_circuits ?? 0 : 0;
+  if (status.is_live) state.textContent = `Conectado · ${points} ${points === 1 ? "punto activo" : "puntos activos"}`;
+  else state.textContent = mins === null ? "Sin conexión" : "Sin señal reciente";
+  $("telemetry-age").textContent = "Última lectura: " + (mins === null ? "pendiente" : `hace ${mins} min`);
+}
+
+function renderPublishedDevices(status) {
+  const list = $("device-list");
+  list.replaceChildren();
+  for (const floor of status.latest_readings ?? []) {
+    for (const reading of floor.readings) {
+      const item = document.createElement("p");
+      item.className = "published-device";
+      const label = document.createElement("strong");
+      label.textContent = reading.friendly_name;
+      const code = document.createElement("span");
+      code.textContent = reading.circuit_code;
+      item.append(label, code);
+      list.append(item);
+    }
+  }
+  if (!list.children.length) list.textContent = "Los dispositivos aparecerán después de enviar su primera lectura.";
 }
 
 function renderSchedule(hours) {
@@ -115,17 +165,18 @@ async function refreshConnection({ includeSchedule = false } = {}) {
   if (!$("sites").value) return;
   const gateway = await query(sitePath() + "/gateway");
   if (refresh !== selectedGateway) return;
-  gatewayMode = gateway.mode ?? "";
   renderDocuments(gateway.documents);
-  renderReplay(gateway.status);
+  renderTelemetry(gateway.status);
+  $("telemetry-interval").textContent = `Intervalo de corte: ${gateway.interval_minutes ?? 15} min`;
   if (includeSchedule) renderSchedule(gateway.operating_hours);
   const entries = Object.entries(gateway.devices || {});
+  hasDeviceBindings = entries.length > 0 && (gateway.status.source !== "historical_gateway" || gateway.mode === "gateway");
   const list = $("device-list");
-  list.replaceChildren();
-  if (!entries.length) {
-    list.textContent = "Los dispositivos aparecerán después de enviar su primera lectura.";
+  if (!hasDeviceBindings) {
+    renderPublishedDevices(gateway.status);
     return;
   }
+  list.replaceChildren();
   for (const [device, row] of entries) {
     const form = document.createElement("form");
     form.className = "inline";
@@ -166,6 +217,10 @@ async function selectSite() {
   $("site-record").hidden = true;
   const site = sites.find(item => item.site_id === $("sites").value);
   const manager = managerRows.find(item => item.id === $("managers").value);
+  $("permission-owner").textContent = manager ? "Responsable: " + manager.name + " (" + manager.company + ")"
+    : "Selecciona un gerente para asignarle un local.";
+  $("permission-site").textContent = site ? "Local seleccionado: " + site.name : "Selecciona un local para generar su credencial de ingesta.";
+  $("issue-submit").disabled = !site;
   $("sites").disabled = !sites.length;
   if (!site || !manager) {
     show("context-empty", manager ? "Este gerente aún no tiene locales asignados." : "Agrega un gerente para asignarle un local.");
@@ -180,20 +235,47 @@ async function selectSite() {
   $("site-record").hidden = false;
 }
 
-async function pollReplay() {
-  if (busy || replayRequest || document.hidden || !token || $("site-record").hidden) return;
+async function pollTelemetry() {
+  if (busy || telemetryRequest || document.hidden || !token || $("operation-panel").hidden || $("site-record").hidden) return;
   const current = selectedGateway;
-  replayRequest = true;
+  telemetryRequest = true;
   try {
-    const status = await query(sitePath() + "/replay");
-    if (!busy && token && selectedGateway === current) renderReplay(status);
+    const status = await query(sitePath() + "/telemetry");
+    if (!busy && token && selectedGateway === current) {
+      renderTelemetry(status);
+      if (!hasDeviceBindings) renderPublishedDevices(status);
+    }
   } catch {
-    if (!busy && token && selectedGateway === current) $("replay-cut").textContent = "Esperando actualización del corte.";
+    if (!busy && token && selectedGateway === current) {
+      $("telemetry-state").dataset.connected = "false";
+      $("telemetry-state").textContent = "Estado sin confirmar";
+    }
   } finally {
-    replayRequest = false;
+    telemetryRequest = false;
   }
 }
-setInterval(() => void pollReplay(), 3000);
+setInterval(() => void pollTelemetry(), 30000);
+
+const tabs = [$("operation-tab"), $("access-tab")];
+function showTab(active) {
+  for (const tab of tabs) {
+    const selected = tab === active;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = !selected;
+  }
+  if (active === tabs[0]) void pollTelemetry();
+}
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => showTab(tab));
+  tab.addEventListener("keydown", event => {
+    const target = { ArrowLeft: tabs[1 - index], ArrowRight: tabs[1 - index], Home: tabs[0], End: tabs[1] }[event.key];
+    if (!target) return;
+    event.preventDefault();
+    showTab(target);
+    target.focus();
+  });
+}
 
 function feedback(message, error = false) {
   const target = document.querySelector("dialog[open] .dialog-feedback");
@@ -209,7 +291,7 @@ async function run(message, action) {
   const signingIn = !$("access").hidden;
   if (signingIn && !apiOrigin) return;
   busy = true;
-  $("managers").disabled = $("sites").disabled = true;
+  $("companies").disabled = $("managers").disabled = $("sites").disabled = true;
   const errorId = signingIn ? "login-error" : "error";
   show(errorId);
   if (signingIn) {
@@ -226,7 +308,8 @@ async function run(message, action) {
       show("context-empty", "No pudimos abrir la ficha del local. Vuelve a seleccionarlo.");
     }
   } finally {
-    $("managers").disabled = !managerRows.length;
+    $("companies").disabled = !$("companies").value;
+    $("managers").disabled = !$("managers").value;
     $("sites").disabled = !sites.length;
     if (signingIn) {
       $("login-submit").disabled = false;
@@ -278,6 +361,7 @@ form("login", "Validando acceso…", async fields => {
   $("access").hidden = true;
   $("console").hidden = false;
   $("admin-header").hidden = false;
+  showTab(tabs[0]);
 });
 
 $("logout").addEventListener("click", () => {
@@ -298,6 +382,7 @@ form("new-manager", "Creando cuenta…", async (fields, element) => {
   return "Cuenta creada. Comparte la contraseña inicial por un canal privado.";
 });
 $("managers").addEventListener("change", () => void run("Buscando locales…", () => listSites()));
+$("companies").addEventListener("change", () => void run("Buscando gerentes…", () => selectCompany()));
 $("sites").addEventListener("change", () => void run("Abriendo local…", selectSite));
 $("refresh").addEventListener("click", () => void run("Buscando lecturas…", refreshConnection));
 form("schedule-form", "Guardando horario…", async fields => {
@@ -331,8 +416,8 @@ for (const [button, dialog] of [["open-manager", "manager-dialog"], ["open-site"
   modal.querySelector("[data-close]").addEventListener("click", () => { if (!busy) modal.close(); });
   modal.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
 }
-form("issue", "Generando credencial…", async fields => {
-  const gateway = await query(sitePath() + "/gateway", json({ simulated: fields.get("mode") === "simulated" }));
+form("issue", "Generando credencial…", async () => {
+  const gateway = await query(sitePath() + "/gateway", json({}));
   $("credential").value = gateway.credential;
   $("endpoint").value = apiOrigin + "/api/gateways/ingest";
   $("site-id").value = $("sites").value;
@@ -351,21 +436,4 @@ for (const [id, endpoint, message, result] of [
     await refreshConnection();
     return result;
   });
-}
-$("replay").addEventListener("click", () => void run("Preparando reproducción…", async () => {
-  await query(sitePath() + "/replay", json({}));
-  await refreshConnection();
-  return "Reproducción iniciada. Se detendrá al cierre de septiembre.";
-}));
-for (const [id, action] of [
-  ["replay-toggle", () => replayPaused ? "resume" : "pause"],
-  ["replay-step", () => "step"],
-  ["replay-reset", () => "reset"],
-]) {
-  $(id).addEventListener("click", () => void run("Actualizando reproducción…", async () => {
-    const control = action();
-    ++selectedGateway;
-    renderReplay(await query(sitePath() + "/replay", json({ action: control }, "PUT")));
-    if (control === "reset") return "Histórico al 15 de septiembre restaurado. La reproducción quedó en pausa.";
-  }));
 }

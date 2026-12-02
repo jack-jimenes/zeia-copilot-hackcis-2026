@@ -327,7 +327,7 @@ export interface IotFloorReading {
 }
 
 export interface IotStatus {
-  source?: "historical_replay" | "simulated_gateway" | "gateway";
+  source?: "historical_replay" | "historical_gateway" | "simulated_gateway" | "gateway";
   replay_as_of?: string;
   replay_finished?: boolean;
   replay_paused?: boolean;

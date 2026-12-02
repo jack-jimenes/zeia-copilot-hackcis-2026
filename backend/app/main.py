@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import json
 import logging
 from pathlib import Path
@@ -21,7 +23,7 @@ from storage3.exceptions import StorageApiError
 
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
-from app.services import auth, gateways, historical_replay
+from app.services import auth, gateways, historical_replay, telemetry_publisher
 from app.services.analytics import get_dashboard_payload, get_portfolio_summary, public_floor
 from app.services.cad_executive import UNKNOWN_FLOOR, apply_assignments
 from app.services.cad_extraction import stable_id
@@ -37,8 +39,23 @@ from app.services.voice import generate_executive_briefing, stream_briefing_audi
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_HISTORY_BYTES = 1024 * 1024 * 1024
 MAX_CAD_BYTES = 25 * 1024 * 1024
-app = FastAPI(title="FisiOps · Zeia Copilot API", version="2.0.0")
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    sites = telemetry_publisher.configured_sites()
+    task = asyncio.create_task(telemetry_publisher.run(sites)) if sites else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="FisiOps · Zeia Copilot API", version="2.0.0", lifespan=lifespan)
 
 origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip() and o.strip() != "*"]
 app.add_middleware(
@@ -205,7 +222,7 @@ def api_iot_ingest(block: IotBlock, user: CurrentUser) -> dict:
 @app.get("/api/iot/status")
 def api_iot_status(site_id: UUID, user: CurrentUser) -> dict:
     storage.get_site(user["id"], str(site_id))
-    replay = historical_replay.view(user["id"], str(site_id))
+    replay = historical_replay.view(user["id"], str(site_id)) if str(site_id) not in telemetry_publisher.configured_sites() else None
     return replay["status"] if replay else iot_status(user["id"], str(site_id), verify_owner=False)
 
 
@@ -252,7 +269,8 @@ def admin_gateway(owner: UUID, site: UUID, admin: Admin) -> dict:
     record = storage.get_site(owner_id, site_id)
     config = gateways.get_gateway(owner_id, site_id)
     plan = record.get("plan_key")
-    return {**gateways.public_gateway(config), "status": admin_replay_status(owner, site, admin),
+    return {**gateways.public_gateway(config), "status": iot_status(owner_id, site_id, verify_owner=False),
+            "interval_minutes": telemetry_publisher.SECONDS_PER_BLOCK // 60,
             "operating_hours": storage.operating_hours(owner_id, site_id),
             "documents": {
                 "plan_extension": Path(plan).suffix.lower() if plan else None,
@@ -261,6 +279,11 @@ def admin_gateway(owner: UUID, site: UUID, admin: Admin) -> dict:
             },
             "circuits": [{key: row[key] for key in ("normalized_code", "friendly_name")}
                          for row in storage.circuits(owner_id, site_id)]}
+
+
+@app.get("/api/admin/managers/{owner}/sites/{site}/telemetry")
+def admin_telemetry(owner: UUID, site: UUID, admin: Admin) -> dict:
+    return iot_status(str(owner), str(site))
 
 
 @app.put("/api/admin/managers/{owner}/sites/{site}/operating-hours")

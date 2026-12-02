@@ -149,6 +149,13 @@ class Storage:
         with self.lock:
             return self._read()["users"]
 
+    def telemetry_sites(self, site_ids: frozenset[str]) -> list[dict]:
+        if self.client:
+            return (self.client.table("sites").select("owner_id,site_id,silver_parquet_path,history_summary")
+                    .in_("site_id", sorted(site_ids)).eq("deleting", False).execute().data)
+        with self.lock:
+            return [row for row in self._read()["sites"] if row["site_id"] in site_ids and not row["deleting"]]
+
     def get_site(self, owner: str, site_id: str) -> dict:
         if self.client:
             rows = self._scoped("sites", owner, site_id).eq("deleting", False).limit(1).execute().data

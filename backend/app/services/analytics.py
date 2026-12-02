@@ -28,7 +28,7 @@ from app.services.custom_sites import (
 )
 from app.services.storage import SiteNotFound, storage
 from app.services.iot_stream import LIVE_STATUS, iot_status
-from app.services import historical_replay
+from app.services import historical_replay, telemetry_publisher
 
 if str(settings.root_dir) not in sys.path:
     sys.path.insert(0, str(settings.root_dir))
@@ -813,7 +813,7 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
     resolved = site.get("site_id", "")
     invoices = [row["payload"] for row in storage.invoices(owner, resolved)] if site else []
     summary = site.get("history_summary", {})
-    replay = historical_replay.view(owner, resolved) if site else None
+    replay = historical_replay.view(owner, resolved) if site and resolved not in telemetry_publisher.configured_sites() else None
     replay_floors = {}
     if replay:
         replay_month = historical_replay.MONTH
@@ -1389,7 +1389,7 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None, *,
         sites = []
         for site in storage.list_sites(owner_id):
             invoices = [row["payload"] for row in storage.invoices(owner_id, site["site_id"])]
-            replay = historical_replay.view(owner_id, site["site_id"])
+            replay = historical_replay.view(owner_id, site["site_id"]) if site["site_id"] not in telemetry_publisher.configured_sites() else None
             if replay:
                 invoices = historical_replay.visible_invoices(invoices, replay["closed"])
             selected = next((row for row in invoices if row["ym"] == month), invoices[-1] if invoices else {})

@@ -106,8 +106,8 @@ Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada med
 ### 5. Guía rápida para evaluadores
 
 1. Inicia el backend, el frontend y la consola. Desde administración crea un gerente y asígnale un local con el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf).
-2. En **Dispositivos IoT**, genera una credencial en modo **Gateway simulado**. Ejecuta el [simulador de cortes](iot-cloud-gateway/README.md#alta-manual-y-gateway), vincula los dispositivos a su circuito y observa el último corte en el panel gerencial.
-3. Para Salaverry, carga de forma privada el histórico y los recibos en su propio local. Inicia la [reproducción de septiembre](iot-cloud-gateway/README.md#salaverry) cuando comience la demo. El reloj recorre el 16 al 30 de septiembre una sola vez y habilita el recibo del mes al cierre.
+2. En **Altas y Permisos**, genera la credencial IoT. Tras el primer envío del gateway, vincula los dispositivos al circuito correspondiente desde **Operación de Sedes**.
+3. Para publicar los datos de Salaverry desde el histórico, carga de forma privada el CSV y los recibos en su propio local y configura el [publicador de 15 minutos](iot-cloud-gateway/README.md#publicación-automática-desde-el-servidor) con el UUID del local.
 
 ### 6. Tests
 

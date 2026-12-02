@@ -65,6 +65,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "root", tmp_path)
     monkeypatch.setattr(storage, "client", None)
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", "")
+    monkeypatch.setattr(settings, "IOT_HISTORICAL_SITE_IDS", "")
     monkeypatch.setattr(settings, "FLOORPLAN_IMAGE_MODE", "auto")
     for key in ("GEMINI_API_KEY", "SOL_API_KEY", "SOL_AI_API_KEY"):
         monkeypatch.setattr(settings, key, "")
@@ -1171,7 +1172,7 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     monkeypatch.setattr(historical_replay, "view", lambda owner, site: get_replay(owner, site, now=now))
     initial = dashboard(client, manager, site)
     assert initial["has_invoice"] is False and initial["historical_metrics"]["energy_kwh"] == 5
-    now = started + timedelta(seconds=3)
+    now = started + timedelta(seconds=historical_replay.SECONDS_PER_BLOCK)
     following = dashboard(client, manager, site)
     assert following["historical_metrics"]["energy_kwh"] == 15
     assert following["iot_status"]["last_virtual_ts"] == "2026-09-16T00:00:00-05:00"
@@ -1182,7 +1183,7 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     step = client.put(url, headers=headers, json={"action": "step"}).json()
     assert step["replay_paused"] and step["blocks_received"] == 2
     assert client.put(url, headers=headers, json={"action": "resume"}).json()["replay_paused"] is False
-    now += timedelta(days=3)
+    now += timedelta(days=15)
     finished = dashboard(client, manager, site)
     assert finished["has_invoice"] is True
     assert finished["historical_metrics"]["energy_kwh"] == 30
@@ -1198,6 +1199,39 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     assert rewind["replay_as_of"] == "2026-09-16T00:00:00-05:00"
     restarted = dashboard(client, manager, site)
     assert restarted["has_invoice"] is False and restarted["historical_metrics"]["energy_kwh"] == 8
+
+
+def test_server_publishes_aligned_telemetry_and_cycles_at_month_end(client, manager):
+    from app.services import gateways, telemetry_publisher
+    from app.services.iot_stream import LIMA
+
+    owner = manager[0]["user"]["id"]
+    site = register_plan(client, manager[1]).json()["site"]["site_id"]
+    data = ("Fecha,Hora,Punto de Medicion,kW\n"
+            "2026-09-16,00:00,TD-A2,40\n2026-09-30,23:45,TD-A2,60\n").encode()
+    upload = client.post(f"/api/sites/{site}/ingest-history", headers=manager[1],
+                         files={"file": ("datos.csv", data, "text/csv")})
+    assert upload.status_code == 200, upload.text
+
+    ids = frozenset({site})
+    first_boundary = datetime(2026, 10, 1, tzinfo=LIMA)
+    telemetry_publisher.publish_tick(ids, first_boundary)
+    first = storage.iot_snapshot(owner, site)
+    assert first["demand_kw"] == 60
+    assert first["last_virtual_ts"] == "2026-09-30T23:45:00-05:00"
+    assert first["source"] == "historical_gateway"
+    telemetry_publisher.publish_tick(ids, first_boundary + timedelta(seconds=899))
+    assert storage.iot_snapshot(owner, site)["blocks_received"] == 1
+
+    telemetry_publisher.publish_tick(ids, first_boundary + timedelta(seconds=900))
+    second = storage.iot_snapshot(owner, site)
+    assert second["blocks_received"] == 2
+    assert second["demand_kw"] == 40
+    assert second["last_virtual_ts"] == "2026-10-01T00:00:00-05:00"
+
+    gateways.issue(owner, site, "gateway")
+    telemetry_publisher.publish_tick(ids, first_boundary + timedelta(days=15))
+    assert storage.iot_snapshot(owner, site)["blocks_received"] == 2
 
 
 def test_admin_file_status_and_cad_replacement_are_scoped_to_local(client, manager, monkeypatch):

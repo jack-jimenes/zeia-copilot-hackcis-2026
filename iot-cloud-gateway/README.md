@@ -10,24 +10,14 @@ Entra a `http://127.0.0.1:3001`. La consola usa automáticamente el backend loca
 
 En Vercel, usa `iot-cloud-gateway` como directorio raíz y configura `NEXT_PUBLIC_API_URL` con el origen HTTPS del backend de Railway. La compilación toma esa dirección de la configuración del proyecto. Agrega el origen HTTPS de la consola a `CORS_ORIGINS` en Railway.
 
-## Alta manual y gateway
+## Operación de Sedes y Altas y Permisos
 
-1. Crea la cuenta del gerente e indica el nombre del cliente. El gerente puede manejar varios locales. Cada local pertenece a un gerente.
-2. Crea un local bajo ese gerente con su recibo y su plano. Puedes agregar recibos posteriores desde **Recibos e histórico**.
-3. En **Dispositivos IoT**, genera una credencial y copia la URL de ingesta y el ID del local. Al emitir otra credencial se revoca la anterior.
-4. El gateway usa `POST /api/gateways/ingest` con `Authorization: Bearer <credencial>` y un JSON con `site_id`, `virtual_timestamp` (inicio del cuarto de hora), `interval_minutes: 15` y `readings`. Cada lectura incluye `circuit_code` (ID emitido por el dispositivo), `active_kw_or_mw` y `unit` (`kW`, `MW` o `W`).
-5. Tras el primer envío, pulsa **Actualizar lecturas** y vincula cada dispositivo con su circuito. Los siguientes cortes con lecturas vinculadas aparecerán en el panel del gerente.
+En **Operación de Sedes**, elige empresa, gerente y local. La ficha muestra su horario, plano, recibos e histórico, además del estado y la última lectura del gateway. En **Altas y Permisos**, crea gerentes y locales manualmente, revisa sus asignaciones y genera credenciales para el local seleccionado.
 
-Para comprobar un local creado manualmente, genera la credencial en modo **Gateway simulado**. El comando pide la credencial sin mostrarla y envía cortes automáticamente, uno cada tres segundos. Puedes repetir `--device` por cada medidor.
+El gateway físico usa `POST /api/gateways/ingest` con `Authorization: Bearer <credencial>`. El JSON incluye `site_id`, `virtual_timestamp` (inicio del cuarto de hora), `interval_minutes: 15` y `readings`. Cada lectura lleva `circuit_code` (ID del dispositivo), `active_kw_or_mw` y `unit` (`kW`, `MW` o `W`). Tras el primer envío, pulsa **Actualizar lecturas** y vincula cada dispositivo a su circuito. Una nueva credencial revoca la anterior.
 
-```powershell
-python pipelines/send_gateway_demo.py --api http://127.0.0.1:8001 --site UUID_DEL_LOCAL --device iot-luces
-```
+## Publicación automática desde el servidor
 
-## Salaverry
+En el backend, configura `IOT_HISTORICAL_SITE_IDS` con los UUID de las sedes autorizadas, separados por comas. Cada sede debe tener un histórico que incluya cortes del 16 al 30 de septiembre de 2026. El backend recorre estos cortes continuamente. Publica el último cuarto de hora completado en cada límite :00, :15, :30 y :45, con una marca de tiempo de operación actual. Si faltan lecturas para un corte, espera al siguiente sin generar lecturas artificiales. El estado persistido evita publicar dos veces el mismo corte al reiniciar el servidor.
 
-Selecciona el gerente y el local de Salaverry. En su ficha, carga el histórico completo y los recibos en **Plano CAD, histórico y recibos**. En **Emulador Gateway IoT**, pulsa **Iniciar reproducción** al comenzar la demo. ZEIA muestra primero el acumulado al 15 de septiembre. Publica un corte de 15 minutos cada tres segundos reales a partir del 16 de septiembre de 2026. El último corte empieza el día 30 a las 23:45, hora de Lima. Al cumplirse los 72 minutos de reproducción, habilita el recibo de septiembre cargado y conserva el último corte.
-
-**Pausar** congela el corte actual, **Reanudar** continúa desde allí y **Avanzar corte** publica un intervalo y deja el emulador en pausa. **Reiniciar al 15 sep** usa el histórico más reciente del local y deja el emulador en pausa al final del día 15. Si subes un CSV durante la reproducción, ese CSV se aplica al emulador al reiniciar.
-
-FastAPI guarda el momento de inicio y el Parquet en el almacenamiento privado de ese local. El servidor calcula la posición de la reproducción a partir del tiempo transcurrido, incluso después de reiniciar el servicio. Durante la preparación se puede procesar el histórico sin iniciar aún el reloj.
+El gateway físico tiene prioridad y se configura desde **Altas y Permisos**. Las sedes sin un gateway conectado o sin histórico autorizado aparecen como **Sin conexión**.

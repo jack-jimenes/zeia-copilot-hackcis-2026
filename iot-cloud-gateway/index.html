@@ -32,45 +32,55 @@
     <p id="status" class="status" role="status" hidden></p>
     <div id="console" hidden>
       <h1>Clientes y locales</h1>
+      <div class="admin-tabs" role="tablist" aria-label="Administración de locales">
+        <button id="operation-tab" type="button" role="tab" aria-controls="operation-panel" aria-selected="true">Operación de Sedes</button>
+        <button id="access-tab" type="button" role="tab" aria-controls="permissions-panel" aria-selected="false" tabindex="-1">Altas y Permisos</button>
+      </div>
       <section class="context-bar" aria-label="Contexto activo">
-        <label>1. Cliente y Gerente<select id="managers"></select></label>
+        <label><span><b>1</b> Empresa</span><select id="companies"></select></label>
         <span class="context-arrow" aria-hidden="true">→</span>
-        <label>2. Local asignado<select id="sites"></select></label>
-        <div class="context-actions">
-          <button id="open-manager" type="button" class="secondary">Agregar gerente</button>
-          <button id="open-site" type="button" class="secondary">Agregar local</button>
-        </div>
+        <label><span><b>2</b> Gerente</span><select id="managers"></select></label>
+        <span class="context-arrow" aria-hidden="true">→</span>
+        <label><span><b>3</b> Sede / Local</span><select id="sites"></select></label>
       </section>
-      <p id="context-empty" class="context-empty" hidden></p>
-      <section id="site-record" class="site-record" aria-labelledby="site-title" hidden>
-        <div class="record-heading">
-          <h2 id="site-title"></h2>
-          <p id="site-responsible"></p>
-        </div>
-        <section class="record-schedule" aria-labelledby="schedule-heading">
-          <div>
-            <h3 id="schedule-heading">Horario del local</h3>
-            <p id="schedule-state" class="helper" role="status"></p>
+
+      <div id="operation-panel" role="tabpanel" aria-labelledby="operation-tab">
+        <p id="context-empty" class="context-empty" hidden></p>
+        <section id="site-record" class="site-record" aria-labelledby="site-title" hidden>
+          <div class="record-heading">
+            <div><h2 id="site-title"></h2><p id="site-responsible"></p></div>
+            <span id="invoice-count" class="state-chip"></span>
           </div>
-          <form id="schedule-form">
-            <label>Apertura<input name="opens_at" type="time" required></label>
-            <label>Cierre<input name="closes_at" type="time" required></label>
-            <button class="secondary">Guardar horario</button>
-          </form>
-        </section>
-        <div class="record-grid">
-          <section class="record-block" aria-labelledby="files-heading">
-            <h3 id="files-heading">Plano CAD, histórico y recibos</h3>
-            <div class="document-list">
-              <form id="plan-form" class="document-form">
-                <label for="plan-upload">Plano CAD</label>
-                <p id="plan-state"></p>
+          <div class="record-base">
+            <section class="record-block" aria-labelledby="schedule-heading">
+              <h3 id="schedule-heading">Horario del local</h3>
+              <p id="schedule-state" class="helper" role="status"></p>
+              <form id="schedule-form" class="inline">
+                <label>Apertura<input name="opens_at" type="time" required></label>
+                <label>Cierre<input name="closes_at" type="time" required></label>
+                <button class="primary">Guardar horario</button>
+              </form>
+            </section>
+            <section class="record-block" aria-labelledby="plan-heading">
+              <h3 id="plan-heading">Plano CAD</h3>
+              <p id="plan-state" class="helper"></p>
+              <form id="plan-form" class="document-actions upload-box">
+                <input id="plan-upload" aria-label="Archivo de plano CAD" name="file" type="file" accept=".dwg,.dxf" required>
+                <button>Subir plano</button>
+              </form>
+            </section>
+          </div>
+          <div class="record-grid">
+            <section class="record-block" aria-labelledby="files-heading">
+              <h3 id="files-heading">Control mensual de recibos eléctricos</h3>
+              <ul id="invoice-list" class="invoice-list"></ul>
+              <form id="invoice-form" class="document-form">
                 <div class="document-actions">
-                  <input id="plan-upload" aria-label="Archivo de plano CAD" name="file" type="file" accept=".dwg,.dxf" required>
-                  <button>Subir plano</button>
+                  <input id="invoice-upload" aria-label="Archivo del recibo PDF" name="file" type="file" accept=".pdf,.json" required>
+                  <button>Guardar recibo</button>
                 </div>
               </form>
-              <form id="history-form" class="document-form">
+              <form id="history-form" class="document-form history-form">
                 <label for="history-upload">Histórico de consumo</label>
                 <p id="history-state"></p>
                 <div class="document-actions">
@@ -78,33 +88,40 @@
                   <button>Procesar CSV</button>
                 </div>
               </form>
-              <form id="invoice-form" class="document-form">
-                <label for="invoice-upload">Recibos eléctricos</label>
-                <p id="invoice-state"></p>
-                <div class="document-actions">
-                  <input id="invoice-upload" aria-label="Archivo del recibo PDF" name="file" type="file" accept=".pdf,.json" required>
-                  <button>Guardar recibo</button>
-                </div>
-              </form>
-            </div>
+            </section>
+            <section class="record-block" aria-labelledby="telemetry-heading">
+              <h3 id="telemetry-heading">Telemetría IoT en vivo</h3>
+              <div class="telemetry-readout" aria-live="polite">
+                <strong id="telemetry-state"></strong>
+                <p id="telemetry-age"></p>
+                <p id="telemetry-interval">Intervalo de corte: 15 min</p>
+              </div>
+              <div class="devices-heading">
+                <h4>Dispositivos y vinculación</h4>
+                <button id="refresh" type="button">Actualizar lecturas</button>
+              </div>
+              <div id="device-list" class="devices"></div>
+            </section>
+          </div>
+        </section>
+      </div>
+
+      <div id="permissions-panel" role="tabpanel" aria-labelledby="access-tab" hidden>
+        <div class="permissions-grid">
+          <section class="permissions-card">
+            <h2>Empresa y gerente</h2>
+            <p>Registra un gerente bajo una empresa existente o indica una nueva empresa.</p>
+            <button id="open-manager" type="button" class="secondary">Agregar gerente</button>
           </section>
-          <section class="record-block" aria-labelledby="replay-heading">
-            <h3 id="replay-heading">Emulador Gateway IoT <span>(Telemetría en Vivo)</span></h3>
-            <div class="replay-readout">
-              <span id="replay-state" class="state-chip"></span>
-              <div id="replay-cut"></div>
-            </div>
-            <div class="replay-controls" role="group" aria-label="Controles de reproducción">
-              <button id="replay" type="button" class="primary">Iniciar reproducción</button>
-              <button id="replay-toggle" type="button" class="primary">Pausar</button>
-              <button id="replay-step" type="button">Avanzar corte</button>
-              <button id="replay-reset" type="button">Reiniciar al 15 sep</button>
-            </div>
-            <p id="replay-help" class="helper">Publica cortes de 15 minutos cada 3 segundos, del 16 al 30 de septiembre. Al cierre, conserva el último corte.</p>
-            <form id="issue" class="credential-form">
-              <label>Tipo de gateway<select name="mode"><option value="gateway">Gateway del local</option><option value="simulated">Gateway simulado</option></select></label>
-              <button class="secondary">Generar credencial IoT</button>
-            </form>
+          <section class="permissions-card">
+            <h2>Nuevo local y asignación</h2>
+            <p id="permission-owner">Selecciona un gerente para asignarle un local.</p>
+            <button id="open-site" type="button" class="secondary">Agregar local</button>
+          </section>
+          <section class="permissions-card permission-wide">
+            <h2>Credencial IoT del gateway</h2>
+            <p id="permission-site">Selecciona un local para generar su credencial de ingesta.</p>
+            <form id="issue"><button id="issue-submit" class="primary">Generar credencial IoT</button></form>
             <div id="connection-data" hidden>
               <label>Dirección de ingesta<input id="endpoint" readonly></label>
               <label>ID del local<input id="site-id" readonly></label>
@@ -112,19 +129,19 @@
               <p class="helper">Guarda esta credencial. Al generar otra se revoca la anterior.</p>
             </div>
           </section>
-          <section class="record-block device-block" aria-labelledby="devices-heading">
-            <div class="section-heading">
-              <h3 id="devices-heading">Dispositivos y vinculación</h3>
-              <button id="refresh" type="button">Actualizar lecturas</button>
+          <section class="permissions-card permission-wide">
+            <h2>Asignaciones vigentes</h2>
+            <div class="assignment-table">
+              <table><thead><tr><th>Empresa</th><th>Gerente</th><th>Local</th></tr></thead><tbody id="assignment-rows"></tbody></table>
             </div>
-            <div id="device-list" class="devices"></div>
           </section>
         </div>
-      </section>
+      </div>
       <dialog id="manager-dialog" aria-labelledby="manager-dialog-title">
         <h2 id="manager-dialog-title">Agregar gerente</h2>
         <form id="new-manager">
-          <label>Cliente o empresa<input name="company" minlength="2" maxlength="120" required autofocus></label>
+          <label>Cliente o empresa<input name="company" list="known-companies" minlength="2" maxlength="120" required autofocus></label>
+          <datalist id="known-companies"></datalist>
           <label>Nombre del gerente<input name="name" minlength="2" maxlength="100" required></label>
           <label>Correo<input name="email" type="email" required></label>
           <label>Contraseña inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>

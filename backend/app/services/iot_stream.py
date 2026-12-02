@@ -41,7 +41,7 @@ def _status(site_id: str, snapshot: dict | None) -> dict:
                 "blocks_received": 0, "records_processed": 0, "matched_circuits": 0, "demand_kw": None,
                 "latest_readings": [], "active_alerts": []}
     age = datetime.now(timezone.utc) - datetime.fromisoformat(snapshot["received_at"])
-    expires = timedelta(minutes=20) if snapshot.get("source") == "gateway" else _RECENT_FOR
+    expires = timedelta(minutes=20) if snapshot.get("source") in {"gateway", "historical_gateway"} else _RECENT_FOR
     is_live = timedelta(0) <= age <= expires
     return {"site_id": site_id, **snapshot, "is_live": is_live,
             "active_alerts": snapshot["active_alerts"] if is_live else []}

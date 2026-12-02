@@ -21,7 +21,7 @@ START = datetime(2026, 9, 16)
 END = datetime(2026, 10, 1)
 QUARTER = timedelta(minutes=15)
 BLOCKS = (END - START) // QUARTER
-SECONDS_PER_BLOCK = 3
+SECONDS_PER_BLOCK = int(QUARTER.total_seconds())
 _lock = RLock()
 
 
@@ -136,7 +136,7 @@ def _status_for(site: str, published: int, paused: bool, received: str | None) -
 
 
 @lru_cache(maxsize=6)
-def _data(owner: str, site: str, parquet_key: str):
+def _data(owner: str, site: str, parquet_key: str, revision: str = ""):
     with TemporaryDirectory() as folder:
         file = Path(folder) / "replay.parquet"
         file.write_bytes(storage.get_asset(parquet_key) or b"")
@@ -153,10 +153,21 @@ def _frame(owner: str, site: str, parquet_key: str, published: int) -> tuple[dic
     virtual = cutoff - QUARTER
     con.execute("CREATE OR REPLACE TEMP TABLE silver AS SELECT * FROM readings WHERE ts15 < ?", [cutoff])
     summary = _gold(con, power_quality=False)
+    floors, demand, count = _block(con, catalogue, virtual) if published else ([], None, 0)
+    return summary, floors, demand, count
+
+
+def history_cut(owner: str, site: str, parquet_key: str, revision: str, timestamp: datetime):
+    with _lock:
+        con, catalogue = _data(owner, site, parquet_key, revision)
+        return _block(con, catalogue, timestamp)
+
+
+def _block(con, catalogue, virtual: datetime) -> tuple[list, float | None, int]:
     rows = con.execute("""
         SELECT circuit_code, floor_number, avg_kw, avg_kvar, included_in_total, included_in_floor
         FROM readings WHERE ts15 = ? ORDER BY circuit_code
-    """, [virtual]).fetchall() if published else []
+    """, [virtual]).fetchall()
     floors, demand = {}, 0.0
     for code, floor, kw, kvar, total, floor_total in rows:
         board = catalogue.get(code, {})
@@ -170,7 +181,7 @@ def _frame(owner: str, site: str, parquet_key: str, published: int) -> tuple[dic
             "friendly_name": board.get("friendly_name", code), "active_kw": round(kw, 4),
             "reactive_kvar": round(kvar, 4), "included_in_total": total,
         })
-    return summary, list(floors.values()), round(demand, 4) if rows else None, len(rows)
+    return list(floors.values()), round(demand, 4) if rows else None, len(rows)
 
 
 def view(owner: str, site: str, *, now: datetime | None = None) -> dict | None:

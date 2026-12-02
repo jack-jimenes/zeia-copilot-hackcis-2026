@@ -53,7 +53,8 @@ function monitorLabel(status?: IotStatus) {
     return `${status.replay_paused ? "Reproducción en pausa" : "Reproducción histórica"} · Datos hasta ${replayTime.format(new Date(status.replay_as_of))}`;
   }
   if (status?.is_live && status.last_virtual_ts) {
-    const source = status.source === "simulated_gateway" ? "Gateway simulado" : "Monitoreo en vivo";
+    const source = status.source === "historical_gateway" ? "Telemetría de fuente histórica"
+      : status.source === "simulated_gateway" ? "Gateway simulado" : "Monitoreo en vivo";
     return `${source} · Corte ${corteTime.format(new Date(status.last_virtual_ts))}`;
   }
   return status?.last_virtual_ts ? "Gateway sin señal reciente" : "Esperando conexión de medidores";
