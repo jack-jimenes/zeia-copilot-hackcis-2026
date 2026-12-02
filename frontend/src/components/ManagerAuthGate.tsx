@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { AudioLines, Presentation, Sparkles } from "lucide-react";
+import { AudioLines, Presentation } from "lucide-react";
 import { fetchDemoStatus, postLogin, postRegister, saveAuthSession } from "@/lib/api";
 import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
 
@@ -47,14 +47,6 @@ export function ManagerAuthGate() {
     }
   }
 
-  function fillManagerCredentials() {
-    if (busy) return;
-    setRegister(false);
-    setEmail("pablovera@oeschle.com");
-    setPassword("12345678");
-    setError("");
-  }
-
   return <main className="energy-app zeia-auth">
     <div className="zeia-auth-layout">
       <div className="wordmark zeia-auth-brand"><span><AudioLines size={24} aria-hidden="true"/></span>zeia</div>
@@ -83,16 +75,7 @@ export function ManagerAuthGate() {
         </form>
 
         <div className="zeia-auth-demo">
-          <button
-            type="button"
-            onClick={fillManagerCredentials}
-            disabled={busy}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#185640] bg-white px-3 py-2 text-sm font-semibold text-[#185640] transition hover:bg-[#e2eee2] disabled:opacity-60"
-          >
-            <Sparkles size={15} aria-hidden="true"/>
-            Probar Usuario
-          </button>
-          <div className="mt-3 flex justify-center">
+          <div className="flex justify-center">
             <Link href="/pitch" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#185640] underline underline-offset-3 hover:text-[#103c2d]">
               <Presentation size={14} aria-hidden="true"/>
               Ver presentación ejecutiva (7 láminas)
