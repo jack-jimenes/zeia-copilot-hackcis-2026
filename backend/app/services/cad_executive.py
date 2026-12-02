@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
+from statistics import median
 
 from app.services.cad_extraction import column_index, is_note, nearest_panel, scoped_columns, stable_id, vertical_columns
 from app.services.cad_inventory import _NUM, _floor_name, _floor_numbers, _room
@@ -69,9 +70,160 @@ def _review(identity, text, x, y, reason, *, board_id=None, code=None):
             "motivo": reason, "tablero_id": board_id, "codigo": code, "categoria": classify(text)}
 
 
-def _register_levels(floors, board_floors, layout_index, boards, pattern):
+def _extract_axis_segments(space_segments, unit: float):
+    """Separa segmentos horizontales y verticales de una lista de LineStrings."""
+    h_segs, v_segs = [], []
+    tol = max(unit * 0.6, 0.25)
+    for geom in space_segments or ():
+        coords = list(geom.coords)
+        for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+            dx, dy = abs(x2 - x1), abs(y2 - y1)
+            if dy <= tol and dx > tol:
+                h_segs.append((min(x1, x2), max(x1, x2), (y1 + y2) / 2))
+            elif dx <= tol and dy > tol:
+                v_segs.append(((x1 + x2) / 2, min(y1, y2), max(y1, y2)))
+    return h_segs, v_segs
+
+
+def _montante_y_bands(bands: list[tuple], h_segs: list[tuple[float, float, float]]) -> dict | None:
+    """Calcula franjas horizontales (Y_min..Y_max) para cada nivel detectado en el montante."""
+    by_floor = defaultdict(list)
+    units = []
+    ruler_xs = []
+    for mark, floor_id in bands:
+        by_floor[floor_id].append(mark.y)
+        units.append(mark.height or 1)
+        ruler_xs.append(mark.x)
+    if len(by_floor) < 2:
+        return None
+    unit = max(median(units), 1e-6)
+    ordered = sorted((median(ys), floor_id) for floor_id, ys in by_floor.items())
+    spacings = [y2 - y1 for (y1, _), (y2, _) in zip(ordered, ordered[1:]) if y2 - y1 > 0]
+    step = median(spacings) if spacings else unit * 15
+    x_min = min(ruler_xs) - unit * 10
+    x_max = max(ruler_xs) + unit * 130
+    y_lo, y_hi = ordered[0][0] - step * 1.2, ordered[-1][0] + step * 1.2
+    dividers = [
+        (hx1, hx2, hy) for hx1, hx2, hy in h_segs
+        if (hx2 - hx1) >= max(step * 0.8, unit * 20) and y_lo <= hy <= y_hi
+        and hx1 <= x_max and hx2 >= x_min - unit * 20
+    ]
+    if dividers:
+        x_min = min(x_min, *(hx1 for hx1, _, _ in dividers)) - unit * 4
+        x_max = max(x_max, *(hx2 for _, hx2, _ in dividers)) + unit * 4
+
+    def pick_divider(low: float, high: float, default: float) -> float:
+        hits = [(hx2 - hx1, hy) for hx1, hx2, hy in dividers if low < hy < high]
+        return max(hits, key=lambda item: item[0])[1] if hits else default
+
+    boundaries = [pick_divider(ordered[0][0] - step * 1.2, ordered[0][0], ordered[0][0] - step / 2)]
+    for (y1, _), (y2, _) in zip(ordered, ordered[1:]):
+        boundaries.append(pick_divider(y1, y2, (y1 + y2) / 2))
+    boundaries.append(pick_divider(ordered[-1][0], ordered[-1][0] + step * 1.2, ordered[-1][0] + step / 2))
+    ranges = [(boundaries[i], boundaries[i + 1], floor_id) for i, (_, floor_id) in enumerate(ordered)]
+    return {"x_min": x_min, "x_max": x_max, "y_min": boundaries[0], "y_max": boundaries[-1],
+            "step": step, "unit": unit, "bands": ranges}
+
+
+def _floor_at(space_band: dict | None, x: float | None, y: float | None) -> str | None:
+    if not space_band or x is None or y is None:
+        return None
+    if not (space_band["x_min"] <= x <= space_band["x_max"] and space_band["y_min"] <= y <= space_band["y_max"]):
+        return None
+    for y_min, y_max, floor_id in space_band["bands"]:
+        if y_min <= y <= y_max:
+            return floor_id
+    return None
+
+
+def _vertical_risers(v_segs, h_segs, space_band: dict, headings: list[tuple], canonical: dict, board_pattern):
+    """Identifica columnas verticales largas que suben desde la base de un tablero."""
+    unit = space_band["unit"]
+    step = space_band["step"]
+    x_tol = max(unit * 1.0, 0.5)
+    gap_tol = max(unit * 4.0, step * 0.25)
+    filtered = sorted(
+        (vx, vy1, vy2) for vx, vy1, vy2 in v_segs
+        if space_band["x_min"] <= vx <= space_band["x_max"]
+        and vy2 >= space_band["y_min"] - step and vy1 <= space_band["y_max"] + step
+    )
+    clusters = []
+    for vx, vy1, vy2 in filtered:
+        if clusters and abs(vx - clusters[-1][0]) <= x_tol:
+            clusters[-1][1].append((vy1, vy2))
+        else:
+            clusters.append([vx, [(vy1, vy2)]])
+    columns = []
+    for x_col, intervals in clusters:
+        intervals.sort()
+        merged = [list(intervals[0])]
+        for y1, y2 in intervals[1:]:
+            if y1 <= merged[-1][1] + gap_tol:
+                merged[-1][1] = max(merged[-1][1], y2)
+            else:
+                merged.append([y1, y2])
+        for y_bot, y_top in merged:
+            if y_top - y_bot >= step * 1.1:
+                columns.append((x_col, y_bot, y_top))
+    risers = []
+    for x_col, y_bot, y_top in columns:
+        align = max(unit * 3.5, 1.0)
+        direct = sorted(
+            ((abs(hx - x_col), hy, row) for row, hx, hy, h in headings
+             if abs(hx - x_col) <= max(align, h * 3.5) and y_bot - step * 0.8 <= hy <= y_top + unit * 5),
+            key=lambda item: (item[1], item[0]),
+        )
+        matched_ids = set()
+        if direct:
+            lowest_y = direct[0][1]
+            for _, hy, row in direct:
+                if hy - lowest_y <= unit * 5:
+                    code = normalize_code(board_pattern.match(row.text.strip())[0])
+                    if code in canonical:
+                        matched_ids.add(canonical[code]["id"])
+        if not matched_ids:
+            for hx1, hx2, hy in h_segs:
+                if abs(hy - y_bot) <= step * 0.6 and hx1 - align <= x_col <= hx2 + align:
+                    for row, hx, hy_b, h in headings:
+                        if abs(hy_b - hy) <= max(align, h * 4) and hx1 - align <= hx <= hx2 + align:
+                            code = normalize_code(board_pattern.match(row.text.strip())[0])
+                            if code in canonical:
+                                matched_ids.add(canonical[code]["id"])
+        if len(matched_ids) == 1:
+            risers.append((x_col, y_bot, y_top, next(iter(matched_ids))))
+    return risers
+
+
+def _riser_board_at(x: float | None, y: float | None, risers: list[tuple], h_segs: list[tuple], unit: float) -> str | None:
+    if x is None or y is None or not risers:
+        return None
+    align = max(unit * 3.5, 1.0)
+    y_pad = max(unit * 4.0, 1.0)
+    x_pad = max(unit * 8.0, 2.0)
+    direct = [(abs(x - x_col), board_id) for x_col, y_bot, y_top, board_id in risers
+              if abs(x - x_col) <= align and y_bot - y_pad <= y <= y_top + y_pad]
+    if len({board_id for _, board_id in direct}) == 1:
+        return direct[0][1]
+    tapped = []
+    for hx1, hx2, hy in h_segs:
+        if abs(hy - y) <= y_pad and hx1 - x_pad <= x <= hx2 + x_pad:
+            for x_col, y_bot, y_top, board_id in risers:
+                if (y_bot - y_pad <= hy <= y_top + y_pad
+                        and hx1 - align <= x_col <= hx2 + align):
+                    tapped.append((abs(x - x_col), board_id))
+    if tapped:
+        tapped.sort()
+        best_dist, best_board = tapped[0]
+        if not any(board != best_board and dist - best_dist < align for dist, board in tapped[1:]):
+            return best_board
+    return None
+
+
+def _register_levels(floors, board_floors, layout_index, boards, pattern, segments=None):
     """Encuentra el eje de niveles del montante aunque DBSCAN separe sus filas."""
-    for _, rows in layout_index.values():
+    space_bands = {}
+    space_axes = {}
+    for space, (_, rows) in layout_index.items():
         flat = [(row, _plain(row.text).strip(" .:-")) for row in rows
                 if row.rotation is not None and abs((row.rotation + 90) % 180 - 90) < 10]
         ordinary = [(row, next(iter(levels)), text) for row, text in flat if _FLOOR_TITLE.fullmatch(text)
@@ -126,6 +278,11 @@ def _register_levels(floors, board_floors, layout_index, boards, pattern):
             abs(anchor.x - mark.x) <= (mark.height or 1) * 130 and abs(anchor.y - mark.y) <= (mark.height or 1) * 35
             for anchor in ruler
         )]
+        base_unit = max(median([row.height or 1 for row in rows] or [1]), 1e-6)
+        h_segs, v_segs = _extract_axis_segments((segments or {}).get(space), base_unit)
+        y_band = _montante_y_bands(bands, h_segs) if bands else None
+        space_bands[space] = y_band
+        space_axes[space] = (h_segs, v_segs)
         for row, _ in flat:
             match = pattern.match(row.text.strip())
             equipment = _MONTANTE_EQUIPMENT.fullmatch(row.text.strip())
@@ -140,6 +297,8 @@ def _register_levels(floors, board_floors, layout_index, boards, pattern):
                             and abs(row.y - mark.y) <= (mark.height or 1) * 5)
             if ranked and not any(other != ranked[0][1] and score - ranked[0][0] < unit * .5 for score, other in ranked[1:]):
                 candidates.add(ranked[0][1])
+            elif not candidates and (band_floor := _floor_at(y_band, row.x, row.y)):
+                candidates.add(band_floor)
             if len(candidates) != 1:
                 continue
             board = boards.setdefault(code, {"id": stable_id("board", code), "codigo": (match or equipment)[0],
@@ -148,6 +307,7 @@ def _register_levels(floors, board_floors, layout_index, boards, pattern):
                 if floor.startswith("nivel:"):
                     _register_number(floors, int(floor.split(":")[1]))
                 board_floors[board["id"]].add(floor)
+    return space_bands, space_axes
 
 
 def _metrics(document):
@@ -168,7 +328,7 @@ def _metrics(document):
     )
 
 
-def build_executive(topology, rows, islands, board_pattern, frames):
+def build_executive(topology, rows, islands, board_pattern, frames, segments=None):
     rows = [row for row in rows if not is_note(row.text)]
     floors, canonical, board_by_id, board_floors = {}, {}, {}, defaultdict(set)
     for board in topology["boards"]:
@@ -189,7 +349,12 @@ def build_executive(topology, rows, islands, board_pattern, frames):
                 and board_pattern.match(row.text.strip())]
         for space, (_, group) in layout_index.items()
     }
-    _register_levels(floors, board_floors, layout_index, canonical, board_pattern)
+    space_bands, space_axes = _register_levels(floors, board_floors, layout_index, canonical, board_pattern, segments)
+    space_risers = {
+        space: _vertical_risers(v_segs, h_segs, space_bands[space], headings.get(space, ()), canonical, board_pattern)
+        for space, (h_segs, v_segs) in space_axes.items() if space_bands.get(space)
+    }
+    board_by_canonical_id = {board["id"]: board for board in canonical.values()}
     hvac_floor = next((key for key in ("zona:aacc", "nivel:100") if key in floors), None)
     for code, board in canonical.items():
         meter = electrical_meter_code(code)
@@ -226,15 +391,16 @@ def build_executive(topology, rows, islands, board_pattern, frames):
             _floor(floors, UNKNOWN_FLOOR, "Piso por confirmar", 999)
 
     connections, pending, captured = {}, {}, set()
-    route_names, pending_labels = {}, {}
+    route_names, pending_labels, route_explicit_floors = {}, {}, {}
 
     def add_connection(identity, board, code, name, category, evidence, meter, downstream=None, technical=None,
-                       coordinates=(None, None), capacity=None, inferred=False):
+                       coordinates=(None, None), capacity=None, inferred=False, floor_id=None):
         if is_note(name):
             return False
         display_code = normalize_code(code).removeprefix("linea")
         display_code = display_code[1:] if re.fullmatch(r"c\d+[a-z]?", display_code) else display_code
-        route_key = (board["id"], identity if inferred and not display_code else display_code.lstrip("0") or display_code)
+        base_key = identity if inferred and not display_code else display_code.lstrip("0") or display_code
+        route_key = (board["id"], base_key, floor_id) if floor_id else (board["id"], base_key)
         areas = set()
         for ref in evidence:
             areas.update(area_sources[normalize_code(ref)])
@@ -259,6 +425,8 @@ def build_executive(topology, rows, islands, board_pattern, frames):
             **({"capacidad_plano": capacity} if capacity else {}),
         }
         route_names[identity] = name
+        if floor_id:
+            route_explicit_floors[identity] = floor_id
         return True
 
     downstream_codes = Counter(normalize_code(board_by_id[outlet["downstream_board_id"]]["codigo"])
@@ -272,7 +440,21 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         if is_note(name) or is_note(ref["text"]):
             continue
         category = classify(name)
-        if board and outlet["status"] != "pending":
+        floor_id = _floor_at(space_bands.get(ref["layout"]), ref["x"], ref["y"])
+        inferred_riser = False
+        if (not board or outlet["status"] == "pending") and floor_id:
+            riser_board_id = _riser_board_at(
+                ref["x"], ref["y"],
+                space_risers.get(ref["layout"], ()),
+                space_axes.get(ref["layout"], ((), ()))[0],
+                (space_bands.get(ref["layout"]) or {}).get("unit", 1.0),
+            )
+            if riser_board_id and riser_board_id in board_by_canonical_id:
+                board = board_by_canonical_id[riser_board_id]
+                name = name or ref["text"]
+                category = category or classify(name)
+                inferred_riser = True
+        if board and (outlet["status"] != "pending" or inferred_riser):
             meter = outlet.get("meter_code")
             load_meter = electrical_meter_code(name)
             if load_meter in _HVAC_METERS and load_meter != "tgtr2":
@@ -288,7 +470,7 @@ def build_executive(topology, rows, islands, board_pattern, frames):
             route_refs = [item["text"] for item in evidence[1:]]
             add_connection(outlet["id"], board, outlet["code"], name, category, route_refs, meter, target,
                            coordinates=(ref["x"], ref["y"]), capacity=outlet.get("capacidad_plano"),
-                           inferred=outlet.get("confidence") == "medium")
+                           inferred=inferred_riser or outlet.get("confidence") == "medium", floor_id=floor_id)
             captured.update((item["layout"], item["handle"], normalize_code(item["text"])) for item in evidence)
         elif classify(ref["text"]) != "reserva" and category != "reserva":
             item = _review(outlet["id"], ref["text"], ref["x"], ref["y"],
@@ -311,12 +493,22 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         category = classify(load.text)
         if reason:
             if category != "reserva":
+                floor_id = _floor_at(space_bands.get(load.space), load.x, load.y)
                 heading = nearest_panel(load.x, load.y, headings.get(load.space, ()), frames.get(load.space, ()))
                 if heading:
                     board = canonical[normalize_code(board_pattern.match(heading.text.strip())[0])]
                     add_connection(load.id, board, "", load.text, category, [load.text], None,
-                                   coordinates=(load.x, load.y), inferred=True,
+                                   coordinates=(load.x, load.y), inferred=True, floor_id=floor_id,
                                    technical={"tablero": {"texto": heading.text, "id_evidencia": heading.id}})
+                elif (riser_board_id := _riser_board_at(
+                        load.x, load.y,
+                        space_risers.get(load.space, ()),
+                        space_axes.get(load.space, ((), ()))[0],
+                        (space_bands.get(load.space) or {}).get("unit", 1.0),
+                )) and riser_board_id in board_by_canonical_id:
+                    board = board_by_canonical_id[riser_board_id]
+                    add_connection(load.id, board, f"C-{number}" if number else "", load.text, category,
+                                   [load.text], None, coordinates=(load.x, load.y), inferred=True, floor_id=floor_id)
                 else:
                     item = _review(load.id, load.text, load.x, load.y, reason, code=f"C-{number}" if number else None)
                     pending[item["id"]] = item
@@ -351,8 +543,22 @@ def build_executive(topology, rows, islands, board_pattern, frames):
             if re.match(r"^(?:reserva|libre)\b", _plain(row.text)) and row.x is not None and row.y is not None:
                 unlocated_reserves.add((row.space, round(row.x, 3), round(row.y, 3)))
             continue
-        if normalize_code(row.text) in area_sources:
+        if area_sources.get(normalize_code(row.text)):
             continue
+        floor_id = _floor_at(space_bands.get(row.space), row.x, row.y)
+        if floor_id:
+            riser_board_id = _riser_board_at(
+                row.x, row.y,
+                space_risers.get(row.space, ()),
+                space_axes.get(row.space, ((), ()))[0],
+                (space_bands.get(row.space) or {}).get("unit", 1.0),
+            )
+            if riser_board_id and riser_board_id in board_by_canonical_id:
+                board = board_by_canonical_id[riser_board_id]
+                add_connection(row.id, board, "", row.text, category, [row.text], None,
+                               coordinates=(row.x, row.y), inferred=True, floor_id=floor_id)
+                captured.add(label_key(row))
+                continue
         # Una anotación de diseño sin referencia de carga queda íntegra en el archivo de evidencia.
         if re.search(r"^(?:tomas?\b|alumbrado\b|iluminacion\b|luces?\b|bombas?\b|fan\s*coil\b|chiller|aacc\b|ventilacion\b)", _plain(row.text)):
             item = _review(row.id, row.text, row.x, row.y, "El rótulo no tiene una conexión o ubicación verificable.")
@@ -364,7 +570,9 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         by_board[route["tablero_id"]].append(route)
         category = route["categoria"]
         location = board_floors.get(route["tablero_id"], set())
-        if hvac_floor and route["meter_code"] in _HVAC_METERS:
+        if explicit_floor := route_explicit_floors.get(route["id"]):
+            location = {explicit_floor}
+        elif hvac_floor and route["meter_code"] in _HVAC_METERS:
             location = board_floors.get(route["tablero_destino_id"], set())
             if not location or hvac_floor in location:
                 location = {hvac_floor}
@@ -405,8 +613,11 @@ def build_executive(topology, rows, islands, board_pattern, frames):
                 areas.update(direct[child["id"]])
                 downstream.append(child["tablero_destino_id"])
         route["areas_ids"] = sorted(areas)
-        route_floors = ({area_floors[area] for area in areas} | board_floors[route["tablero_id"]]
-                        | board_floors.get(route["tablero_destino_id"], set())) or {UNKNOWN_FLOOR}
+        if explicit_floor := route_explicit_floors.get(route["id"]):
+            route_floors = {area_floors[area] for area in areas} | {explicit_floor}
+        else:
+            route_floors = ({area_floors[area] for area in areas} | board_floors[route["tablero_id"]]
+                            | board_floors.get(route["tablero_destino_id"], set())) or {UNKNOWN_FLOOR}
         if UNKNOWN_FLOOR in route_floors:
             _floor(floors, UNKNOWN_FLOOR, "Piso por confirmar", 999)
         route["pisos_ids"] = sorted(route_floors)

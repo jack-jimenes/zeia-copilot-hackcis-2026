@@ -1567,3 +1567,43 @@ def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
     assert "23:00" in answer and "US$" in answer and "S/" in answer
     assert "Iluminación" in answer and "Aire Acondicionado" in answer
     assert "18:00" in answer and "5 veces" in answer and "165.0" in answer
+
+
+def test_montante_y_bands_and_vertical_risers_resolve_without_review(client, manager):
+    import ezdxf
+
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    model.add_text("DIAGRAMA VERTICAL DE MONTANTES", dxfattribs={"insert": (0, 95), "height": 2})
+    for y, title in ((10, "PISO 1"), (30, "PISO 2"), (50, "PISO 3"), (70, "AZOTEA")):
+        model.add_text(title, dxfattribs={"insert": (0, y), "height": 2})
+    # Líneas divisorias horizontales entre pisos
+    for y_div in (0, 20, 40, 60, 80):
+        model.add_line((0, y_div), (120, y_div))
+    # Montante vertical larga que sube desde TD-EM1 en el Piso 1
+    model.add_text("TD-EM1", dxfattribs={"insert": (50, 8), "height": 2})
+    model.add_line((50, 10), (50, 78))
+    # Derivaciones repetidas en cada franja Y conectadas horizontalmente o alineadas a la montante
+    model.add_line((50, 34), (70, 34))
+    model.add_text("Luces de emergencia", dxfattribs={"insert": (72, 34), "height": 2})
+    model.add_line((50, 56), (70, 56))
+    model.add_text("Luces de emergencia", dxfattribs={"insert": (72, 56), "height": 2})
+    model.add_text("Iluminación de azotea", dxfattribs={"insert": (50, 76), "height": 2})
+    # Equipo en la parte alta de la franja de Azotea (> 5*height de la etiqueta "AZOTEA")
+    model.add_text("AA-01", dxfattribs={"insert": (95, 77), "height": 2})
+
+    output = io.StringIO()
+    doc.write(output)
+    response = register_plan(client, manager[1], output.getvalue().encode("utf-8"), "montantes.dxf")
+    assert response.status_code == 200, response.text
+    site = response.json()["site"]["site_id"]
+    document = client.get(f"/api/sites/{site}/circuits", headers=manager[1]).json()["unifilar"]["executive"]
+
+    assert document["por_revisar"] == []
+    em_board = next(board for board in document["tableros"] if board["codigo"] == "TD-EM1")
+    aa_board = next(board for board in document["tableros"] if board["codigo"] == "AA-01")
+    assert aa_board["pisos_ubicacion_ids"] == ["nivel:100"]
+
+    em_routes = [route for route in document["conexiones_identificadas"] if route["tablero_id"] == em_board["id"]]
+    assigned_floors = {floor_id for route in em_routes for floor_id in route["pisos_ids"]}
+    assert assigned_floors == {"nivel:2", "nivel:3", "nivel:100"}

@@ -495,8 +495,10 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
     inventory_cells = []
     descriptions = []
     frames = defaultdict(set)
+    layout_segments = {}
     for layout in doc.layouts:
         labels, segments, cells, partial = _layout_data(layout, frames[layout.name])
+        layout_segments[layout.name] = segments
         topology["partial"] |= partial
         layout_descriptions = list(_board_descriptions(labels, cells))
         uses = _board_uses(layout_descriptions)
@@ -587,7 +589,7 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
     rows = extract_text(doc)
     circuit_rows = [row for row in rows if not is_note(row.text)]
     islands = segment(circuit_rows, _BOARD)
-    executive = build_executive(topology, circuit_rows, islands, _BOARD, frames)
+    executive = build_executive(topology, circuit_rows, islands, _BOARD, frames, segments=layout_segments)
     if save_evidence:
         save_evidence(gzip.compress(json.dumps(archive(doc, rows, islands), ensure_ascii=False).encode("utf-8"), compresslevel=3))
     apply_manager_copy(executive, islands)
