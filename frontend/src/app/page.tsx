@@ -32,7 +32,7 @@ import { LinearAgentDrawer } from "@/components/LinearAgentDrawer";
 import { PdfUploadModal, type UploadTab } from "@/components/PdfUploadModal";
 import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
-import { startAgentTour, startZeiaTour } from "@/components/GuidedTour";
+import { DEMO_TOUR_PENDING_KEY, startAgentTour, startZeiaTour } from "@/components/GuidedTour";
 import { ManagerAuthGate } from "@/components/ManagerAuthGate";
 import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
 
@@ -200,12 +200,14 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
   }, [agentGuide, dashboardReady, activeReportMonth]);
 
   useEffect(() => {
-    if (!dashboardReady) return;
-    if (window.sessionStorage.getItem("zeia_demo_tour_pending") !== "1") return;
-    window.sessionStorage.removeItem("zeia_demo_tour_pending");
-    const timer = window.setTimeout(() => startZeiaTour(), 450);
+    if (!dashboardReady || window.sessionStorage.getItem(DEMO_TOUR_PENDING_KEY) !== user.id) return;
+    const timer = window.setTimeout(() => {
+      if (window.sessionStorage.getItem(DEMO_TOUR_PENDING_KEY) !== user.id) return;
+      window.sessionStorage.removeItem(DEMO_TOUR_PENDING_KEY);
+      startZeiaTour();
+    }, 450);
     return () => window.clearTimeout(timer);
-  }, [dashboardReady]);
+  }, [dashboardReady, user.id]);
 
   useEffect(() => {
     if (!activeSiteId || !dashboardReady) return;

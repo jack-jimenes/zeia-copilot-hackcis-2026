@@ -1442,10 +1442,12 @@ def test_iot_validates_quarters_and_meters(client, manager):
 
 
 def test_demo_auth_and_curated_cad_executive_upload(client, manager, site, monkeypatch):
+    credentials = {"email": manager[0]["user"]["email"], "password": PASSWORD}
     monkeypatch.setattr(settings, "DEMO_EMAIL", "")
     monkeypatch.setattr(settings, "DEMO_PASSWORD", "")
     assert client.get("/api/auth/demo-status").json() == {"enabled": False}
     assert client.post("/api/auth/demo").status_code == 503
+    assert "is_demo" not in client.post("/api/auth/login", json=credentials).json()
 
     monkeypatch.setattr(settings, "DEMO_EMAIL", manager[0]["user"]["email"])
     monkeypatch.setattr(settings, "DEMO_PASSWORD", PASSWORD)
@@ -1454,6 +1456,7 @@ def test_demo_auth_and_curated_cad_executive_upload(client, manager, site, monke
     assert demo.status_code == 200, demo.text
     assert demo.json()["is_demo"] is True
     assert demo.json()["user"]["id"] == manager[0]["user"]["id"]
+    assert client.post("/api/auth/login", json=credentials).json()["is_demo"] is True
 
     site_id = site["site_id"]
     curated = {
@@ -1496,6 +1499,7 @@ def test_demo_auth_and_curated_cad_executive_upload(client, manager, site, monke
     demo_db = client.post("/api/auth/demo")
     assert demo_db.status_code == 200, demo_db.text
     assert demo_db.json()["is_demo"] is True
+    assert client.post("/api/auth/login", json=credentials).json()["is_demo"] is True
     demo_headers = {"Authorization": f"Bearer {demo_db.json()['token']}"}
     assert client.delete(f"/api/sites/{site_id}", headers=demo_headers).status_code == 403
 

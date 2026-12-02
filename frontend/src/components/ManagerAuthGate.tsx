@@ -4,7 +4,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { AudioLines, Presentation, Sparkles } from "lucide-react";
 import { fetchDemoStatus, postLogin, postRegister, saveAuthSession } from "@/lib/api";
+import { DEMO_TOUR_PENDING_KEY } from "./GuidedTour";
 import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
+
+const DEMO_EMAIL = "pablovera@oeschle.com";
 
 export function ManagerAuthGate() {
   const [registerRequested, setRegister] = useState(false);
@@ -39,6 +42,11 @@ export function ManagerAuthGate() {
       const session = register
         ? await postRegister({ email: trimmedEmail, password, name: String(fields.get("name")), company: String(fields.get("company")) })
         : await postLogin({ email: trimmedEmail, password });
+      if (!register && (session.is_demo || session.user.email.toLowerCase() === DEMO_EMAIL)) {
+        window.sessionStorage.setItem(DEMO_TOUR_PENDING_KEY, session.user.id);
+      } else {
+        window.sessionStorage.removeItem(DEMO_TOUR_PENDING_KEY);
+      }
       saveAuthSession(session);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "No se pudo iniciar la sesión.");
@@ -50,7 +58,7 @@ export function ManagerAuthGate() {
   function fillManagerCredentials() {
     if (busy) return;
     setRegister(false);
-    setEmail("pablovera@oeschle.com");
+    setEmail(DEMO_EMAIL);
     setPassword("12345678");
     setError("");
   }
@@ -76,9 +84,9 @@ export function ManagerAuthGate() {
           <label className="grid gap-1.5 font-medium">Correo<input className="auth-input" type="email" name="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" required maxLength={254}/></label>
           <label className="grid gap-1.5 font-medium">Contraseña<input className="auth-input" type="password" name="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete={register ? "new-password" : "current-password"} required minLength={register ? 6 : 1} maxLength={256}/></label>
           {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-          {activity && <ZeiaLoading layout="inline" title={activity === "register" ? "Creando tu cuenta…" : "Iniciando sesión…"}/>}
+          {activity === "register" && <ZeiaLoading layout="inline" title="Creando tu cuenta…"/>}
           <button className="primary-action mt-1 justify-center" type="submit" disabled={busy}>
-            {register ? "Crear cuenta" : "Iniciar sesión"}
+            {register ? "Crear cuenta" : activity === "login" ? "Iniciando sesión…" : "Iniciar sesión"}
           </button>
         </form>
 
@@ -90,7 +98,7 @@ export function ManagerAuthGate() {
             className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#185640] bg-white px-3 py-2 text-sm font-semibold text-[#185640] transition hover:bg-[#e2eee2] disabled:opacity-60"
           >
             <Sparkles size={15} aria-hidden="true"/>
-            Probar Usuario
+            Probar cuenta demo
           </button>
           <div className="mt-3 flex justify-center">
             <Link href="/pitch" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#185640] underline underline-offset-3 hover:text-[#103c2d]">

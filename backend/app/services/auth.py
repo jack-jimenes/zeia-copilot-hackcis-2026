@@ -72,7 +72,10 @@ def login(email: str, password: str, *, admin: bool = False) -> dict:
     if is_admin(user["id"]) != admin:
         message = "Esta cuenta no tiene acceso a administración." if admin else "Usa tu cuenta en Administración ZEIA."
         raise HTTPException(403, detail=message)
-    return _session(user, role="admin" if admin else "manager")
+    session = _session(user, role="admin" if admin else "manager")
+    if not admin and _is_demo_account(user):
+        session["is_demo"] = True
+    return session
 
 
 def demo_available() -> bool:
@@ -94,10 +97,12 @@ def login_demo() -> dict:
 
 def is_demo_user(user_id: str) -> bool:
     record = storage.find_user(id=user_id)
-    if record is None:
-        return False
+    return record is not None and _is_demo_account(record)
+
+
+def _is_demo_account(user: dict) -> bool:
     demo_email = settings.DEMO_EMAIL.strip().lower()
-    return bool(record.get("is_demo") or (demo_email and record.get("email") == demo_email))
+    return bool(user.get("is_demo") or (demo_email and user.get("email") == demo_email))
 
 
 def get_current_user(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> dict:

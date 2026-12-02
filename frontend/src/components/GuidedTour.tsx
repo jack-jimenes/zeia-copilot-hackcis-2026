@@ -4,6 +4,8 @@ import { driver } from "driver.js";
 import "driver.js/dist/driver.css";
 import type { AgentGuide, AgentTarget } from "@/lib/types";
 
+export const DEMO_TOUR_PENDING_KEY = "zeia_demo_tour_pending";
+
 const destinations: Record<AgentTarget, [string, string, string]> = {
   period: ["report-period", "Periodo consultado", "Zeia seleccionó el mes que pediste."],
   bill: ["agent-bill", "Total del recibo", "Aquí se muestra el importe facturado para el periodo."],

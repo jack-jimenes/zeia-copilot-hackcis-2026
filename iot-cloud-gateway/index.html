@@ -46,6 +46,14 @@
           <label>Contraseña<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
           <p id="login-error" class="error" role="alert" hidden></p>
           <button id="login-submit" class="primary">Iniciar sesión</button>
+          <button id="login-demo" class="login-demo" type="button" hidden>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/>
+              <path d="M20 2v4M22 4h-4"/>
+              <circle cx="4" cy="20" r="2"/>
+            </svg>
+            <span>Probar cuenta de administrador</span>
+          </button>
         </form>
       </div>
       <div class="access-portrait">
@@ -155,16 +163,6 @@
       </div>
 
       <div id="permissions-panel" role="tabpanel" aria-labelledby="access-tab" hidden>
-        <details id="ai-settings" class="permissions-master">
-          <summary>Uso de IA</summary>
-          <div class="master-actions">
-            <label>Modelo de Zeia<select id="ai-model" disabled></select></label>
-            <button id="ai-refresh" type="button" class="secondary">Actualizar consumo</button>
-            <button id="ai-sol" type="button" class="secondary">Consultar saldo Sol</button>
-          </div>
-          <p id="ai-usage" role="status"></p>
-          <p id="ai-sol-balance" role="status"></p>
-        </details>
         <section class="permissions-master" aria-labelledby="master-title">
           <div class="master-heading">
             <h2 id="master-title">Empresas, Gerentes y Locales</h2>

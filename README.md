@@ -99,7 +99,7 @@ npm run dev
 Desde la raíz del repositorio, inicia la consola de administración en un puerto independiente.
 
 ```bash
-python -m http.server 3001 --directory iot-cloud-gateway
+python -m http.server 3001 --bind 127.0.0.1 --directory iot-cloud-gateway
 ```
 
 Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada mediante `ADMIN_USER_IDS`. La consola permite administrar gerentes y locales desde la tabla de **Altas y Permisos**. [Configuración de Administración y telemetría](iot-cloud-gateway/README.md)

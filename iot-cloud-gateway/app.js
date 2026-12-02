@@ -33,6 +33,25 @@ if (!apiOrigin) {
   show("login-error", "El acceso aún no está habilitado. Comunícate con el administrador de ZEIA.");
 }
 
+if (localHost && !configuredApiOrigin) {
+  import("./demo-admin.local.js").then(({ demoAdmin }) => {
+    if (!demoAdmin?.email || !demoAdmin?.password) return;
+    const button = $("login-demo");
+    button.addEventListener("click", () => {
+      if (busy) return;
+      const { email, password } = $("login").elements;
+      email.value = demoAdmin.email;
+      password.value = demoAdmin.password;
+      show("login-error");
+      $("login-submit").focus();
+    });
+    button.disabled = busy;
+    button.hidden = false;
+  }).catch(() => {
+    // The local credential file is optional.
+  });
+}
+
 async function request(path, options = {}) {
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", "Bearer " + token);
@@ -62,30 +81,6 @@ function companyOptions() {
   return [...managerRows].sort((a, b) => a.company.localeCompare(b.company, "es")).map(({ id, company, name }) =>
     [id, counts.get(company) > 1 ? `${company} · ${name}` : company]);
 }
-
-async function refreshAiUsage(model) {
-  const info = await query("/admin/ai", model ? json({ model }, "PUT") : undefined);
-  const count = value => value.toLocaleString("es-PE");
-  options($("ai-model"), Object.entries(info.models).map(([id, spec]) =>
-    [id, spec.label + " · US$ " + spec.input + " entrada / " + spec.output + " salida por millón"]), "", info.model);
-  $("ai-model").disabled = !info.enabled;
-  show("ai-usage", (info.enabled ? "" : "Agente Gemini desactivado. ") +
-    count(info.tokens) + " tokens usados en " + count(info.calls) + " consultas el " + info.date +
-    " · " + count(info.local_remaining) + " de " + count(info.local_limit) + " tokens disponibles en el límite diario de ZEIA" +
-    " · Costo estimado US$ " + info.estimated_usd.toFixed(6));
-}
-
-$("ai-settings").addEventListener("toggle", () => {
-  if ($("ai-settings").open && token) void run("Buscando consumo de IA…", () => refreshAiUsage());
-});
-$("ai-refresh").addEventListener("click", () => void run("Buscando consumo de IA…", () => refreshAiUsage()));
-$("ai-model").addEventListener("change", () => void run("Guardando modelo…", () => refreshAiUsage($("ai-model").value)));
-$("ai-sol").addEventListener("click", () => void run("Consultando saldo Sol…", async () => {
-  const result = await query("/admin/ai/sol");
-  show("ai-sol-balance", result.available && typeof result.characters_remaining === "number"
-    ? result.characters_remaining.toLocaleString("es-PE") + " caracteres disponibles en Sol"
-    : "Sol no devolvió un saldo.");
-}));
 
 async function managers(preferred = $("companies").value, preferredSite = $("sites").value) {
   const { managers } = await query("/admin/managers");
@@ -451,6 +446,7 @@ async function run(message, action) {
   if (signingIn) {
     show("login-error");
     $("login-submit").disabled = true;
+    $("login-demo").disabled = true;
     $("login-submit").textContent = message;
   } else if (!feedback(message)) toast("status", message);
   try {
@@ -468,6 +464,7 @@ async function run(message, action) {
     $("sites").disabled = !sites.length;
     if (signingIn) {
       $("login-submit").disabled = false;
+      $("login-demo").disabled = false;
       $("login-submit").textContent = "Iniciar sesión";
     }
     busy = false;

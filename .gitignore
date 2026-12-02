@@ -11,6 +11,7 @@ data/gold/site_plans/
 .env
 .env.local
 .env.*.local
+/iot-cloud-gateway/demo-admin.local.js
 
 # Python environment & caches
 .venv/

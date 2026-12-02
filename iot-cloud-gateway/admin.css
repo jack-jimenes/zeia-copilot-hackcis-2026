@@ -54,6 +54,14 @@ body:has(#console[hidden]) main{display:grid;align-items:center;min-height:100sv
 .access-card label{margin-top:0}
 .access-card input,.access-card button{min-height:44px;border-radius:12px;padding-inline:12px}
 .access-card button{width:100%;margin-top:.2rem}
+.access-card button.login-demo{
+  display:flex;align-items:center;justify-content:center;gap:.5rem;
+  min-height:2.375rem;padding:.5rem .75rem;border-radius:.5rem;border-color:#185640;
+  background:#fff;color:#185640;font-size:.875rem;font-weight:600;line-height:1.25rem;
+  transition:background-color 150ms ease
+}
+.login-demo svg{flex-shrink:0}
+.access-card button.login-demo:hover:not(:disabled){border-color:#185640;background:#e2eee2;box-shadow:none}
 .access-card .error{margin:0;font-size:.875rem}
 .access-portrait{
   grid-area:portrait;display:grid;place-items:center;justify-self:end;width:min(100%,31rem);
