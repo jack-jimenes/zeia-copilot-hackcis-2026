@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpFromLine, CircuitBoard, Droplets, Lightbulb, Maximize2, Plug, Radio, Snowflake, Zap } from "lucide-react";
 import { formatDesignPower, formatInfrastructureSpend, infrastructureSpendLabel, type buildExecutiveSpend, type InfrastructureMatcher } from "@/lib/infrastructure";
 import type { CadConnection, CadExecutive, CadFloor } from "@/lib/types";
-import { affectedRooms, equipmentName, floorModel, loadCategory, loadLabels, loadTone, type LoadCategory } from "./cadFloorModel";
+import { affectedRooms, equipmentName, floorModel, loadCategory, loadTone, type LoadCategory } from "./cadFloorModel";
 
 type Costs = ReturnType<typeof buildExecutiveSpend>;
 type FloorModel = ReturnType<typeof floorModel>;
-type Selection = { kind: "board" | "category" | "line" | "equipment"; id: string };
+type Selection = { kind: "board" | "line" | "equipment"; id: string };
 type Point = { x: number; y: number };
 type BoardPort = { point: Point; rail: number };
 const roomMargin = 17;
@@ -39,8 +39,6 @@ function traceSelection(model: FloorModel, selection: Selection | null) {
       areaIds.add(selection.id);
       queue.push(...model.wires.filter(wire => wire.equipment?.id === selection.id).map(wire => wire.line));
       break;
-    case "category":
-      break;
   }
   // Traverse downstream for a feeder, keeping the drawing and the impact tied to the same circuit tree.
   const floorLines = new Set(model.lines.map(line => line.id));
@@ -54,20 +52,6 @@ function traceSelection(model: FloorModel, selection: Selection | null) {
     if (line.tablero_destino_id) {
       boardIds.add(line.tablero_destino_id);
       queue.push(...(model.byBoard.get(line.tablero_destino_id) ?? []).filter(child => floorLines.has(child.id)));
-    }
-  }
-  if (selection.kind === "category") {
-    for (const wire of model.wires) {
-      if (wire.category !== selection.id) continue;
-      lineIds.add(wire.line.id);
-      boardIds.add(wire.line.tablero_id);
-      if (wire.destination) boardIds.add(wire.destination);
-      if (wire.equipment) areaIds.add(wire.equipment.id);
-    }
-    for (const [, equipment] of model.rooms) {
-      for (const area of equipment) {
-        if (loadCategory(area.categoria) === selection.id) areaIds.add(area.id);
-      }
     }
   }
   return { lineIds, boardIds, areaIds };
@@ -195,7 +179,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
   }]));
   const height = Math.max(...roomBottoms, roomStart + 10);
   const visibleWires = active ? model.wires.flatMap((wire, index) =>
-    active.lineIds.has(wire.line.id) && (focused?.kind !== "category" || wire.category === focused.id)
+    active.lineIds.has(wire.line.id)
       && (focused?.kind !== "equipment" || wire.equipment?.id === focused.id)
       && (focused || !systemTrace || systemTrace.wires.has(wire))
       ? [{ ...wire, lane: (index % 3 - 1) * 3 }] : []) : [];
@@ -263,7 +247,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
           className="cad-blueprint-board" data-riser={board.riser} data-unlocated={board.unlocated}
           data-agent-equipment={agentTarget?.kind === "board" && board.id === agentTarget.id ? agentTarget.code : undefined}
           data-muted={Boolean(active && !active.boardIds.has(board.id))}>
-          <title>{label}{board.unlocated ? " · Ubicación por confirmar" : ""}</title>
+          <title>{board.unlocated ? `${label} · Ubicación por confirmar` : label}</title>
           <rect x={board.x} y={board.y} width={boardWidth} height="41" rx="5"/>
           <Icon x={board.x + 8} y={board.y + 12} width={16} height={16} aria-hidden="true"/>
           <text className="cad-blueprint-board-name" x={board.x + 29} y={board.y + 16}>{clipped(board.name, boardWidth - 35)}</text>
@@ -279,7 +263,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
           className="cad-blueprint-equipment" data-tone={loadTone(category)}
           data-agent-equipment={agentTarget?.kind === "equipment" && area.id === agentTarget.id ? agentTarget.code : undefined}
           data-muted={Boolean(active && !active.areaIds.has(area.id))}>
-          <title>{label}{priced != null ? ` · ${monthlyMoney(priced)}` : ""}</title>
+          <title>{priced != null ? `${label} · ${monthlyMoney(priced)}` : label}</title>
           <rect className="cad-blueprint-equipment-hit" x={point.x - 11} y={point.y - 15} width={roomWidth - 16} height="31" rx="4"/>
           <circle cx={point.x} cy={point.y} r="11"/>
           <Icon x={point.x - 7} y={point.y - 7} width={14} height={14} aria-hidden="true"/>
@@ -315,7 +299,6 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
   const impactRef = useRef<HTMLElement>(null);
   const floorAmount = costs.floors.get(floor.id);
   const monthly = floorAmount?.spend?.monthly;
-  const kinds = new Set<LoadCategory>([...model.wires.map(wire => wire.category), ...floor.areas.map(area => loadCategory(area.categoria))]);
   const selectedBoard = selected?.kind === "board" ? model.boards.find(board => board.id === selected.id) : null;
   const selectedEquipment = selected?.kind === "equipment" ? floor.areas.find(area => area.id === selected.id) : null;
   const related = model.lines.filter(line => selectedBoard ? line.tablero_id === selectedBoard.id : selectedEquipment
@@ -325,23 +308,11 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
   const monthlySavings = line && spend?.offHoursMonthly != null ? spend.offHoursMonthly : null;
   const rooms = line ? affectedRooms(document, line, floor.id) : [];
 
-  function select(value: Selection, reveal = false) {
+  function select(value: Selection | null, reveal = false) {
     setSelected(value);
     setPreview(null);
     setSimulatedLine(null);
     if (reveal) requestAnimationFrame(() => impactRef.current?.scrollIntoView({ block: "nearest" }));
-  }
-
-  function legendButton(value: Selection) {
-    return {
-      type: "button" as const,
-      "aria-pressed": sameSelection(selected, value),
-      onPointerEnter: (event: React.PointerEvent<HTMLButtonElement>) => { if (event.pointerType !== "touch") setPreview(value); },
-      onPointerLeave: () => setPreview(null),
-      onFocus: () => setPreview(value),
-      onBlur: () => setPreview(null),
-      onClick: () => select(value),
-    };
   }
 
   return <article className="evidence-panel cad-floor-plan">
@@ -362,37 +333,18 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
           onBlur={event => { event.currentTarget.value = String(referenceRate); }}/> /kWh</span>
       </label>}
     </header>
-    {model.boards.length || model.rooms.length ? <div className="cad-floor-plan-grid">
-      <figure>
-        <figcaption>Plano esquemático del piso <small>Explora un tablero o equipo para ver sus conexiones.</small></figcaption>
-        <Diagram model={model} costs={costs} focused={preview ?? selected} selected={selected} onPreview={setPreview} systemTrace={systemTrace}
-          agentTarget={focusCircuit && initialEquipmentId ? { kind: "equipment", id: initialEquipmentId, code: focusCircuit }
-            : focusCircuit && initialBoardId ? { kind: "board", id: initialBoardId, code: focusCircuit }
-              : focusCircuit && initialLineId ? { kind: "line", id: initialLineId, code: focusCircuit } : undefined}
-          onChoose={value => select(value, value.kind === "line" || value.kind === "equipment")} name={floor.nombre}/>
-      </figure>
-      <aside className="cad-blueprint-legend" aria-label="Leyenda interactiva">
-        <h4>Leyenda</h4>
-        <button type="button" className="cad-legend-clear" disabled={!selected}
-          onClick={() => { setSelected(null); setPreview(null); setSimulatedLine(null); }}>Ver todo</button>
-        {kinds.size > 0 && <ul aria-label="Tipos de carga">
-          {(Object.keys(loadLabels) as LoadCategory[]).filter(category => kinds.has(category)).map(category => <li key={category}>
-            <button {...legendButton({ kind: "category", id: category })} data-tone={loadTone(category)}>
-              <span className="cad-legend-line" aria-hidden="true"/>{loadLabels[category]}
-            </button>
-          </li>)}
-        </ul>}
-        {model.boards.length > 0 && <>
-          <h5>Tableros</h5>
-          <ul aria-label="Tableros del plano">{model.boards.map(board => <li key={board.id}>
-            <button {...legendButton({ kind: "board", id: board.id })}>
-              {board.riser ? <ArrowUpFromLine size={13} aria-hidden="true"/> : <CircuitBoard size={13} aria-hidden="true"/>}
-              <span>{board.name} <small>({board.code})</small></span>
-            </button>
-          </li>)}</ul>
-        </>}
-      </aside>
-    </div> : <p className="cad-blueprint-empty">El plano cargado aún no identifica ambientes ni tableros en este piso.</p>}
+    {model.boards.length || model.rooms.length ? <figure className="cad-floor-plan-figure">
+      <figcaption>
+        <span>Plano esquemático del piso <small>Explora un tablero o equipo para ver sus conexiones.</small></span>
+        <button type="button" className="simple-link cad-selection-clear" disabled={!selected}
+          onClick={() => select(null)}>Limpiar selección</button>
+      </figcaption>
+      <Diagram model={model} costs={costs} focused={preview ?? selected} selected={selected} onPreview={setPreview} systemTrace={systemTrace}
+        agentTarget={focusCircuit && initialEquipmentId ? { kind: "equipment", id: initialEquipmentId, code: focusCircuit }
+          : focusCircuit && initialBoardId ? { kind: "board", id: initialBoardId, code: focusCircuit }
+            : focusCircuit && initialLineId ? { kind: "line", id: initialLineId, code: focusCircuit } : undefined}
+        onChoose={value => select(value, value.kind === "line" || value.kind === "equipment")} name={floor.nombre}/>
+    </figure> : <p className="cad-blueprint-empty">El plano cargado aún no identifica ambientes ni tableros en este piso.</p>}
     {(selectedBoard || selectedEquipment || line) && <section ref={impactRef} className="cad-blueprint-impact" aria-label="Impacto ejecutivo">
       <h4>{line?.nombre ?? (selectedBoard ? `${selectedBoard.name} (${selectedBoard.code})` : selectedEquipment ? equipmentName(selectedEquipment) : "")}</h4>
       {spend?.monthly != null && <p>Gasto mensual <strong>{monthlyMoney(spend.monthly)}</strong> · {infrastructureSpendLabel(spend.source)}</p>}

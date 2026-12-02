@@ -111,10 +111,11 @@ export function startZeiaTour() {
       },
     },
     {
-      element: '[data-tour="tools-menu"]',
+      element: '[data-tour="quick-guide"]',
+      disableActiveInteraction: true,
       popover: {
-        title: "Herramientas",
-        description: "Vuelve a abrir esta guía y consulta las herramientas de la sede.",
+        title: "Guía rápida",
+        description: "Puedes volver a abrir este recorrido desde el encabezado.",
       },
     },
   ];

@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import Link from "next/link";
-import { AudioLines, Presentation, Sparkles } from "lucide-react";
+import { AudioLines, Sparkles } from "lucide-react";
 import { fetchDemoStatus, postLogin, postRegister, saveAuthSession } from "@/lib/api";
 import { DEMO_TOUR_PENDING_KEY } from "./GuidedTour";
 import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
 
 const DEMO_EMAIL = "pablovera@oeschle.com";
+export const ADMINISTRATION_URL = "https://zeia-copilot-hackcis-2026-iot-cloud.vercel.app/";
 
 export function ManagerAuthGate() {
   const [registerRequested, setRegister] = useState(false);
@@ -101,10 +101,9 @@ export function ManagerAuthGate() {
             Probar cuenta demo
           </button>
           <div className="mt-3 flex justify-center">
-            <Link href="/pitch" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#185640] underline underline-offset-3 hover:text-[#103c2d]">
-              <Presentation size={14} aria-hidden="true"/>
-              Ver presentación ejecutiva (7 láminas)
-            </Link>
+            <a href={ADMINISTRATION_URL} className="text-xs font-medium text-[#185640] underline underline-offset-3 hover:text-[#103c2d]">
+              Ir a Administración ZEIA
+            </a>
           </div>
         </div>
       </section>

@@ -81,7 +81,7 @@
   .cad-floor-elevation button { transition: none; }
 }
 .cad-quality { margin: 12px 0 0; }
-.cad-floor-plan { --cable-standard: #487c9e; --cable-dedicated: #be6048; container-type: inline-size; padding: clamp(13px, 1.65vw, 26px); }
+.cad-floor-plan { --cable-standard: #487c9e; --cable-dedicated: #be6048; padding: clamp(13px, 1.65vw, 26px); }
 .cad-floor-plan-header {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px;
   padding-bottom: 13px; border-bottom: 1px solid var(--rule);
@@ -96,12 +96,14 @@
 .cad-floor-plan-share { flex-basis: 100%; }
 .cad-floor-plan-rate { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: .75rem; color: #42594e; }
 .cad-floor-plan-rate input { width: 5em; padding: 2px 3px; border: 1px solid #a9bcaf; border-radius: 4px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.cad-floor-plan-grid {
-  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); align-items: start; gap: 12px; margin-top: 14px;
+.cad-floor-plan-figure { min-width: 0; margin: 14px 0 0; }
+.cad-floor-plan-figure figcaption {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
+  margin-bottom: 7px; font-weight: 650; font-size: .8125rem;
 }
-.cad-floor-plan-grid > figure { min-width: 0; margin: 0; }
-.cad-floor-plan-grid figcaption, .cad-blueprint-legend h4 { margin-bottom: 7px; font-weight: 650; font-size: .8125rem; }
-.cad-floor-plan-grid figcaption small { display: block; margin-top: 2px; color: #42594e; font-size: .75rem; font-weight: 400; }
+.cad-floor-plan-figure figcaption small { display: block; margin-top: 2px; color: #42594e; font-size: .75rem; font-weight: 400; }
+.cad-floor-plan-figure .cad-selection-clear { min-height: 44px; font-size: .75rem; font-weight: 500; }
+.cad-selection-clear:disabled { opacity: .5; cursor: default; }
 .cad-blueprint-viewport {
   min-width: 0; max-height: min(64svh, 38rem); overflow-y: auto; scrollbar-width: thin;
   scrollbar-color: #96ada4 transparent; border: 1px solid #cad8d2; border-radius: 8px; background: #f1f6f3;
@@ -138,21 +140,6 @@
 .cad-blueprint-equipment circle { fill: #fff; stroke: var(--load-color); }
 .cad-blueprint-equipment text { fill: #233e33; font-size: 11px; font-weight: 560; }
 .cad-blueprint-equipment .cad-blueprint-cost { fill: #3a6250; font-size: 10px; font-variant-numeric: tabular-nums; }
-.cad-blueprint-legend { min-width: 0; }
-.cad-blueprint-legend h5 { padding-top: 9px; font-weight: 650; font-size: .75rem; }
-.cad-blueprint-legend ul { max-height: 17rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #96ada4 transparent; }
-.cad-blueprint-legend li + li { border-top: 1px solid #e8eee9; }
-.cad-blueprint-legend li button {
-  display: flex; align-items: flex-start; gap: 5px; width: 100%; min-height: 32px; padding: 5px 3px;
-  text-align: left; font-size: .75rem; line-height: 1.25; overflow-wrap: anywhere;
-}
-.cad-blueprint-legend button:hover, .cad-blueprint-legend button[aria-pressed=true] { background: #e7f0e8; color: #1b4c36; }
-.cad-blueprint-legend button[aria-pressed=true] { font-weight: 650; }
-.cad-blueprint-legend :is(svg, .cad-legend-line) { flex: none; }
-.cad-blueprint-legend small { display: block; color: #475e54; font-size: .6875rem; }
-.cad-legend-line { display: block; width: 12px; height: 2px; margin-top: .42rem; background: var(--load-color); border-radius: 1px; }
-.cad-legend-clear { color: #245a43; font-size: .75rem; margin-bottom: 4px; text-decoration: underline; text-underline-offset: 2px; }
-.cad-legend-clear:disabled { opacity: .5; }
 .cad-floor-plan :is(button, input, .cad-blueprint-viewport):focus-visible,
 .cad-floor-selected:focus-visible { outline: 2px solid #29634a; outline-offset: 2px; }
 .cad-blueprint-empty { margin-top: 16px; color: #42594e; }
@@ -167,10 +154,6 @@
 }
 .cad-impact-lines button:hover { background: #e8f1e7; }
 .cad-impact-lines strong { flex: none; }
-@container (max-width: 23rem) {
-  .cad-floor-plan-grid { grid-template-columns: minmax(0, 1fr); }
-  .cad-blueprint-legend ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
-}
 @media (prefers-reduced-motion: reduce) {
   .cad-blueprint [data-muted] { transition: none; }
 }

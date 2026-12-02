@@ -49,9 +49,10 @@ body {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: max-content; min-width: 184px;
   padding: 5px; background: #fff; border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 10px 24px rgb(24 57 41 / .12);
 }
-.header-menu-options button { display: block; text-align: left; width: 100%; min-height: 42px; padding: 8px 11px; border-radius: 6px; font-size: 14px; }
-.header-menu-options button:hover,.header-menu-options button:focus-visible { background: #edf3eb; color: var(--green); }
-.profile-menu { margin-left: auto; }
+.header-menu-options :is(a,button) { display: flex; align-items: center; text-align: left; width: 100%; min-height: 42px; padding: 8px 11px; border-radius: 6px; font-size: 14px; }
+.header-menu-options :is(a,button):is(:hover,:focus-visible) { background: #edf3eb; color: var(--green); }
+.manager-actions { display: flex; align-items: center; gap: 8px; min-width: 0; margin-inline-start: auto; }
+.quick-guide-button { flex: none; }
 .profile-menu summary { padding: 4px 9px 4px 12px; border-radius: 9px; color: var(--ink); }
 .profile-menu summary:hover,.profile-menu[open] summary { background: #f0f4ee; }
 .manager-identity { display: grid; min-width: 0; line-height: 1.35; }
@@ -72,14 +73,14 @@ body {
 .context-control { position: relative; display: flex; align-items: center; min-width: 0; color: var(--quiet); }
 .context-control > svg { position: absolute; left: 10px; pointer-events: none; }
 .context-control > .context-chevron { left: auto; right: 9px; }
-.context-control select,.tools-menu summary,.simulate-button {
+.context-control select,.quick-guide-button,.simulate-button {
   min-height: 44px; border: 1px solid var(--rule); border-radius: 9px; background: #fff; color: var(--ink);
   font-size: 13px; font-weight: 600;
 }
 .context-control select { appearance: none; width: 100%; max-width: 172px; padding: 0 28px 0 33px; text-overflow: ellipsis; }
 .explorer-controls select { color: var(--ink); background: transparent; font-weight: 550; max-width: 270px; padding: 6px 2px; }
-.tools-menu summary,.simulate-button { padding: 0 12px; white-space: nowrap; }
-.tools-menu summary:hover,.tools-menu[open] summary,.context-control select:hover { background: #f0f5ee; }
+.quick-guide-button,.simulate-button { padding: 0 12px; white-space: nowrap; }
+.quick-guide-button:hover,.context-control select:hover { background: #f0f5ee; }
 .simulate-button { background: var(--green); color: #fff; border-color: var(--green); }
 .simulate-button:hover { background: #114533; }
 .section-support { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 12px; margin-block: 9px 14px; color: var(--quiet); font-size: 13px; }
@@ -380,7 +381,6 @@ body {
   .header-inner nav button { flex: 1; min-height: 44px; padding-inline: 8px; }
   .context-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: 100%; }
   .context-control select { max-width: none; }
-  .tools-menu summary { justify-content: center; }
   .ask-agent { --copilot-inset: max(16px,env(safe-area-inset-right)); --copilot-bottom: max(16px,env(safe-area-inset-bottom)); }
 }
 @media(max-width: 430px) {

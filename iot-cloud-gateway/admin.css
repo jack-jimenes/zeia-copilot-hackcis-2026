@@ -31,8 +31,8 @@ body{margin:0}
   position:absolute;right:0;top:calc(100% + 6px);z-index:10;min-width:184px;padding:5px;
   background:#fff;border:1px solid #d6ded5;border-radius:10px;box-shadow:0 10px 24px rgb(24 57 41 / .12)
 }
-.admin-profile-options button{display:block;width:100%;min-height:42px;padding:8px 11px;border:0;border-radius:6px;text-align:left;font-size:14px}
-.admin-profile-options button:hover:not(:disabled),.admin-profile-options button:focus-visible{background:#edf3eb;color:#185640;box-shadow:none}
+.admin-profile-options :is(a,button){display:flex;align-items:center;width:100%;min-height:42px;padding:8px 11px;border:0;border-radius:6px;text-align:left;font-size:14px;color:inherit;text-decoration:none}
+.admin-profile-options :is(a,button):is(:hover,:focus-visible){background:#edf3eb;color:#185640;box-shadow:none}
 main{max-width:72rem;margin:auto;padding:2rem 1rem 4rem}
 h1,h2,p{margin:0}
 h1{font-size:1.85rem;margin-bottom:1.2rem}
@@ -63,6 +63,8 @@ body:has(#console[hidden]) main{display:grid;align-items:center;min-height:100sv
 .login-demo svg{flex-shrink:0}
 .access-card button.login-demo:hover:not(:disabled){border-color:#185640;background:#e2eee2;box-shadow:none}
 .access-card .error{margin:0;font-size:.875rem}
+.access-portal-link{display:block;width:fit-content;margin:12px auto 0;color:#185640;font-size:.75rem;font-weight:600;text-underline-offset:3px}
+.access-portal-link:hover{color:#103c2d}
 .access-portrait{
   grid-area:portrait;display:grid;place-items:center;justify-self:end;width:min(100%,31rem);
   aspect-ratio:1/1.04;border-radius:48% 48% 31% 31% / 44% 44% 27% 27%;background:#e7efe0

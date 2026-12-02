@@ -511,6 +511,11 @@ profile.addEventListener("keydown", event => {
 profile.addEventListener("focusout", event => {
   if (event.relatedTarget && !profile.contains(event.relatedTarget)) profile.open = false;
 });
+profile.addEventListener("click", event => {
+  if (!(event.target instanceof Element) || !event.target.closest(".admin-profile-options a")) return;
+  profile.open = false;
+  $("admin-profile-trigger").focus();
+});
 document.addEventListener("click", event => {
   if (profile.open && !profile.contains(event.target)) profile.open = false;
 });

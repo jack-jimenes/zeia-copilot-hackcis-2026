@@ -33,7 +33,7 @@ import { PdfUploadModal, type UploadTab } from "@/components/PdfUploadModal";
 import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
 import { DEMO_TOUR_PENDING_KEY, startAgentTour, startZeiaTour } from "@/components/GuidedTour";
-import { ManagerAuthGate } from "@/components/ManagerAuthGate";
+import { ADMINISTRATION_URL, ManagerAuthGate } from "@/components/ManagerAuthGate";
 import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
 import type { InfrastructureTarget } from "@/lib/infrastructure";
 
@@ -95,11 +95,10 @@ export default function HomePage() {
   return <ManagerConsole key={token} user={verification.user} />;
 }
 
-function HeaderMenu({ label, kind, children }: { label: ReactNode; kind: "profile" | "tools"; children: ReactNode }) {
+function ProfileMenu({ label, children }: { label: ReactNode; children: ReactNode }) {
   const trigger = useRef<HTMLElement>(null);
   return <details
-    className={`header-menu ${kind}-menu`}
-    data-tour={kind === "tools" ? "tools-menu" : undefined}
+    className="header-menu profile-menu"
     onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
     }}
@@ -112,7 +111,7 @@ function HeaderMenu({ label, kind, children }: { label: ReactNode; kind: "profil
   >
     <summary ref={trigger}>{label}<ChevronDown size={15} aria-hidden="true"/></summary>
     <div className="header-menu-options" onClickCapture={event => {
-      if (!(event.target instanceof Element) || !event.target.closest("button")) return;
+      if (!(event.target instanceof Element) || !event.target.closest("button, a[href]")) return;
       const menu = event.currentTarget.parentElement;
       if (menu instanceof HTMLDetailsElement) menu.open = false;
       trigger.current?.focus();
@@ -517,9 +516,15 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
             }}>Infraestructura</button>
           </nav>
         </div>}
-        <HeaderMenu kind="profile" label={<span className="manager-identity"><strong>{user.name}</strong><small>{user.company}</small></span>}>
-          <button type="button" onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
-        </HeaderMenu>
+        <div className="manager-actions">
+          {dashboardReady && <button type="button" className="quick-guide-button" data-tour="quick-guide"
+            onClick={() => startZeiaTour()}>Guía rápida</button>}
+          <ProfileMenu label={<span className="manager-identity"><strong>{user.name}</strong><small>{user.company}</small></span>}>
+            <a href={ADMINISTRATION_URL} target="_blank" rel="noopener"
+              aria-label="Ir a Administración ZEIA (abre en otra pestaña)">Ir a Administración ZEIA</a>
+            <button type="button" onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
+          </ProfileMenu>
+        </div>
       </div></header>
       {pending ? <main className="report-main">
         <ZeiaLoading title="Cargando la sede y el período…"/>
@@ -542,7 +547,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
               <span aria-hidden="true"/>{status?.source === "historical_replay" ? "Reproducción histórica" : status?.is_live ? "En vivo" : "Esperando medidores"}
             </span>
           </div>
-          <div className="context-actions" role="group" aria-label="Filtros y herramientas">
+          <div className="context-actions" role="group" aria-label="Filtros y simulación">
             <label className="context-control">
               <Building2 size={16} aria-hidden="true"/><span className="sr-only">Sede</span>
               <select value={extra === "portfolio" ? "portfolio" : activeSiteId} onChange={event => {
@@ -563,9 +568,6 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
               <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
             </label>
             <button type="button" className="simulate-button" data-tour="simulate-savings" onClick={openSimulator}>Simular ahorro</button>
-            <HeaderMenu kind="tools" label="Herramientas">
-              <button type="button" onClick={() => startZeiaTour()}>Guía rápida</button>
-            </HeaderMenu>
           </div>
         </div>
         {bannerInsight && <p role="status" className="status-note">{bannerInsight}</p>}
