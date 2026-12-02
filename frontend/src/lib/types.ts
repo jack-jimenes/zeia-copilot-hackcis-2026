@@ -254,6 +254,7 @@ export interface DashboardPayload {
   data_status: string;
   is_simulated: boolean;
   plan_asset_url: string | null;
+  plan_type?: string | null;
   proactive_decision: ProactiveDecision | null;
   available_sites: AvailableSite[];
   site: SiteInfo;
@@ -276,6 +277,13 @@ export interface DashboardPayload {
   has_invoice?: boolean;
   historical_metrics?: HistoryMetrics;
   historical_circuit_metrics?: Record<string, HistoryMetrics>;
+  historical_power_quality?: {
+    meter_code: string;
+    voltage_thd_max_pct: number | null;
+    current_thd_max_pct: number | null;
+    voltage_intervals_above_reference: number;
+    current_intervals_above_reference?: number;
+  };
   iot_status?: IotStatus;
 }
 
@@ -285,6 +293,9 @@ export interface HistoryMetrics {
   reactive_kvarh: number;
   peak_kw: number;
   night_share_pct: number;
+  covered_hours?: number;
+  night_hours?: number;
+  category_energy_kwh?: Record<string, number>;
 }
 
 export interface SiteFloor {
@@ -373,6 +384,8 @@ export interface CadBoard {
   id: string;
   codigo: string;
   nombre: string;
+  meter_code?: string;
+  pisos_ubicacion_ids?: string[];
 }
 
 export interface CadArea {
@@ -401,10 +414,14 @@ export interface CadConnection {
   nombre: string;
   categoria: CadCategory | null;
   areas_ids: string[];
+  areas_directas_ids?: string[];
   pisos_ids: string[];
   meter_code: string | null;
   contexto?: string;
   capacidad_plano?: CadCapacity;
+  datos_tecnicos?: Record<string, { texto: string }>;
+  status?: "label" | "traced" | "pending";
+  confidence?: "medium";
 }
 
 interface CadCapacity {

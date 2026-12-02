@@ -27,16 +27,21 @@ EQUIPMENT_LABELS = {
 _MAIN = {"tgtr1": ("Iluminación general", "iluminacion"),
          "tgtr2": ("Climatización y Fuerza", "climatizacion"),
          "tgetr1": ("Servicios y fuerza general", "servicios")}
+_HVAC_METERS = {"tgtr2", "chiller1", "chiller2", "tfaa1", "tfbahp", "tfbahs", "tfumas1", "tfumas2", "tfvm"}
+_METER_ALIASES = {"tfaa": "tgtr2", "tgtr2tfaa": "tgtr2", "chill1": "chiller1", "chill2": "chiller2",
+                  "subtdtgtr2tfaa1": "tfaa1"}
 _ROMAN = {key: i for i, key in enumerate(("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"), 1)}
+_ORDINAL = {word: number for number, word in enumerate(("primer", "segundo", "tercer", "cuarto"), 1)}
 _LEVEL = re.compile(
     r"\b(?:(?P<basement>sotano|subsuelo)(?:\s*(?P<sub>[0-9]+))?|(?P<roof>azotea|cubierta)|"
-    r"(?P<ground>planta\s+baja)|(?:piso|planta|nivel)\s*[-:°º]?\s*(?P<num>[0-9]+|viii|vii|vi|iv|iii|ii|ix|x|v|i))\b"
+    r"(?P<ground>planta\s+baja)|(?P<ordinal>primer|segundo|tercer|cuarto)\s+piso|"
+    r"(?:piso|planta|nivel)\s*[-:°º]?\s*(?P<num>[0-9]+|viii|vii|vi|iv|iii|ii|ix|x|v|i))\b"
 )
 _CODE = re.compile(
-    r"(?<![\w-])(?:TG\s*E?\s*[-–]?\s*TR\s*[-–]?\s*\d{1,2}|"
+    r"(?<![\w-])(?:(?:TG\s*E?|TTA)\s*[-–]?\s*TR\s*[-–]?\s*\d{1,2}|"
     r"T[DGF](?:[FG])?\s*[-–]\s*[A-Z]{1,6}\s*\d{0,3}|"
     r"(?:CIRCUITO|CIRC|CIR|CKT|MEDIDOR)\s*[-:# ]\s*[A-Z]{0,4}\d{1,4}|"
-    r"C\s*[-–]\s*\d{1,4}|(?:CHILLER|EXTRACTOR|BOMBA|COMPRESOR)\s*[-–]?\s*\d{1,3})(?![\w-])", re.I,
+    r"C\s*[-–]\s*\d{1,4}|(?:CHILL(?:ER)?|EXTRACTOR|BOMBA|COMPRESOR)\s*[-–]?\s*\d{1,3})(?![\w-])", re.I,
 )
 _CLASSIFIERS = (
     ("refrigeracion", r"refrig|congel|camara de frio|compresor|vitrina"),
@@ -49,6 +54,11 @@ _CLASSIFIERS = (
 def normalize_code(value: str) -> str:
     folded = "".join(c for c in unicodedata.normalize("NFKD", value.casefold()) if not unicodedata.combining(c))
     return re.sub(r"[^a-z0-9]", "", folded)
+
+
+def electrical_meter_code(value: str) -> str:
+    code = normalize_code(value)
+    return _METER_ALIASES.get(code, code)
 
 
 def _plain(value: str) -> str:
@@ -66,6 +76,9 @@ def _levels(line: str) -> list[tuple[int, str]]:
             levels.append((-sub, f"Sótano {sub}" if found["sub"] else "Sótano"))
         elif found["ground"] or number == "0":
             levels.append((0, "Planta baja"))
+        elif found["ordinal"]:
+            n = _ORDINAL[found["ordinal"]]
+            levels.append((n, f"Piso {n}"))
         elif number:
             n = int(number) if number.isdigit() else _ROMAN[number]
             if 0 < n < 1000:
@@ -175,6 +188,8 @@ def _description(line: str, match: re.Match) -> str:
 
 
 def _equipment(code: str, description: str) -> str:
+    if code in _HVAC_METERS:
+        return "climatizacion"
     area = next((label for label, pattern in _CLASSIFIERS if re.search(pattern, _plain(description))), None)
     if area:
         return area
@@ -202,7 +217,7 @@ def _parse_structure(pages: list[list[str]]) -> tuple[list[dict], list[dict]]:
                 current = line_levels[0][0]
             for match in _CODE.finditer(line):
                 code = match[0].strip()
-                key = normalize_code(code)
+                key = electrical_meter_code(code)
                 if key in circuits or len(circuits) >= 500:
                     continue
                 suffix = re.fullmatch(r"tda(\d+)", key)

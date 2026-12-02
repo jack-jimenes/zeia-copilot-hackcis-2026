@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Annotated
+from threading import Lock
+from typing import Annotated, BinaryIO
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -34,6 +35,7 @@ from app.services.storage import OlderIotBlock, SiteBusy, SiteNotFound, storage
 from app.services.voice import generate_executive_briefing, stream_briefing_audio
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_HISTORY_BYTES = 1024 * 1024 * 1024
 MAX_CAD_BYTES = 25 * 1024 * 1024
 app = FastAPI(title="FisiOps · Zeia Copilot API", version="2.0.0")
 logger = logging.getLogger(__name__)
@@ -286,15 +288,33 @@ async def api_onboard_site_stream(args: Annotated[tuple, Depends(_onboard_args)]
     return StreamingResponse(events(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
 
-def _cad_topology(owner: str, site: str, record: dict) -> dict:
-    key = asset_key(owner, site)
-    asset = storage.get_asset(key)
+_cad_refresh_locks = tuple(Lock() for _ in range(64))
+
+
+def _load_cad_topology(key: str, *, fresh: bool = False) -> dict:
+    asset = storage.get_asset(key, fresh=fresh)
     if asset is None:
         raise HTTPException(404, detail="El mapa del unifilar no está disponible.")
-    topology = json.loads(asset)
-    if not topology.get("curated") and record.get("plan_type") in CAD_TYPES.values() and (
+    return json.loads(asset)
+
+
+def _cad_needs_refresh(topology: dict, record: dict) -> bool:
+    return not topology.get("curated") and record.get("plan_type") in CAD_TYPES.values() and (
         topology.get("analysis_version") != CAD_ANALYSIS_VERSION or "inventory" not in topology or "executive" not in topology
-    ):
+    )
+
+
+def _cad_topology(owner: str, site: str, record: dict) -> dict:
+    key = asset_key(owner, site)
+    topology = _load_cad_topology(key)
+    if not _cad_needs_refresh(topology, record):
+        return topology
+
+    # Las pestañas que abren la misma sede comparten una sola relectura del DWG.
+    with _cad_refresh_locks[hash((owner, site)) % len(_cad_refresh_locks)]:
+        topology = _load_cad_topology(key, fresh=True)
+        if not _cad_needs_refresh(topology, record):
+            return topology
         try:
             plan = storage.get_asset(record["plan_key"])
             if plan:
@@ -312,7 +332,7 @@ def _cad_topology(owner: str, site: str, record: dict) -> dict:
                     raise
         except (ValueError, OSError, StorageApiError):
             logger.warning("No se pudo actualizar el análisis de un plano existente.")
-    return topology
+        return topology
 
 
 @app.get("/api/sites/{site_id}/circuits")
@@ -410,7 +430,7 @@ def api_floor_image(site_id: UUID, floor_number: int, user: CurrentUser) -> Resp
                              "Cache-Control": "private, no-store"})
 
 
-def _ingest_history(owner: str, site: str, content: bytes, tc: float) -> dict:
+def _ingest_history(owner: str, site: str, content: BinaryIO, tc: float) -> dict:
     summary = ingest_history_csv(owner, site, content)
     dashboard = get_dashboard_payload(tc=tc, site_id=site, month=max(summary["months"]), owner_id=owner)
     return {"ok": True, "message": "Diagnóstico actualizado. Ya puedes revisar los consumos del histórico.",
@@ -424,9 +444,10 @@ async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile 
     await run_in_threadpool(storage.get_site, owner, site)
     if Path(file.filename or "").suffix.lower() != ".csv":
         raise HTTPException(400, detail="Selecciona un archivo CSV con las lecturas de la sede.")
-    content = await _read_upload(file, "El histórico")
+    if file.size is not None and file.size > MAX_HISTORY_BYTES:
+        raise HTTPException(413, detail="El histórico supera el límite permitido de 1024 MB.")
     try:
-        return await run_in_threadpool(_ingest_history, owner, site, content, tc)
+        return await run_in_threadpool(_ingest_history, owner, site, file.file, tc)
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
 

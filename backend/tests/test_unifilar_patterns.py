@@ -91,7 +91,8 @@ def test_closed_frames_and_power_headings_disambiguate_tightly_spaced_vertical_c
 def test_notes_stay_out_of_the_analysis_and_reserves_stay_out_of_review():
     doc = ezdxf.new()
     model = doc.modelspace()
-    notes = ["ESPECIFICACIONES TÉCNICAS BOMBAS", "NOTAS GENERALES ILUMINACIÓN", "1.- BOMBAS", "a) TOMAS",
+    notes = ["ESPECIFICACIONES TÉCNICAS BOMBAS", "NOTAS GENERALES ILUMINACIÓN", "12.- BOMBAS", "a) TOMAS",
+             "LEYENDA DE ALUMBRADO", "GABINETES DE VOZ Y RED DE DATOS", "TUBERÍAS Y BANDEJAS PARA BOMBAS",
              "EL CONTRATISTA SUMINISTRARÁ CLIMATIZACIÓN", "ILUMINACIÓN " + "x" * 75]
     for index, note in enumerate(notes):
         label(model, note, index * 3, 20, rotation=90)
@@ -108,6 +109,26 @@ def test_notes_stay_out_of_the_analysis_and_reserves_stay_out_of_review():
     assert executive["metricas_auditoria"]["reservas_sin_tablero"] == 1
     assert executive["metricas_auditoria"]["textos_extraidos"] == 2
     assert notes[0] in {row["text"] for row in json.loads(gzip.decompress(archives[0]))["textos"]}
+
+
+def test_ambiguous_circuit_keeps_its_nearest_board_and_load():
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    model.add_lwpolyline([(0, 0), (25, 0), (25, 40), (0, 40)], close=True)
+    label(model, "TD-F", 2, 38)
+    label(model, "TD-A1", 30, 22)
+    label(model, "C-5", 17, 23)
+    label(model, "C-6", 17, 23)
+    label(model, "TOMAS OFICINAS", 17, 7, rotation=90)
+    label(model, "C-7 TOMAS DE SALA", 15, 9)
+    result = analyze(doc)
+    outlet, = [route for route in result["outlets"] if route["code"] == "C-7"]
+    assert outlet["status"] == "label" and outlet["confidence"] == "medium"
+    assert next(board for board in result["boards"] if board["id"] == outlet["board_id"])["code"] == "TD-F"
+    executive = result["executive"]
+    inferred, = [route for route in executive["conexiones_identificadas"] if route["codigo"] == "Línea por confirmar"]
+    assert inferred["status"] == "label" and inferred["confidence"] == "medium"
+    assert inferred["tablero_id"] == next(board["id"] for board in executive["tableros"] if board["codigo"] == "TD-F")
 
 
 def test_riser_maps_split_level_titles_and_inherits_floor_to_internal_loads():

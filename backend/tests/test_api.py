@@ -485,8 +485,12 @@ def test_feeder_schedule_keeps_board_and_destinations_when_geometry_is_too_large
     assert not circuits
 
 
-def test_cad_floor_inventory_is_available_for_existing_sites(client, manager):
+def test_cad_floor_inventory_is_available_for_existing_sites(client, manager, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
     import ezdxf
+    from app import main
     from app.services.storage import storage
     from app.services.unifilar import CAD_ANALYSIS_VERSION, asset_key
 
@@ -527,9 +531,28 @@ def test_cad_floor_inventory_is_available_for_existing_sites(client, manager):
     old_map = result.json()["unifilar"]
     old_map["analysis_version"] = CAD_ANALYSIS_VERSION - 1
     storage.put_asset(key, json.dumps(old_map).encode(), "application/json", overwrite=True)
-    refreshed = client.get(f"/api/sites/{site_id}/circuits", headers=manager[1])
-    assert refreshed.status_code == 200, refreshed.text
-    assert refreshed.json()["unifilar"]["analysis_version"] == CAD_ANALYSIS_VERSION
+    barrier = Barrier(2, timeout=5)
+    original_load, original_import = main._load_cad_topology, main.import_unifilar
+    refreshes = []
+
+    def load(key, *, fresh=False):
+        result = original_load(key, fresh=fresh)
+        if not fresh:
+            barrier.wait()
+        return result
+
+    def import_plan(*args, **kwargs):
+        refreshes.append(True)
+        return original_import(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_load_cad_topology", load)
+    monkeypatch.setattr(main, "import_unifilar", import_plan)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: client.get(f"/api/sites/{site_id}/circuits", headers=manager[1]), range(2)))
+    assert len(refreshes) == 1
+    for refreshed in responses:
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["unifilar"]["analysis_version"] == CAD_ANALYSIS_VERSION
     assert json.loads(storage.get_asset(key))["analysis_version"] == CAD_ANALYSIS_VERSION
 
 
@@ -844,7 +867,7 @@ def test_history_regenerates_existing_and_new_floor_images(client, manager, monk
     assert storage.get_asset(floorplan_generator.floor_plan_key(owner, site_id, 3)) is None
 
 
-def test_history_medallion_and_measured_metrics(client, manager):
+def test_history_medallion_and_measured_metrics(client, manager, monkeypatch):
     response = register_plan(client, manager[1])
     assert response.status_code == 200
     site_id = response.json()["site"]["site_id"]
@@ -886,7 +909,52 @@ def test_history_medallion_and_measured_metrics(client, manager):
     assert client.post(url, headers=other, files={"file": ("lecturas.csv", csv)}).status_code == 404
     assert client.post(url, headers=manager[1], files={"file": ("lecturas.txt", csv)}).status_code == 400
     assert client.post(url, headers=manager[1], files={"file": ("falso.csv", b"%PDF-1.7")}).status_code == 400
-    assert client.post(url, headers=manager[1], files={"file": ("grande.csv", b"1" * (5 * 1024 * 1024 + 1))}).status_code == 413
+    monkeypatch.setattr("app.main.MAX_HISTORY_BYTES", 1024)
+    assert client.post(url, headers=manager[1], files={"file": ("grande.csv", b"1" * 1025)}).status_code == 413
+
+
+def test_history_matches_export_points_and_limits_power_quality_to_normal_feed(tmp_path):
+    from app.services.history_ingest import process_history_csv
+
+    normal = "Tableros TG-TR1 Iluminación"
+    emergency = "Tableros TGE-TR1"
+    hvac = "TG-TR2 (TF-AA) - HVAC"
+    points = [
+        (normal, "Llave general TG-TR1", 100, ""),
+        *[(normal, f"Tablero TD-A{n} (Alumbrado {ordinal} Piso)", 15, "")
+          for n, ordinal in enumerate(("Primer", "Segundo", " Tercer", "Cuarto"), 1)],
+        (emergency, "Llave General TGE-TR1", 25, ""),
+        (emergency, "Tablero TD-FE", 5, ""),
+        (hvac, "TG-TR2 (TF-AA)", 60, ""),
+        *[(hvac, point, 8, "") for point in (
+            "Chiller 1", "Chiller 2", "SUBTD TG-TR2 (TF-AA1)", "TF-BAHP", "TF-BAHS", "TF-UMAS 1", "TF-UMAS 2", "TF-VM"
+        )],
+        ("TTA-TR1", "Red normal", 190, "9"),
+        ("TTA-TR1", "Red de emergencia", 3, "21"),
+    ]
+    header = "Fecha,Hora,Tablero,Punto de Medicion,kW,Distorsión armónica total en voltaje de la fase A\n"
+    rows = "".join(f"2026-08-01,00:00,{board},{point},{kw},{thd}\n" for board, point, kw, thd in points)
+    rows += "2026-08-01,00:16,TTA-TR1,Red normal,,10\n"
+    summary, parquet, floors, circuits = process_history_csv((header + rows).encode(), [], [])
+    month = summary["months"]["2026-08"]
+    assert set(month["circuits"]) == {
+        "tgtr1", "tda1", "tda2", "tda3", "tda4", "tgetr1", "tdfe", "tgtr2", "chiller1", "chiller2",
+        "tfaa1", "tfbahp", "tfbahs", "tfumas1", "tfumas2", "tfvm", "ttatr1normal", "ttatr1emergencia",
+    }
+    assert month["site"]["energy_kwh"] == 185 / 4
+    assert month["power_quality"]["voltage_thd_max_pct"] == 10
+    assert month["power_quality"]["voltage_intervals_above_reference"] == 2
+    by_label = {floor["label"]: floor["floor_number"] for floor in floors}
+    for index in range(1, 5):
+        assert next(row for row in circuits if row["normalized_code"] == f"tda{index}")["floor_number"] == by_label[f"Piso {index}"]
+    assert summary["floors"][str(by_label["Azotea"])]["2026-08"]["category_energy_kwh"] == {"climatizacion": 15}
+    path = tmp_path / "history.parquet"
+    path.write_bytes(parquet)
+    with duckdb.connect() as con:
+        included = con.execute("""
+            SELECT circuit_code FROM read_parquet(?) WHERE included_in_total ORDER BY circuit_code
+        """, [str(path)]).fetchall()
+    assert included == [("tgetr1",), ("tgtr1",), ("tgtr2",)]
 
 
 def test_history_discovers_and_persists_circuits_for_gateway(client, manager):

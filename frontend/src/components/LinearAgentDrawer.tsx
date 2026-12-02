@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { streamAgentChat } from "@/lib/api";
 import type { ToolTraceStep } from "@/lib/types";
+import { ZeiaLoading } from "./ZeiaLoading";
 
 interface LinearAgentDrawerProps {
   open: boolean;
@@ -209,7 +210,7 @@ export function LinearAgentDrawer({
       {
         id: botMsgId,
         role: "assistant",
-        text: `Consultando cifras verificadas de ${siteName}...`,
+        text: "",
         toolTrace: [],
       },
     ]);
@@ -224,25 +225,18 @@ export function LinearAgentDrawer({
         {
           onTrace: (step) => {
             collectedTrace.push(step);
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botMsgId ? { ...m, toolTrace: [...collectedTrace] } : m
-              )
-            );
           },
           onDelta: (delta) => {
             streamedText += delta;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === botMsgId ? { ...m, text: streamedText } : m))
-            );
           },
           onDone: (meta) => {
+            if (!streamedText.trim()) return;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === botMsgId
                   ? {
                       ...m,
-                      text: streamedText || m.text,
+                      text: streamedText,
                       mode: meta.mode,
                       model: meta.model,
                       latencyMs: meta.latency_ms,
@@ -268,6 +262,10 @@ export function LinearAgentDrawer({
         )
       );
     } finally {
+      setMessages(previous => previous.map(message =>
+        message.id === botMsgId && !message.text
+          ? { ...message, text: "No pudimos completar la respuesta. Vuelve a intentarlo." }
+          : message));
       setLoading(false);
     }
   }
@@ -335,7 +333,8 @@ export function LinearAgentDrawer({
                   </div>
                 ) : (
                   <div>
-                    <FormattedMessage text={m.text} />
+                    {isLast && loading && !m.text ? <ZeiaLoading layout="inline" title="Consultando las cifras de la sede…"/>
+                      : <FormattedMessage text={m.text} />}
 
                     {m.toolTrace && m.toolTrace.length > 0 && (
                       <LinearTraceDetails trace={m.toolTrace} />
@@ -412,7 +411,7 @@ export function LinearAgentDrawer({
               className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              <span>{loading ? "..." : "Enviar"}</span>
+              <span>Enviar</span>
             </button>
           </form>
         </div>

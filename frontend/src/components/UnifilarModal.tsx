@@ -1,8 +1,10 @@
 "use client";
 
+import { ZeiaLoading } from "./ZeiaLoading";
+
 import { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon, Network, X } from "lucide-react";
-import { fetchProtectedAsset, formatPEN } from "@/lib/api";
+import { fetchProtectedAsset, formatPEN, previewImageBlobUrl } from "@/lib/api";
 import type { BusinessAreaCard } from "@/lib/types";
 
 interface UnifilarModalProps {
@@ -30,14 +32,21 @@ export function UnifilarModal({
   const [view, setView] = useState<"schema" | "plan">(planAssetUrl ? "plan" : "schema");
   const [showTech, setShowTech] = useState(false);
   const [plan, setPlan] = useState<{ src?: string; type?: string; error?: string } | null>(null);
+  const [loadedPdf, setLoadedPdf] = useState<string>();
 
   useEffect(() => {
     if (!open || !planAssetUrl) return;
     const controller = new AbortController();
     let objectUrl: string | undefined;
-    fetchProtectedAsset(planAssetUrl, controller.signal).then(blob => {
+    fetchProtectedAsset(planAssetUrl, controller.signal).then(async blob => {
       if (controller.signal.aborted) return;
-      objectUrl = URL.createObjectURL(blob);
+      objectUrl = blob.type.startsWith("image/")
+        ? await previewImageBlobUrl(blob, controller.signal)
+        : URL.createObjectURL(blob);
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
       setPlan({ src: objectUrl, type: blob.type });
     }).catch(cause => {
       if (!controller.signal.aborted) setPlan({ error: cause instanceof Error ? cause.message : "No se pudo abrir el plano." });
@@ -176,18 +185,24 @@ export function UnifilarModal({
         ) : (
           <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-center">
             {planAssetUrl ? (
-              plan?.error ? <p role="alert">{plan.error}</p> : !plan?.src ? <p role="status">Cargando plano…</p> : plan.type === "application/pdf" ? (
-                <iframe
-                  src={plan.src}
-                  title={`Plano de ${siteName}`}
-                  className="mx-auto h-[60vh] w-full rounded-lg border border-zinc-200 bg-white"
-                />
-              ) : (
+              plan?.error ? <p role="alert">{plan.error}</p> : !plan?.src ? <ZeiaLoading title="Cargando el plano original…"/> : plan.type === "application/pdf" ? (
+                <div className="relative">
+                  {loadedPdf !== plan.src && <ZeiaLoading title="Preparando la vista del PDF…"/>}
+                  <iframe
+                    src={plan.src}
+                    title={`Plano de ${siteName}`}
+                    onLoad={() => setLoadedPdf(plan.src)}
+                    className={`mx-auto h-[60vh] w-full rounded-lg border border-zinc-200 bg-white ${loadedPdf === plan.src ? "" : "invisible absolute inset-0"}`}
+                  />
+                </div>
+              ) : plan.type?.startsWith("image/") ? (
                 <img
                   src={plan.src}
                   alt={`Plano cargado para ${siteName}`}
                   className="mx-auto max-h-[60vh] rounded-lg border border-zinc-200 bg-white object-contain"
                 />
+              ) : (
+                <a className="approval-button" href={plan.src} download>Descargar el plano original</a>
               )
             ) : (
               <div className="space-y-3 py-3 text-xs text-zinc-600">

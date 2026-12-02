@@ -21,7 +21,10 @@ _BREAKER = re.compile(r"^\s*(?:[1234]\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*a\b", re.I)
 _GAUGE = re.compile(r"mm\s*[²2]|\bawg\b", re.I)
 _CIRCUIT_NUMBER = re.compile(r"^(?:C\s*[-:]?\s*)?([1-9]\d{0,2}[A-Z]?)$", re.I)
 _QUALIFIED_LINE = re.compile(r"^C\s*[-:]?\s*0*([1-9]\d{0,2}[A-Z]?)\s*-\s*(\d*[A-Z][A-Z0-9-]+)$", re.I)
-_NOTE = re.compile(r"^(?:especificaciones\s+tecnicas\b|notas\s+generales\b|1\s*\.\s*-|a\s*\)|el\s+contratista\b)")
+_NOTE = re.compile(
+    r"^(?:especificaciones\s+tecnicas\b|notas\s+generales\b|leyenda\b|gabinetes\s+de\s+voz\b|"
+    r"tuberias\s+y\s+bandejas\b|\d+\s*\.\s*-|a\s*\)|el\s+contratista\b)"
+)
 _PANEL_LOAD = re.compile(r"^(c\s*\.\s*i|m\s*\.\s*d)\s*\.?\s*\(\s*kw\s*\)", re.I)
 _BRANCH = re.compile(r"^C\s*[-:]?\s*[1-9]\d{0,2}[A-Z]?$", re.I)
 
@@ -29,6 +32,23 @@ _BRANCH = re.compile(r"^C\s*[-:]?\s*[1-9]\d{0,2}[A-Z]?$", re.I)
 def is_note(text: str) -> bool:
     clean = " ".join(text.split())
     return len(clean) > 80 or bool(_NOTE.match(_plain(clean)))
+
+
+def nearest_panel(x, y, headings, frames):
+    """Devuelve el encabezado de un tablero próximo en el mismo espacio CAD."""
+    candidates = []
+    for heading, hx, hy, height in headings:
+        dx, dy = x - hx, hy - y
+        if dy < -height * 3:
+            continue
+        in_frame = any(
+            left <= x <= right and bottom <= y <= top and left <= hx <= right and bottom <= hy <= top
+            and height * 6 <= right - left <= height * 230 and height * 8 <= top - bottom <= height * 125
+            for left, bottom, right, top in frames
+        )
+        if in_frame or -height * 12 <= dx <= height * 210 and dy <= height * 110:
+            candidates.append((not in_frame, math.hypot(dx, dy), heading))
+    return min(candidates, key=lambda candidate: candidate[:2])[2] if candidates else None
 
 
 def stable_id(*parts: object) -> str:

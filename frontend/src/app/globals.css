@@ -39,7 +39,8 @@ body {
 .header-inner nav button { gap: 8px; color: var(--quiet); border-bottom: 3px solid transparent; padding-top: 3px; font-size: 14px; }
 .header-inner nav button[aria-current] { border-color: var(--green); color: var(--green); font-weight: 650; }
 .ask-agent { margin-left: auto; gap: 8px; border-radius: 7px; padding: 10px 15px; background: var(--green); color: white; font-size: 14px; font-weight: 550; }
-.ask-agent:hover { background: #103c2d; }
+.ask-agent:enabled:hover { background: #103c2d; }
+.ask-agent:disabled { background: #e4eee3; color: #425c4d; cursor: default; }
 .report-main { padding-block: 28px 64px; }
 .context-row { gap: 12px; flex-wrap: wrap; }
 .context-control { gap: 6px; color: var(--quiet); font-size: 14px; }
@@ -105,6 +106,83 @@ body {
 .primary-action:hover { background: #164431; }
 .primary-action:disabled { opacity: .65; }
 .auth-input { width: 100%; min-height: 42px; border: 1px solid #dce4dc; border-radius: 7px; padding-inline: 10px; }
+.zeia-avatar { display: block; width: 100%; height: auto; object-fit: contain; }
+.zeia-auth.energy-app { background: #fafbf7; }
+.zeia-auth {
+  display: grid; align-items: center; padding: clamp(20px, 4vw, 56px);
+}
+.zeia-auth-layout {
+  display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  grid-template-areas: "brand brand" "form portrait"; align-items: center;
+  column-gap: clamp(36px, 8vw, 108px); row-gap: clamp(28px, 5vh, 56px);
+  width: min(100%, 66rem); margin-inline: auto;
+}
+.zeia-auth-brand { grid-area: brand; justify-self: start; }
+.zeia-auth-card {
+  grid-area: form; width: 100%; max-width: 27rem; min-width: 0;
+  padding: clamp(22px, 3.2vw, 36px);
+  border: 1px solid #dce5da; border-radius: 16px; background: #fff;
+}
+.zeia-auth-card h1 { font-size: 1.625rem; font-weight: 650; line-height: 1.2; letter-spacing: -.025em; }
+.zeia-auth-card .auth-input { min-height: 44px; padding-inline: 12px; border-radius: 12px; }
+.zeia-auth-card .primary-action { min-height: 44px; border-radius: 12px; }
+.zeia-auth-demo { margin-top: 24px; padding-top: 20px; border-top: 1px solid #dce5da; }
+.zeia-auth-portrait {
+  grid-area: portrait; display: grid; place-items: center; justify-self: end;
+  width: min(100%, 31rem); aspect-ratio: 1 / 1.04;
+  border-radius: 48% 48% 31% 31% / 44% 44% 27% 27%; background: #e7efe0;
+}
+.zeia-auth-portrait .zeia-avatar { width: 78%; }
+@media (max-width: 42rem) {
+  .zeia-auth { align-items: start; }
+  .zeia-auth-layout {
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand portrait" "form form";
+    gap: 16px; max-width: 27rem;
+  }
+  .zeia-auth-portrait { width: clamp(86px, 30vw, 124px); }
+}
+.zeia-loading {
+  display: grid; grid-template-columns: minmax(0, max-content) auto;
+  align-items: center; place-content: center; gap: clamp(14px, 5vw, 64px);
+  min-height: 17rem; padding: 26px 20px; text-align: left; color: #1c342c;
+  background: #f2f6ee; border: 1px solid #d6e3d5; border-radius: 16px;
+}
+.zeia-loading[data-layout="screen"] {
+  min-height: 100svh; padding: 32px 20px; border: 0; border-radius: 0; background: #f6f7f2;
+}
+.zeia-loading[data-layout="inline"] {
+  grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 10px; min-height: 0; padding: 8px 12px; border-radius: 10px; text-align: left;
+}
+.zeia-loading-portrait {
+  display: block; width: clamp(74px, 20vw, 132px); padding: 12px;
+  border-radius: 45% 45% 28% 28%; background: #e1ecdc;
+}
+.zeia-loading[data-layout="screen"] .zeia-loading-portrait { width: clamp(98px, 26vw, 198px); padding: 12%; }
+.zeia-loading[data-layout="inline"] .zeia-loading-portrait { width: 44px; padding: 3px; border-radius: 9px; }
+.zeia-auth-card .zeia-loading[data-layout="inline"] { grid-template-columns: minmax(0, 1fr); }
+.zeia-auth-card .zeia-loading-portrait { display: none; }
+.zeia-loading-copy { min-width: 0; max-width: 32ch; }
+.zeia-loading-title { font-size: 1.0625rem; line-height: 1.35; font-weight: 650; text-wrap: balance; }
+.zeia-loading[data-layout="screen"] .zeia-loading-title { font-size: 1.375rem; letter-spacing: -.025em; }
+.zeia-loading[data-layout="inline"] .zeia-loading-title { font-size: .9375rem; }
+.zeia-loading-detail { margin-top: 6px; font-size: .875rem; line-height: 1.5; color: #415b4d; }
+.zeia-loading-track, .zeia-loading-progress {
+  position: relative; display: block; overflow: hidden; width: min(100%, 10rem); min-width: 5rem;
+  height: 4px; margin: 14px 0 0; border: 0; border-radius: 999px;
+  background: #d4e1d3; accent-color: #287352;
+}
+.zeia-loading-track::after {
+  content: ""; display: block; width: 38%; height: 100%; border-radius: inherit; background: #287352;
+  animation: zeia-loading-sweep 1.4s ease-in-out infinite alternate;
+}
+.zeia-loading-progress::-webkit-progress-bar { background: #d4e1d3; }
+.zeia-loading-progress::-webkit-progress-value { background: #287352; }
+.zeia-loading-progress::-moz-progress-bar { background: #287352; }
+@keyframes zeia-loading-sweep { to { transform: translateX(163%); } }
+@media (prefers-reduced-motion: reduce) {
+  .zeia-loading-track::after { animation: none; }
+}
 .manager-account { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 13px; min-width: 0; }
 .manager-account div { display: grid; min-width: 0; }
 .manager-account strong,.manager-account small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 20ch; }
@@ -390,10 +468,10 @@ input[type="checkbox"][switch].zeia-switch:focus-visible {
   font-size: 13px;
   text-align: left;
 }
-.composition-item:not(:disabled):hover {
+button.composition-item:hover {
   background: #eaf1e6;
 }
-.composition-item:disabled {
+.composition-item-static {
   cursor: default;
   opacity: 0.9;
 }

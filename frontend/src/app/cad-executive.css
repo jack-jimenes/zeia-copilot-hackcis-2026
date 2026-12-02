@@ -13,36 +13,167 @@
 .cad-building .floor:hover .floor-hit-area { stroke: #688f7f; stroke-width: 1.5; }
 .cad-other-levels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .cad-other-levels button { border: 1px solid var(--rule); border-radius: 6px; padding: 5px 8px; font-size: .8125rem; }
-.cad-other-levels button:hover, .cad-lines button:hover { background: #eef5eb; }
-.cad-other-levels button[aria-pressed=true], .cad-lines button[aria-pressed=true] { background: #e2eee2; color: #184e37; font-weight: 650; }
-.cad-level-content { grid-area: details; scroll-margin-top: 16px; }
-.cad-level-content, .cad-map-column { min-width: 0; }
-.cad-split { display: grid; grid-template-columns: minmax(142px,.32fr) minmax(0,1fr); gap: 14px; margin-top: 16px; }
-.cad-lines { min-width: 0; }
-.cad-lines h3 { font-size: .9375rem; font-weight: 650; }
-.cad-lines button {
-  display: grid; width: 100%; text-align: left; gap: 1px; padding: 8px 9px; margin-top: 6px;
-  background: #fff; border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere;
+.cad-other-levels button:hover { background: #eef5eb; }
+.cad-other-levels button[aria-pressed=true] { background: #e2eee2; color: #184e37; font-weight: 650; }
+.cad-level-content, .cad-floor-selected { min-width: 0; }
+.cad-floor-selected { scroll-margin-top: 16px; }
+.cad-building-overview > h2 { margin-bottom: 12px; font-size: 1.625rem; font-weight: 650; letter-spacing: -.025em; }
+.cad-floor-workspace { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.cad-floor-selector { position: sticky; top: 16px; container-type: inline-size; }
+.cad-floor-selector h3 { font-size: 1.25rem; font-weight: 650; letter-spacing: -.02em; }
+.cad-floor-elevation { display: grid; margin-top: 16px; }
+.cad-floor-elevation button {
+  --storey-shell: #e4eee7; --storey-ink: #829d90; --storey-window: #f4faf7; --storey-slab: #b9cdc1;
+  display: grid; grid-template-columns: minmax(56px, 26%) minmax(0, 1fr) minmax(0, auto) 16px;
+  grid-template-areas: "storey name amount arrow" "storey reserve amount arrow";
+  align-items: center; gap: 2px 10px; width: 100%; min-height: 62px; padding-inline-end: 9px;
+  text-align: left; border-bottom: 1px solid #dbe5dc; transition: background-color 150ms ease;
 }
-.cad-lines small, .cad-lines span, .cad-lines strong { font-size: .8125rem; }
-.cad-lines span { color: #32604b; }
-.cad-plan { padding: 11px; border-radius: 10px; border: 1px solid var(--rule); background: #f1f6ee; }
-.cad-plan figcaption { padding: 4px 8px; }
-.cad-plan figcaption small { display: block; }
-.cad-plan > svg { width: 100%; height: auto; display: block; }
-.cad-wire { fill: none; stroke: #8aa898; stroke-width: 1.5; }
-.cad-wire.active { stroke: #a05a2b; stroke-width: 2.6; }
-.cad-room { fill: #fbfdf8; stroke: #adc4b4; stroke-width: 1.5; }
-.cad-room.active { fill: #fff6e6; stroke: #a05a2b; stroke-width: 2; }
-.cad-board-label { fill: #fff; font-size: 17px; font-weight: 650; }
-.cad-room-label,.cad-device-label { fill: #233d32; font-weight: 650; font-size: 16px; }
-.cad-device-label { font-size: 14px; }
-.cad-device-spend { fill: #435f51; font-size: 12px; }
-.cad-device rect { fill: transparent; }
-.cad-device.active rect { fill: #f5e8d1; }
-.cad-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 3px 8px; font-size: .75rem; }
-.cad-legend li { display: inline-flex; align-items: center; gap: 3px; }
-.cad-legend svg { flex: none; }
+.cad-floor-elevation [data-storey=basement] button {
+  --storey-shell: #d8ded5; --storey-ink: #788576; --storey-window: #eef1eb; --storey-slab: #a6b09f;
+  background: #f6f7f3;
+}
+.cad-floor-elevation button:hover { background: #eff6ef; }
+.cad-floor-elevation button[aria-pressed=true] {
+  --storey-shell: #c0dccb; --storey-ink: #3c6c55; --storey-window: #e5f4eb; --storey-slab: #4a7f63;
+  background: #e1efe3; color: #194c35;
+}
+.cad-floor-elevation button:focus-visible { position: relative; z-index: 1; outline: 2px solid #29634a; outline-offset: -2px; }
+.cad-floor-elevation li:first-child button { border-top: 1px solid #dbe5dc; }
+.cad-floor-elevation li:not([data-storey=basement]) + li[data-storey=basement] button { border-top: 2px solid #819787; }
+.cad-floor-elevation li[data-storey=unassigned] button { margin-top: 9px; border-top: 1px dashed #a5b8ae; }
+.cad-floor-name { grid-area: name; align-self: end; font-size: .9375rem; line-height: 1.2; overflow-wrap: anywhere; }
+.cad-floor-amount { grid-area: amount; text-align: right; font-size: .875rem; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cad-floor-amount[data-missing=true] { max-width: 14ch; color: #4a6255; font-size: .75rem; font-weight: 450; }
+.cad-floor-reserve {
+  grid-area: reserve; align-self: start; justify-self: start; margin-block: 2px 4px;
+  padding: 2px 7px; border-radius: 999px; background: #edf1ec; color: #445a4e;
+  font-size: .6875rem; font-weight: 600; line-height: 1.35; white-space: nowrap;
+}
+.cad-floor-reserve[data-available=true] { background: #d8ebe0; color: #23533e; }
+.cad-floor-elevation button[aria-pressed=true] .cad-floor-reserve { background: #f4faf5; }
+.cad-floor-arrow { grid-area: arrow; color: #416855; }
+.cad-elevation-column { grid-area: storey; position: relative; align-self: stretch; background: #f0f6f1; }
+.cad-floor-elevation [data-storey=basement] .cad-elevation-column { background: #e3e8de; }
+.cad-floor-elevation [data-storey=unassigned] .cad-elevation-column { background: transparent; }
+.cad-elevation-drawing { position: absolute; inset: 0; width: 100%; height: 100%; stroke: var(--storey-ink); }
+.cad-elevation-shell { fill: var(--storey-shell); }
+.cad-elevation-window { fill: var(--storey-window); }
+.cad-elevation-detail, .cad-elevation-grade { fill: none; }
+.cad-elevation-grade { stroke: #4c6958; stroke-width: 2; }
+.cad-elevation-slab { fill: var(--storey-slab); }
+@container (max-width: 22rem) {
+  .cad-floor-elevation button {
+    grid-template-columns: minmax(46px, 22%) minmax(0, 1fr) minmax(0, auto) 14px;
+    gap: 2px 6px; padding-inline-end: 5px;
+  }
+  .cad-floor-amount { max-width: 13ch; font-size: .8125rem; }
+}
+@container (max-width: 16rem) {
+  .cad-floor-elevation button {
+    grid-template-columns: 46px minmax(0, 1fr) 14px;
+    grid-template-areas: "storey name arrow" "storey amount arrow" "storey reserve arrow";
+    padding-block: 5px;
+  }
+  .cad-floor-amount { max-width: none; text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cad-floor-elevation button { transition: none; }
+}
+.cad-quality { margin: 12px 0 0; }
+.cad-floor-plan { --cable-standard: #487c9e; --cable-dedicated: #be6048; container-type: inline-size; padding: clamp(13px, 1.65vw, 26px); }
+.cad-floor-plan-header {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px;
+  padding-bottom: 13px; border-bottom: 1px solid var(--rule);
+}
+.cad-floor-plan-header > div:first-child { flex: 1; min-width: 0; }
+.cad-floor-plan-header h3 { font-size: clamp(1.4rem, 2vw, 1.75rem); font-weight: 680; line-height: 1.15; }
+.cad-floor-plan-header p { color: #42594e; font-size: .8125rem; }
+.cad-floor-plan-header .simple-link { display: inline-flex; align-items: center; gap: 4px; }
+.cad-floor-plan-amount { flex-basis: 100%; display: grid; gap: 2px; margin-top: 3px; }
+.cad-floor-plan-amount span { color: #42594e; font-size: .8125rem; }
+.cad-floor-plan-amount strong { font-size: clamp(1.3rem, 3vw, 2.3rem); line-height: 1.2; font-weight: 680; font-variant-numeric: tabular-nums; }
+.cad-floor-plan-share { flex-basis: 100%; }
+.cad-floor-plan-rate { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: .75rem; color: #42594e; }
+.cad-floor-plan-rate input { width: 5em; padding: 2px 3px; border: 1px solid #a9bcaf; border-radius: 4px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.cad-floor-plan-grid {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); align-items: start; gap: 12px; margin-top: 14px;
+}
+.cad-floor-plan-grid > figure { min-width: 0; margin: 0; }
+.cad-floor-plan-grid figcaption, .cad-blueprint-legend h4 { margin-bottom: 7px; font-weight: 650; font-size: .8125rem; }
+.cad-floor-plan-grid figcaption small { display: block; margin-top: 2px; color: #42594e; font-size: .75rem; font-weight: 400; }
+.cad-blueprint-viewport {
+  min-width: 0; max-height: min(64svh, 38rem); overflow-y: auto; scrollbar-width: thin;
+  scrollbar-color: #96ada4 transparent; border: 1px solid #cad8d2; border-radius: 8px; background: #f1f6f3;
+}
+.cad-blueprint { display: block; width: 100%; height: auto; }
+.cad-blueprint [role=button] { cursor: pointer; }
+.cad-blueprint [data-muted] { transition: opacity 150ms ease; }
+.cad-blueprint [data-muted=true] { opacity: .52; }
+.cad-blueprint [role=button]:focus-visible { outline: none; }
+.cad-blueprint [role=button]:focus-visible :is(rect, circle),
+.cad-blueprint-board[aria-pressed=true] rect, .cad-blueprint-equipment[aria-pressed=true] circle { stroke: #24664e; stroke-width: 2px; }
+.cad-blueprint-equipment:focus-visible .cad-blueprint-equipment-hit { stroke: none; }
+.cad-blueprint-corridor { fill: #e8f0ec; stroke: #d0dbd6; }
+.cad-blueprint-corridor-label { font-size: 11px; fill: #446055; font-weight: 650; }
+.cad-blueprint-room rect { fill: #fcfdfa; stroke: #aab6b1; stroke-width: 1.2; }
+.cad-blueprint-room[data-highlighted=true] rect { stroke: #548571; stroke-width: 1.5; }
+.cad-blueprint-room path { fill: none; stroke: #dce4df; stroke-width: 1; }
+.cad-blueprint-room text { fill: #2e4139; font-size: 12px; font-weight: 660; }
+.cad-blueprint-board { color: #2e6653; }
+.cad-blueprint-board rect { fill: #fcfffc; stroke: #739a88; }
+.cad-blueprint-board[data-riser=true] rect { fill: #f4f9f9; stroke: #648a95; stroke-dasharray: 4 2; }
+.cad-blueprint-board[data-unlocated=true] rect { stroke-dasharray: 1 2; }
+.cad-blueprint-board-name { fill: #1d3f32; font-size: 11px; font-weight: 650; }
+.cad-blueprint-board-code { fill: #466358; font-size: 10px; }
+.cad-floor-plan [data-tone=standard] { --load-color: var(--cable-standard); }
+.cad-floor-plan [data-tone=dedicated] { --load-color: var(--cable-dedicated); }
+.cad-blueprint-wire path { fill: none; stroke-linecap: round; }
+.cad-blueprint-hit { stroke: transparent; stroke-width: 14; pointer-events: stroke; }
+.cad-blueprint-cable { stroke: var(--load-color); stroke-width: 2; pointer-events: none; }
+.cad-blueprint-wire:is(:hover, :focus-visible) .cad-blueprint-cable { stroke-width: 3; }
+.cad-blueprint-port { fill: var(--load-color); }
+.cad-blueprint-equipment { color: var(--load-color); }
+.cad-blueprint-equipment-hit { fill: transparent; }
+.cad-blueprint-equipment circle { fill: #fff; stroke: var(--load-color); }
+.cad-blueprint-equipment text { fill: #233e33; font-size: 11px; font-weight: 560; }
+.cad-blueprint-equipment .cad-blueprint-cost { fill: #3a6250; font-size: 10px; font-variant-numeric: tabular-nums; }
+.cad-blueprint-legend { min-width: 0; }
+.cad-blueprint-legend h5 { padding-top: 9px; font-weight: 650; font-size: .75rem; }
+.cad-blueprint-legend ul { max-height: 17rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #96ada4 transparent; }
+.cad-blueprint-legend li + li { border-top: 1px solid #e8eee9; }
+.cad-blueprint-legend li button {
+  display: flex; align-items: flex-start; gap: 5px; width: 100%; min-height: 32px; padding: 5px 3px;
+  text-align: left; font-size: .75rem; line-height: 1.25; overflow-wrap: anywhere;
+}
+.cad-blueprint-legend button:hover, .cad-blueprint-legend button[aria-pressed=true] { background: #e7f0e8; color: #1b4c36; }
+.cad-blueprint-legend button[aria-pressed=true] { font-weight: 650; }
+.cad-blueprint-legend :is(svg, .cad-legend-line) { flex: none; }
+.cad-blueprint-legend small { display: block; color: #475e54; font-size: .6875rem; }
+.cad-legend-line { display: block; width: 12px; height: 2px; margin-top: .42rem; background: var(--load-color); border-radius: 1px; }
+.cad-legend-clear { color: #245a43; font-size: .75rem; margin-bottom: 4px; text-decoration: underline; text-underline-offset: 2px; }
+.cad-legend-clear:disabled { opacity: .5; }
+.cad-floor-plan :is(button, input, .cad-blueprint-viewport):focus-visible,
+.cad-floor-selected:focus-visible { outline: 2px solid #29634a; outline-offset: 2px; }
+.cad-blueprint-empty { margin-top: 16px; color: #42594e; }
+.cad-blueprint-impact { display: grid; gap: 6px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); font-size: .8125rem; }
+.cad-blueprint-impact h4 { font-size: .95rem; font-weight: 660; }
+.cad-blueprint-impact .primary-action { justify-self: start; white-space: normal; }
+.cad-impact-result { padding: 8px 10px; background: #e9f3e9; color: #284f3d; border-radius: 5px; }
+.cad-impact-lines { max-height: 13rem; overflow-y: auto; }
+.cad-impact-lines button {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 5px 2px; text-align: left; border-top: 1px solid #e6ede7;
+}
+.cad-impact-lines button:hover { background: #e8f1e7; }
+.cad-impact-lines strong { flex: none; }
+@container (max-width: 23rem) {
+  .cad-floor-plan-grid { grid-template-columns: minmax(0, 1fr); }
+  .cad-blueprint-legend ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cad-blueprint [data-muted] { transition: none; }
+}
 .cad-impact {
   display: flex; align-items: flex-start; gap: 10px; padding: 13px; margin-bottom: 12px;
   border-radius: 9px; background: #f9efe1; color: #694521; border: 1px solid #e5d1b8;
@@ -63,11 +194,10 @@
   .cad-building { position: static; }
   .cad-building-scroll { max-width: 440px; max-height: 48svh; margin-inline: auto; }
 }
-@media (max-width: 650px) {
+@media (max-width: 760px) {
   .cad-audit dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .cad-split { grid-template-columns: minmax(0,1fr); }
-  .cad-lines { max-height: 264px; overflow: auto; padding: 2px 4px 7px; }
-  .cad-plan { padding-inline: 5px; }
+  .cad-floor-workspace { grid-template-columns: minmax(0, 1fr); }
+  .cad-floor-selector { position: static; }
 }
 
 /* --- InfoTip (Popover hint + Anchor Positioning progresivo) --- */

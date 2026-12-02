@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, HelpCircle, Layers3, LoaderCircle, MessageCircle, Square, Volume2 } from "lucide-react";
+import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, HelpCircle, Layers3, MessageCircle, Square, Volume2 } from "lucide-react";
 import {
   deleteSite,
   fetchDashboard,
@@ -33,6 +33,7 @@ import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
 import { startZeiaTour } from "@/components/GuidedTour";
 import { ManagerAuthGate } from "@/components/ManagerAuthGate";
+import { ZeiaLoading } from "@/components/ZeiaLoading";
 
 const tc = 3.75;
 const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -42,26 +43,27 @@ function liveVersion(status?: IotStatus): string {
 }
 
 export default function HomePage() {
-  const snapshot = useSyncExternalStore(subscribeToAuth, getAuthSnapshot, () => null);
-  const session = parseAuthSession(snapshot);
+  const snapshot = useSyncExternalStore(subscribeToAuth, getAuthSnapshot, () => undefined);
+  const session = parseAuthSession(snapshot ?? null);
   const token = session?.token;
   const isDemo = Boolean(session?.is_demo);
-  const [verification, setVerification] = useState<{ token: string; user?: ManagerUser; error?: string }>();
+  const [verification, setVerification] = useState<{ token: string; attempt: number; user?: ManagerUser; error?: string }>();
   const [authRetry, setAuthRetry] = useState(0);
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
     fetchMe(controller.signal).then(({ user }) => {
-      if (!controller.signal.aborted) setVerification({ token, user });
+      if (!controller.signal.aborted) setVerification({ token, attempt: authRetry, user });
     }).catch(() => {
-      if (!controller.signal.aborted) setVerification({ token, error: "No pudimos verificar la sesión." });
+      if (!controller.signal.aborted) setVerification({ token, attempt: authRetry, error: "No pudimos verificar la sesión." });
     });
     return () => controller.abort();
   }, [token, authRetry]);
 
+  if (snapshot === undefined) return <main><ZeiaLoading title="Abriendo Zeia…" layout="screen"/></main>;
   if (!token) return <ManagerAuthGate/>;
-  if (verification?.token !== token) {
-    return <main className="grid min-h-screen place-items-center" role="status">Verificando sesión…</main>;
+  if (verification?.token !== token || verification.attempt !== authRetry) {
+    return <main><ZeiaLoading title="Verificando tu sesión…" layout="screen"/></main>;
   }
   if (!verification.user) {
     return <main className="grid min-h-screen place-content-center gap-4 px-5 text-center">
@@ -87,10 +89,13 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
   const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
   const [siteId, setSiteId] = useState<string>();
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
-  const [portfolio, setPortfolio] = useState<PortfolioPayload | null>(null);
-  const [simulation, setSimulation] = useState<SimulationResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [portfolioState, setPortfolioState] = useState<{ request: string; data?: PortfolioPayload; error?: string }>();
+  const [simulationState, setSimulationState] = useState<{ request: string; data?: SimulationResult; error?: string }>();
+  const [portfolioAttempt, setPortfolioAttempt] = useState(0);
+  const [simulationAttempt, setSimulationAttempt] = useState(0);
+  const [dashboardResult, setDashboardResult] = useState<{ request: string; error?: string }>();
   const [retry, setRetry] = useState(0);
+  const [contextRevision, setContextRevision] = useState(0);
 
   // Navegación ejecutiva
   const [activeView, setActiveView] = useState<"overview" | "infrastructure">("overview");
@@ -122,23 +127,32 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
   const [bannerInsight, setBannerInsight] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [operationError, setOperationError] = useState<string | null>(null);
-  const activeSiteId = siteId ?? dashboard?.site_id;
+  const dashboardRequest = JSON.stringify([siteId, selectedMonth, retry, contextRevision]);
+  const currentDashboard = dashboardResult?.request === dashboardRequest ? dashboardResult : undefined;
+  const pending = !currentDashboard;
   const activeReportSite = dashboard?.site_id;
   const activeReportMonth = dashboard?.selected_month;
+  const activeSiteId = activeReportSite;
+  const dashboardReady = Boolean(currentDashboard && !currentDashboard.error && dashboard && !dashboard.empty_state);
+  const portfolioRequest = JSON.stringify([activeReportMonth, retry, portfolioAttempt]);
+  const simulationRequest = JSON.stringify([activeReportSite, activeReportMonth, retry, peakShavingKw, nightReductionPct, reactiveFixPct, numSites, simulationAttempt]);
+  const portfolio = portfolioState?.request === portfolioRequest ? portfolioState : undefined;
+  const currentSimulation = simulationState?.request === simulationRequest ? simulationState : undefined;
+  const simulation = currentSimulation?.data ?? null;
   const version = useRef("");
 
   useEffect(() => { version.current = liveVersion(dashboard?.iot_status); }, [dashboard?.iot_status]);
 
   useEffect(() => {
-    if (!dashboard || dashboard.empty_state || typeof window === "undefined") return;
+    if (!dashboardReady) return;
     if (window.sessionStorage.getItem("zeia_demo_tour_pending") !== "1") return;
     window.sessionStorage.removeItem("zeia_demo_tour_pending");
     const timer = window.setTimeout(() => startZeiaTour(), 450);
     return () => window.clearTimeout(timer);
-  }, [dashboard]);
+  }, [dashboardReady]);
 
   useEffect(() => {
-    if (!activeSiteId || activeReportSite !== activeSiteId || (selectedMonth && selectedMonth !== activeReportMonth)) return;
+    if (!activeSiteId || !dashboardReady) return;
     let request: AbortController | undefined;
 
     async function poll() {
@@ -173,7 +187,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
       document.removeEventListener("visibilitychange", visibilityChanged);
       request?.abort();
     };
-  }, [activeSiteId, activeReportSite, activeReportMonth, selectedMonth]);
+  }, [activeSiteId, activeReportMonth, dashboardReady]);
 
   useEffect(() => () => {
     voiceRequest.current++;
@@ -184,57 +198,61 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (activeSiteId && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (activeSiteId && dashboardReady && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setAgentDrawerOpen((v) => !v);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSiteId]);
+  }, [activeSiteId, dashboardReady]);
 
   useEffect(() => {
     const controller = new AbortController();
-    Promise.all([
-      fetchDashboard(tc, selectedMonth, siteId, controller.signal),
-      fetchPortfolio(tc, selectedMonth, controller.signal).catch(() => null),
-    ]).then(([data, port]) => {
+    fetchDashboard(tc, selectedMonth, siteId, controller.signal).then(data => {
         if (controller.signal.aborted) return;
-        setError(null);
         setDashboard(data);
-        setPortfolio(port);
-        if (selectedMonth && selectedMonth !== data.selected_month) setSelectedMonth(data.selected_month || undefined);
+        setDashboardResult({ request: dashboardRequest });
       }).catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        setError(
-          err instanceof Error
+        setDashboardResult({ request: dashboardRequest, error: err instanceof Error
             ? err.message
-            : "No se pudo conectar con el servicio de análisis."
-        );
+            : "No se pudo conectar con el servicio de análisis." });
       });
     return () => controller.abort();
-  }, [selectedMonth, siteId, retry]);
+  }, [dashboardRequest, selectedMonth, siteId]);
 
   useEffect(() => {
-    if (!dashboard || dashboard.empty_state || extra !== "simulator" || activeSiteId !== dashboard.site_id) return;
-    let active = true;
+    if (extra !== "portfolio" || !dashboardReady || portfolio) return;
+    const controller = new AbortController();
+    fetchPortfolio(tc, activeReportMonth, controller.signal).then(data => {
+      if (!controller.signal.aborted) setPortfolioState({ request: portfolioRequest, data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setPortfolioState({ request: portfolioRequest, error: "No pudimos cargar la comparación de sedes." });
+    });
+    return () => controller.abort();
+  }, [extra, portfolio, portfolioRequest, activeReportMonth, dashboardReady]);
+
+  useEffect(() => {
+    if (!dashboardReady || !activeReportMonth || extra !== "simulator" || currentSimulation) return;
+    const controller = new AbortController();
     postSimulate({
       tc,
-      month: dashboard.selected_month,
+      month: activeReportMonth,
       peak_shaving_kw: peakShavingKw,
       night_reduction_pct: nightReductionPct,
       reactive_fix_pct: reactiveFixPct,
       num_sites: numSites,
       site_id: activeSiteId,
-    })
+    }, controller.signal)
       .then((res) => {
-        if (active) setSimulation(res);
+        if (!controller.signal.aborted) setSimulationState({ request: simulationRequest, data: res });
       })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [dashboard, extra, activeSiteId, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
+      .catch(() => {
+        if (!controller.signal.aborted) setSimulationState({ request: simulationRequest, error: "No pudimos calcular esta simulación." });
+      });
+    return () => controller.abort();
+  }, [currentSimulation, dashboardReady, simulationRequest, activeReportMonth, extra, activeSiteId, peakShavingKw, nightReductionPct, reactiveFixPct, numSites]);
 
   function stopVoice() {
     voiceRequest.current++;
@@ -324,14 +342,14 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
     }
   }
 
-  if (error) {
+  if (currentDashboard?.error) {
     return (
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col items-center justify-center p-6 text-center">
         <AlertCircle className="h-10 w-10 text-rose-600" />
         <h1 className="mt-3 text-lg font-semibold text-zinc-950">
-          Backend FastAPI no disponible
+          No pudimos cargar la consola
         </h1>
-        <p className="mt-1 text-xs text-zinc-500">{error}</p>
+        <p role="alert" className="mt-1 text-xs text-zinc-500">{currentDashboard.error}</p>
         <button
           type="button"
           onClick={() => setRetry(value => value + 1)}
@@ -345,11 +363,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
   }
 
   if (!dashboard) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-[#FAFAFA] text-xs font-medium text-zinc-500">
-        Cargando Consola Ejecutiva Zeia...
-      </main>
-    );
+    return <main><ZeiaLoading title="Cargando la consola ejecutiva…" layout="screen"/></main>;
   }
 
   function inspect(area: string) {
@@ -359,8 +373,13 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
     window.scrollTo({ top: 0 });
   }
   function changeContext(nextSite: string, month: string | undefined) {
+    if (nextSite === dashboard?.site_id && (month === undefined || month === dashboard.selected_month)) return;
     setSiteId(nextSite);
     setSelectedMonth(month);
+    setContextRevision(value => value + 1);
+    setAgentDrawerOpen(false);
+    setUnifilarOpen(false);
+    setBusinessCaseOpen(false);
     stopVoice();
     setBannerInsight(null);
     setOperationError(null);
@@ -397,7 +416,6 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
     }
   }
 
-  const pending = activeSiteId !== dashboard.site_id || (selectedMonth && selectedMonth !== dashboard.selected_month);
   const voiceLabel = voiceLoading ? "Preparando resumen" : isSpeaking ? "Detener lectura" : "Escuchar resumen";
   const uploadModal = <PdfUploadModal
     open={uploadOpen}
@@ -417,6 +435,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
     onOnboardSuccess={(newSiteId, message, hasUnifilar) => {
       setSiteId(newSiteId);
       setSelectedMonth(undefined);
+      setContextRevision(value => value + 1);
       if (hasUnifilar) setUploadOpen(false);
       setActiveView(hasUnifilar ? "infrastructure" : "overview");
       setExtra(null);
@@ -438,7 +457,9 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
           <button type="button" onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
         </div>
       </div></header>
-      {dashboard.empty_state ? <main className="report-main">
+      {pending ? <main className="report-main">
+        <ZeiaLoading title="Cargando la sede y el período…"/>
+      </main> : dashboard.empty_state ? <main className="report-main">
         <section className="empty-dashboard">
           <span className="area-icon"><Building2 size={22}/></span>
           <h1>Aún no tienes sedes registradas</h1>
@@ -457,7 +478,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
             <option value="portfolio">Comparar sedes</option>
             {dashboard.available_sites.map(site => <option key={site.site_id} value={site.site_id}>{site.name}{site.is_simulated ? " · Proyección" : ""}</option>)}
           </select></label>
-          <label className="context-control"><CalendarDays size={16}/><span className="sr-only">Período</span><select aria-label="Período" value={selectedMonth ?? dashboard.selected_month} onChange={e => changeContext(dashboard.site_id,e.target.value)}>
+          <label className="context-control"><CalendarDays size={16}/><span className="sr-only">Período</span><select aria-label="Período" value={dashboard.selected_month} onChange={e => changeContext(dashboard.site_id,e.target.value)}>
             {dashboard.active_months.map(m => <option key={m.ym} value={m.ym}>{m.label}</option>)}
           </select></label>
           <div className="context-actions">
@@ -466,7 +487,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
           </button>
           <button type="button" className="listen-button" title={voiceLabel} aria-label={voiceLabel}
             disabled={voiceLoading || Boolean(pending) || tc !== dashboard.exchange_rate} onClick={handleToggleVoice}>
-            {voiceLoading ? <LoaderCircle className="animate-spin motion-reduce:animate-none" size={18}/> : isSpeaking ? <Square size={16}/> : <Volume2 size={19}/>}
+            {isSpeaking ? <Square size={16}/> : <Volume2 size={19}/>}
           </button>
           <details className="tools-menu" data-tour="tools-menu"><summary>Herramientas</summary><div onClick={e => {
             if (e.target instanceof HTMLButtonElement) e.currentTarget.closest("details")?.removeAttribute("open");
@@ -487,7 +508,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
         </div>
         {bannerInsight && <p role="status" className="status-note">{bannerInsight}</p>}
         {operationError && <p role="alert" className="status-note">{operationError}</p>}
-        {!pending && <section className="mt-4" aria-label="Monitoreo de la sede">
+        <section className="mt-4" aria-label="Monitoreo de la sede">
           <p className="flex items-center gap-2 text-sm text-[#315846]" aria-live="polite">
             <span aria-hidden="true" className={`size-2 rounded-full ${dashboard.iot_status?.is_live ? "bg-emerald-600" : "bg-zinc-400"}`}/>
             {dashboard.iot_status?.is_live && dashboard.iot_status.last_virtual_ts
@@ -504,9 +525,9 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
               <p className="mt-1">{alert.message}</p>
             </li>)}
           </ul>}
-        </section>}
-        {(voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
-        {pending ? <p role="status">Cargando la sede y el período…</p> : <>
+        </section>
+        {voiceLoading ? <ZeiaLoading layout="inline" title="Preparando el resumen de voz…"/> :
+          (voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
           <div className="report-title"><h1>{activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
             <p>{extra === "portfolio" ? "Comparación de locales" : dashboard.site.branch} · {dashboard.current_kpis.label}</p>
           </div>
@@ -517,9 +538,12 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
             : "Las estimaciones por área usan un perfil de referencia."}</p>}
           {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}/>}
           {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId}
-            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry}/>}
+            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry}
+            onUploadHistory={() => { setUploadTab("history"); setUploadOpen(true); }}/>}
           {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
-          {extra === "portfolio" && <PortfolioView portfolio={portfolio} onSelectSite={id => {changeContext(id, selectedMonth); setExtra(null)}} onNavigateSimulator={() => setExtra("simulator")} onOpenOnboard={() => {setUploadTab("onboard"); setUploadOpen(true)}}/>}
+          {extra === "portfolio" && <PortfolioView portfolio={portfolio?.data ?? null} error={portfolio?.error}
+            onRetry={() => setPortfolioAttempt(value => value + 1)}
+            onSelectSite={id => {changeContext(id, selectedMonth); setExtra(null)}} onNavigateSimulator={() => setExtra("simulator")} onOpenOnboard={() => {setUploadTab("onboard"); setUploadOpen(true)}}/>}
           {extra === "simulator" && (
             <PeakShavingSim
               activeSiteName={dashboard.site.branch}
@@ -535,10 +559,11 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
                 if (next.numSites !== undefined) setNumSites(next.numSites);
               }}
               simulation={simulation}
+              error={currentSimulation?.error}
+              onRetry={() => setSimulationAttempt(value => value + 1)}
               onOpenBusinessCase={() => setBusinessCaseOpen(true)}
             />
           )}
-        </>}
       </main>
 
       <LinearAgentDrawer

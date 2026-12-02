@@ -5,9 +5,12 @@ import { ArrowRight, Building2, Info, Plus } from "lucide-react";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { formatPEN } from "@/lib/api";
 import type { PortfolioPayload } from "@/lib/types";
+import { ZeiaLoading } from "./ZeiaLoading";
 
 interface PortfolioViewProps {
   portfolio: PortfolioPayload | null;
+  error?: string;
+  onRetry: () => void;
   onSelectSite: (siteId: string) => void;
   onNavigateSimulator: () => void;
   onOpenOnboard: () => void;
@@ -15,6 +18,8 @@ interface PortfolioViewProps {
 
 export function PortfolioView({
   portfolio,
+  error,
+  onRetry,
   onSelectSite,
   onNavigateSimulator,
   onOpenOnboard,
@@ -22,11 +27,10 @@ export function PortfolioView({
   const [onlyAudited, setOnlyAudited] = useState(false);
 
   if (!portfolio) {
-    return (
-      <div className="flex h-64 items-center justify-center rounded-xl border border-zinc-200 bg-white text-xs text-zinc-500">
-        Cargando ranking multi-sede...
-      </div>
-    );
+    return error ? <section className="evidence-panel">
+      <p role="alert">{error}</p>
+      <button type="button" className="approval-button mt-3" onClick={onRetry}>Reintentar</button>
+    </section> : <ZeiaLoading title="Cargando la comparación de sedes…"/>;
   }
 
   const visibleSites = onlyAudited

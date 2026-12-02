@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2 } from "lucide-react";
-import { formatInfrastructureSpend } from "@/lib/infrastructure";
+import { formatInfrastructureSpend, type InfrastructureSpend } from "@/lib/infrastructure";
 import { Dots, FaceText, IsoFigure, Line, Plate, Solid } from "./iso/draw";
 import {
   boxCorners,
@@ -59,21 +59,32 @@ export function IsometricBuilding({
   activeLevelId,
   onSelectLevel,
   onOpenZoom,
+  technical = false,
+  spendByLevel,
+  showLevelList = true,
   fig = "FIG. 01",
   title = "BASTIDOR ELÉCTRICO · NIVELES",
 }: {
   rack: RackModel;
   activeLevelId?: string;
   onSelectLevel: (level: RackLevel) => void;
-  onOpenZoom: (level: RackLevel) => void;
+  onOpenZoom?: (level: RackLevel) => void;
+  technical?: boolean;
+  spendByLevel?: ReadonlyMap<string, { spend: InfrastructureSpend | null }>;
+  showLevelList?: boolean;
   fig?: string;
   title?: string;
 }) {
   const levels = rack.levels;
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const spendingFocus = useMemo(() => spendByLevel ? [...levels]
+    .filter(level => spendByLevel.get(level.id)?.spend?.period != null)
+    .sort((a, b) => (spendByLevel.get(b.id)?.spend?.period ?? 0) - (spendByLevel.get(a.id)?.spend?.period ?? 0))[0] : undefined,
+  [levels, spendByLevel]);
   const focused =
     levels.find((l) => l.id === hoveredId) ??
     levels.find((l) => l.id === activeLevelId) ??
+    spendingFocus ??
     levels.find((l) => l.thermal === "measured_hot") ??
     levels[levels.length - 1] ??
     levels[0];
@@ -232,28 +243,25 @@ export function IsometricBuilding({
 
   if (!levels.length) return null;
 
-  const readoutText = focused
-    ? `${focused.name.toUpperCase()} · ${
-        focused.spendPen !== null
-          ? formatInfrastructureSpend(focused.spendPen)
-          : focused.liveKw !== null
-          ? `${focused.liveKw.toFixed(1)} kW`
-          : focused.designCount > 0
-          ? `${focused.designCount} DISEÑO kW`
-          : "SIN SUBMEDIDOR"
-      } · ${focused.boards.length} TAB · ${focused.circuits.length} CIRC`
-    : `${rack.counts.levels} NIVELES · ${rack.counts.boards} TABLEROS`;
+  const levelSpend = (level: RackLevel) => spendByLevel ? spendByLevel.get(level.id)?.spend?.period ?? null : level.spendPen;
+  const focusedSpend = focused ? spendByLevel?.get(focused.id)?.spend : null;
+  const period = focused ? levelSpend(focused) : null;
+  const readoutText = focused ? `${focused.name} · ${period !== null ? formatInfrastructureSpend(period) : "Sin costo disponible"}` : undefined;
+  const openLevel = (level: RackLevel) => {
+    onSelectLevel(level);
+    onOpenZoom?.(level);
+  };
 
   return (
     <div className="iso zeia-anatomy-wrap" data-theme="light">
       <Plate
         fig={fig}
         title={title}
-        hint="SELECCIONA UNA BANDEJA · CLIC PARA ZOOM"
+        hint={onOpenZoom ? "Selecciona un piso para ampliar" : "Selecciona un piso para ver su gasto"}
         readout={readoutText}
-        keys={LEGEND_KEYS}
+        keys={technical ? LEGEND_KEYS : []}
         caption={
-          focused
+          focused && technical
             ? `${focused.name}${focused.detail ? ` (${focused.detail})` : ""} — ${thermalLabel(focused.thermal)}. ${focused.boards.length} tableros, ${focused.circuits.length} circuitos y ${focused.loads.length} cargas.`
             : undefined
         }
@@ -317,19 +325,16 @@ export function IsometricBuilding({
                       tabIndex={0}
                       role="button"
                       aria-pressed={isSelected}
-                      aria-label={`${level.name} · ${thermalLabel(level.thermal)} · ${level.boards.length} tableros · ${level.circuits.length} circuitos`}
+                      aria-label={level.name}
                       onPointerEnter={() => setHoveredId(level.id)}
                       onPointerLeave={() => setHoveredId(null)}
                       onFocus={() => setHoveredId(level.id)}
-                      onClick={() => {
-                        onSelectLevel(level);
-                        onOpenZoom(level);
-                      }}
+                      onBlur={() => setHoveredId(null)}
+                      onClick={() => openLevel(level)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onSelectLevel(level);
-                          onOpenZoom(level);
+                          openLevel(level);
                         }
                       }}
                     >
@@ -364,7 +369,7 @@ export function IsometricBuilding({
                       {/* Front drawer handle + engraved mono plate + calibrated thermal LED */}
                       <Solid paths={handle} tone={isSelected ? "hi" : "lo"} crease="none" />
                       <FaceText transform={faceMatrix} size={3.8} tone={isSelected || isFocused ? "hi" : "mid"}>
-                        {`${level.shortCode} · ${level.boards.length}T`}
+                        {technical ? `${level.shortCode} · ${level.boards.length}T` : level.name}
                       </FaceText>
                       <circle
                         cx={ledCenter[0]}
@@ -387,59 +392,49 @@ export function IsometricBuilding({
           </div>
 
           {/* Clean side instrument selector + live readout card (zero overlap with SVG) */}
-          <aside className="zeia-rack-console" aria-label="Selector de bandejas y telemetría">
+          <aside className="zeia-rack-console" aria-label="Gasto del piso seleccionado">
             {focused && (
               <div className="zeia-rack-readout">
-                <div className="flex items-center justify-between gap-2">
+                {technical && <div className="flex items-center justify-between gap-2">
                   <span className={`zeia-thermal-pill ${focused.thermal}`}>
                     <span className="zeia-led" style={{ background: ledFill(focused.thermal) }} aria-hidden="true" />
                     {thermalLabel(focused.thermal)}
                   </span>
                   <span className="font-mono text-[11px] text-[#52675d]">{focused.shortCode}</span>
-                </div>
+                </div>}
                 <h3>{focused.name}</h3>
                 {focused.detail && <p className="text-xs text-[#52675d]">{focused.detail}</p>}
 
                 <dl className="zeia-rack-kpis">
                   <div>
-                    <dt>Gasto medido</dt>
-                    <dd>{focused.spendPen !== null ? formatInfrastructureSpend(focused.spendPen) : "Sin medición"}</dd>
+                    <dt>Gasto del período</dt>
+                    <dd>{period !== null ? formatInfrastructureSpend(period) : "Sin costo disponible"}</dd>
                   </div>
                   <div>
-                    <dt>Madrugada / En vivo</dt>
-                    <dd>
-                      {focused.liveKw !== null
-                        ? `${focused.liveKw.toFixed(1)} kW`
-                        : focused.nightSpendPen !== null
-                        ? formatInfrastructureSpend(focused.nightSpendPen)
-                        : `${focused.designCount} diseño kW`}
-                    </dd>
+                    <dt>{spendByLevel ? "Proyección mensual" : "Gasto de madrugada"}</dt>
+                    <dd>{spendByLevel
+                      ? focusedSpend?.monthly != null ? `${formatInfrastructureSpend(focusedSpend.monthly)}/mes` : "—"
+                      : focused.nightSpendPen !== null ? formatInfrastructureSpend(focused.nightSpendPen) : "—"}</dd>
                   </div>
                   <div>
-                    <dt>Tableros</dt>
-                    <dd>{focused.boards.length}</dd>
+                    <dt>Costo promedio por hora</dt>
+                    <dd>{focusedSpend?.hourly != null ? `${formatInfrastructureSpend(focusedSpend.hourly)}/h` : "—"}</dd>
                   </div>
-                  <div>
-                    <dt>Circuitos / Cargas</dt>
-                    <dd>{focused.circuits.length} / {focused.loads.length}</dd>
-                  </div>
+                  {technical && focused.liveKw !== null && <div><dt>Potencia en vivo</dt><dd>{focused.liveKw.toFixed(1)} kW</dd></div>}
                 </dl>
 
                 <button
                   type="button"
                   className="primary-action mt-3 w-full justify-center gap-2"
-                  onClick={() => {
-                    onSelectLevel(focused);
-                    onOpenZoom(focused);
-                  }}
+                  onClick={() => openLevel(focused)}
                 >
                   <Maximize2 size={15} aria-hidden="true" />
-                  Abrir Zoom de {focused.shortCode}
+                  Ver {focused.name}
                 </button>
               </div>
             )}
 
-            <div className="zeia-rack-list" role="group" aria-label="Todos los niveles del bastidor">
+            {showLevelList && <div className="zeia-rack-list" role="group" aria-label="Todos los pisos">
               <div className="zeia-rack-list-head">
                 <span>Todos los niveles ({levels.length})</span>
                 <small>Clic para deslizar</small>
@@ -455,7 +450,7 @@ export function IsometricBuilding({
                       onPointerEnter={() => setHoveredId(level.id)}
                       onPointerLeave={() => setHoveredId(null)}
                       onClick={() => onSelectLevel(level)}
-                      onDoubleClick={() => onOpenZoom(level)}
+                      onDoubleClick={() => onOpenZoom?.(level)}
                     >
                       <span className="zeia-led" style={{ background: ledFill(level.thermal) }} aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate text-left">
@@ -465,17 +460,13 @@ export function IsometricBuilding({
                         </small>
                       </span>
                       <span className="font-mono text-xs text-[#315846]">
-                        {level.spendPen !== null
-                          ? formatInfrastructureSpend(level.spendPen)
-                          : level.designCount > 0
-                          ? `${level.designCount} kW`
-                          : "—"}
+                        {level.spendPen !== null ? formatInfrastructureSpend(level.spendPen) : "—"}
                       </span>
                     </button>
                   );
                 })}
               </div>
-            </div>
+            </div>}
           </aside>
         </div>
       </Plate>

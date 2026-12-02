@@ -15,6 +15,7 @@ import { FileCheck2, SlidersHorizontal } from "lucide-react";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { formatPEN } from "@/lib/api";
 import type { SimulationResult } from "@/lib/types";
+import { ZeiaLoading } from "./ZeiaLoading";
 
 interface PeakShavingSimProps {
   activeSiteName?: string;
@@ -29,6 +30,8 @@ interface PeakShavingSimProps {
     numSites?: number;
   }) => void;
   simulation: SimulationResult | null;
+  error?: string;
+  onRetry: () => void;
   onOpenBusinessCase: () => void;
 }
 
@@ -69,6 +72,8 @@ export function PeakShavingSim({
   numSites,
   onChange,
   simulation,
+  error,
+  onRetry,
   onOpenBusinessCase,
 }: PeakShavingSimProps) {
   const swPeakId = useId();
@@ -135,10 +140,8 @@ export function PeakShavingSim({
                     1. Escalonar los 2 aires centrales en horario crítico (6–11 p.m.)
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    Evita arranques simultáneos que encarecen toda la factura · Ahorro:{" "}
-                    <strong className="font-medium text-zinc-900 tabular-nums">
-                      {b1 ? formatPEN(b1.peak_savings_pen) : "—"}/mes
-                    </strong>
+                    Evita arranques simultáneos que encarecen la factura
+                    {b1 && <strong className="font-medium text-zinc-900 tabular-nums"> · Ahorro de {formatPEN(b1.peak_savings_pen)}/mes</strong>}
                   </span>
                 </label>
                 <ToggleSwitch
@@ -175,10 +178,8 @@ export function PeakShavingSim({
                     2. Apagar luces automáticamente con tienda cerrada (12–7 a.m.)
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    Elimina el consumo residual de Pisos 1–4 y servicios no esenciales · Ahorro:{" "}
-                    <strong className="font-medium text-zinc-900 tabular-nums">
-                      {b1 ? formatPEN(b1.night_savings_pen) : "—"}/mes
-                    </strong>
+                    Reduce el consumo fuera de horario
+                    {b1 && <strong className="font-medium text-zinc-900 tabular-nums"> · Ahorro de {formatPEN(b1.night_savings_pen)}/mes</strong>}
                   </span>
                 </label>
                 <ToggleSwitch
@@ -215,10 +216,8 @@ export function PeakShavingSim({
                     3. Corregir ventilación 24/7 para eliminar multa mensual
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    Recalibración en cuarto eléctrico para suprimir penalidad mensual · Ahorro:{" "}
-                    <strong className="font-medium text-zinc-900 tabular-nums">
-                      {b1 ? formatPEN(b1.reactive_savings_pen) : "—"}/mes
-                    </strong>
+                    Reduce el recargo por energía reactiva
+                    {b1 && <strong className="font-medium text-zinc-900 tabular-nums"> · Ahorro de {formatPEN(b1.reactive_savings_pen)}/mes</strong>}
                   </span>
                 </label>
                 <ToggleSwitch
@@ -271,6 +270,10 @@ export function PeakShavingSim({
           </div>
 
           <div className="flex flex-col justify-between space-y-4 lg:col-span-5">
+            {!simulation ? error ? <div className="evidence-panel">
+              <p role="alert">{error}</p>
+              <button type="button" className="approval-button mt-3" onClick={onRetry}>Reintentar</button>
+            </div> : <ZeiaLoading title="Calculando el impacto de la simulación…"/> : <>
             <div className="rounded-lg border border-zinc-200 bg-white p-4">
               <h3 className="text-xs font-semibold text-zinc-950">
                 Comparativa Mensual — {activeSiteName}
@@ -367,6 +370,7 @@ export function PeakShavingSim({
                 <span>Generar Business Case Directorio (PDF)</span>
               </button>
             </div>
+            </>}
           </div>
         </div>
       </section>

@@ -23,18 +23,18 @@ from shapely.strtree import STRtree
 
 from app.services.cad_inventory import collect_inventory
 from app.services.cad_executive import build_executive
-from app.services.cad_extraction import archive, extract_text, is_note, segment
+from app.services.cad_extraction import archive, extract_text, is_note, nearest_panel, segment
 from app.services.cad_translation import apply_manager_copy
 from app.services.plan_extractor import _CLASSIFIERS, _plain, normalize_code
 
 CAD_TYPES = {".dwg": "application/acad", ".dxf": "application/dxf"}
-CAD_ANALYSIS_VERSION = 2
+CAD_ANALYSIS_VERSION = 4
 MAX_SEGMENTS = 100_000
 MAX_LABELS = 1_200
 MAX_ENTITIES = 180_000
 _BOARD = re.compile(
     r"^(?:TABLERO\s+GENERAL(?:\s+[A-Z0-9]+(?:-[A-Z0-9]+)*)?|"
-    r"T[GDFAEP][A-Z]{0,3}(?:\s*-\s*[A-Z0-9]+(?:-[A-Z0-9]+)*|\d+))\b", re.I,
+    r"T[GDFAEP][A-Z]{0,3}(?:\s*-\s*[A-Z0-9]+(?:-[A-Z0-9]+)*|\d+)|TTA\s*-\s*TR\s*\d+)\b", re.I,
 )
 _OUTLET = re.compile(r"^(?:C\s*-\s*\d+|(?:L[IÍ]NEA|CIRCUITO|CIRC|CKT|SALIDA|LLAVE)\s*[-:#]?\s*[A-Z]*\d+[A-Z]?)\b", re.I)
 _LOADS = (*_CLASSIFIERS, ("climatizacion", r"\baa-\d"))
@@ -500,16 +500,23 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
                                    "use": uses.get(normalize_code(label.code)), "evidence": label.evidence()}
                                   for label in labels if label.kind == "board")
         board_codes = {label.id: normalize_code(label.code) for label in labels if label.kind == "board"}
+        headings = [(label, label.position.x, label.position.y, label.height)
+                    for label in labels if label.kind == "board"]
         routes = {}
         for outlet, source, target in _resolve(labels, segments):
-            inline = source and not target and _LOAD_START.match(outlet.description)
+            inline = not target and _LOAD_START.match(outlet.description)
             equipment = target.text if target and target.kind == "load" else outlet.description if inline else None
             board_target = target if target and target.kind == "board" else None
+            inferred = None
+            if not source and equipment and not is_note(equipment) and _plain(equipment) != "reserva":
+                inferred = nearest_panel(outlet.position.x, outlet.position.y, headings, frames[layout.name])
+                source = inferred
             routes[outlet.id] = {
                 "id": outlet.id, "code": outlet.code, "board_id": source.id if source else None,
                 "downstream_board_id": board_target.id if board_target else None,
                 "load": _load_name(equipment) if equipment else uses.get(normalize_code(board_target.code)) if board_target else None,
-                "status": "traced" if target else "label" if inline else "pending",
+                "status": "traced" if source and target and not inferred else "label" if source and equipment else "pending",
+                **({"confidence": "medium"} if inferred else {}),
                 "evidence": [item.evidence() for item in (source, outlet, target) if item],
             }
         schedules = list(_schedules(labels, cells))
@@ -544,7 +551,8 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
                     existing["capacidad_plano"] = capacity
                     existing["evidence"].extend(item.evidence() for item in capacity_refs)
                 continue
-            if feed.id in routes and routes[feed.id]["status"] == "label" and not target:
+            if existing.get("status") == "label" and not target and (
+                    not existing.get("confidence") or not equipment):
                 continue
             routes[feed.id] = {
                 "id": feed.id, "code": f"Línea {feed.code}" if _NUMBERED_FEED.fullmatch(feed.code) else feed.code,

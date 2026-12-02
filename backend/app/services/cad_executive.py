@@ -6,9 +6,9 @@ import re
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
 
-from app.services.cad_extraction import column_index, scoped_columns, stable_id, vertical_columns
+from app.services.cad_extraction import column_index, is_note, nearest_panel, scoped_columns, stable_id, vertical_columns
 from app.services.cad_inventory import _NUM, _floor_name, _floor_numbers, _room
-from app.services.plan_extractor import _plain, normalize_code
+from app.services.plan_extractor import _HVAC_METERS, _plain, electrical_meter_code, normalize_code
 
 UNKNOWN_FLOOR = "sin-piso"
 
@@ -169,6 +169,7 @@ def _metrics(document):
 
 
 def build_executive(topology, rows, islands, board_pattern, frames):
+    rows = [row for row in rows if not is_note(row.text)]
     floors, canonical, board_by_id, board_floors = {}, {}, {}, defaultdict(set)
     for board in topology["boards"]:
         code = normalize_code(board["code"])
@@ -182,7 +183,20 @@ def build_executive(topology, rows, islands, board_pattern, frames):
             code = normalize_code(match[0])
             canonical.setdefault(code, {"id": stable_id("board", code), "codigo": match[0], "nombre": "Tablero"})
     layout_index = column_index(rows)
+    headings = {
+        space: [(row, row.x, row.y, row.height or 1) for row in group
+                if row.rotation is not None and abs((row.rotation + 90) % 180 - 90) < 10
+                and board_pattern.match(row.text.strip())]
+        for space, (_, group) in layout_index.items()
+    }
     _register_levels(floors, board_floors, layout_index, canonical, board_pattern)
+    hvac_floor = next((key for key in ("zona:aacc", "nivel:100") if key in floors), None)
+    for code, board in canonical.items():
+        meter = electrical_meter_code(code)
+        if meter in _HVAC_METERS or meter in {"tgtr1", "tgetr1", "tdfe", "ttatr1"} or re.fullmatch(r"tda[1-4]", meter):
+            board["meter_code"] = meter
+        if meter in _HVAC_METERS and hvac_floor:
+            board_floors[board["id"]].add(hvac_floor)
 
     area_sources = defaultdict(set)
     area_floors = {}
@@ -202,16 +216,25 @@ def build_executive(topology, rows, islands, board_pattern, frames):
                 declared_board_floors[canonical[code]["id"]].add(floor["id"])
     for board, levels in declared_board_floors.items():
         if len(levels) == 1 or board not in board_floors:
+            if hvac_floor in board_floors[board]:
+                levels.add(hvac_floor)
             board_floors[board] = levels
+
+    for meter in ("tdfe", "ttatr1"):
+        if (board := canonical.get(meter)) and not board_floors.get(board["id"]):
+            board_floors[board["id"]].add(UNKNOWN_FLOOR)
+            _floor(floors, UNKNOWN_FLOOR, "Piso por confirmar", 999)
 
     connections, pending, captured = {}, {}, set()
     route_names, pending_labels = {}, {}
 
     def add_connection(identity, board, code, name, category, evidence, meter, downstream=None, technical=None,
-                       coordinates=(None, None), capacity=None):
+                       coordinates=(None, None), capacity=None, inferred=False):
+        if is_note(name):
+            return False
         display_code = normalize_code(code).removeprefix("linea")
         display_code = display_code[1:] if re.fullmatch(r"c\d+[a-z]?", display_code) else display_code
-        route_key = (board["id"], display_code.lstrip("0") or display_code)
+        route_key = (board["id"], identity if inferred and not display_code else display_code.lstrip("0") or display_code)
         areas = set()
         for ref in evidence:
             areas.update(area_sources[normalize_code(ref)])
@@ -228,10 +251,11 @@ def build_executive(topology, rows, islands, board_pattern, frames):
                 pending[item["id"]] = item
             return False
         connections[route_key] = {
-            "id": identity, "tablero_id": board["id"], "codigo": code, "nombre": _title(name, category),
+            "id": identity, "tablero_id": board["id"], "codigo": code or "Línea por confirmar", "nombre": _title(name, category),
             "categoria": category, "areas_ids": sorted(areas), "meter_code": meter,
             "tablero_destino_id": downstream["id"] if downstream else None,
             "datos_tecnicos": technical,
+            **({"status": "label", "confidence": "medium"} if inferred else {}),
             **({"capacidad_plano": capacity} if capacity else {}),
         }
         route_names[identity] = name
@@ -245,16 +269,26 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         board = board_by_id.get(outlet["board_id"])
         target = board_by_id.get(outlet["downstream_board_id"])
         name = outlet["load"] or (target["codigo"] if target else "")
+        if is_note(name) or is_note(ref["text"]):
+            continue
         category = classify(name)
         if board and outlet["status"] != "pending":
             meter = outlet.get("meter_code")
+            load_meter = electrical_meter_code(name)
+            if load_meter in _HVAC_METERS and load_meter != "tgtr2":
+                meter = load_meter
+                if meter in {"chiller1", "chiller2"}:
+                    name = f"Enfriadora {meter[-1]}"
             if not meter and target:
                 target_code = normalize_code(target["codigo"])
                 if downstream_codes[target_code] == 1:
                     meter = target_code
+            if meter in _HVAC_METERS and category is None:
+                category = "climatizacion"
             route_refs = [item["text"] for item in evidence[1:]]
             add_connection(outlet["id"], board, outlet["code"], name, category, route_refs, meter, target,
-                           coordinates=(ref["x"], ref["y"]), capacity=outlet.get("capacidad_plano"))
+                           coordinates=(ref["x"], ref["y"]), capacity=outlet.get("capacidad_plano"),
+                           inferred=outlet.get("confidence") == "medium")
             captured.update((item["layout"], item["handle"], normalize_code(item["text"])) for item in evidence)
         elif classify(ref["text"]) != "reserva" and category != "reserva":
             item = _review(outlet["id"], ref["text"], ref["x"], ref["y"],
@@ -272,13 +306,20 @@ def build_executive(topology, rows, islands, board_pattern, frames):
 
     def register_column(load, code, number, column, reason=None):
         key = label_key(load)
-        if key in captured:
+        if key in captured or is_note(load.text):
             return
         category = classify(load.text)
         if reason:
             if category != "reserva":
-                item = _review(load.id, load.text, load.x, load.y, reason, code=f"C-{number}" if number else None)
-                pending[item["id"]] = item
+                heading = nearest_panel(load.x, load.y, headings.get(load.space, ()), frames.get(load.space, ()))
+                if heading:
+                    board = canonical[normalize_code(board_pattern.match(heading.text.strip())[0])]
+                    add_connection(load.id, board, "", load.text, category, [load.text], None,
+                                   coordinates=(load.x, load.y), inferred=True,
+                                   technical={"tablero": {"texto": heading.text, "id_evidencia": heading.id}})
+                else:
+                    item = _review(load.id, load.text, load.x, load.y, reason, code=f"C-{number}" if number else None)
+                    pending[item["id"]] = item
                 captured.add(key)
             return
         board = canonical[normalize_code(code)]
@@ -323,6 +364,10 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         by_board[route["tablero_id"]].append(route)
         category = route["categoria"]
         location = board_floors.get(route["tablero_id"], set())
+        if hvac_floor and route["meter_code"] in _HVAC_METERS:
+            location = board_floors.get(route["tablero_destino_id"], set())
+            if not location or hvac_floor in location:
+                location = {hvac_floor}
         name = route_names[route["id"]]
         plain = _plain(name)
         declared = _floor_numbers(plain)
@@ -330,7 +375,8 @@ def build_executive(topology, rows, islands, board_pattern, frames):
             declared = _floor_numbers(f"{bathroom[1]} piso")
         if len(declared) == 1:
             location = {_register_number(floors, next(iter(declared)))["id"]}
-        if (route["areas_ids"] or not category or category == "reserva" or route["tablero_destino_id"]
+        if (route["areas_ids"] or not category or category == "reserva"
+                or route["tablero_destino_id"] and route["meter_code"] not in _HVAC_METERS
                 or len(location) != 1):
             continue
         floor_id = next(iter(location))
@@ -346,6 +392,7 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         route["areas_ids"] = [derived_areas[key]]
     direct = {route["id"]: set(route["areas_ids"]) for route in connections.values()}
     for route in connections.values():
+        route["areas_directas_ids"] = sorted(direct[route["id"]])
         areas = set(direct[route["id"]])
         visited = {route["tablero_id"]}
         downstream = deque([route["tablero_destino_id"]])
@@ -365,6 +412,8 @@ def build_executive(topology, rows, islands, board_pattern, frames):
         route["pisos_ids"] = sorted(route_floors)
 
     boards = {board["id"]: board for board in canonical.values()}
+    for board_id, board in boards.items():
+        board["pisos_ubicacion_ids"] = sorted(board_floors.get(board_id, ()))
     for floor in floors.values():
         ids = {route["tablero_id"] for route in connections.values() if floor["id"] in route["pisos_ids"]}
         ids.update(id for id, levels in board_floors.items() if floor["id"] in levels)

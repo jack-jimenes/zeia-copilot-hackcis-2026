@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Building2, CheckCircle2, FileUp, Loader2, X } from "lucide-react";
+import { Building2, FileUp, X } from "lucide-react";
 import { onboardSiteStream, uploadInvoicePdf, uploadSiteHistoryCsv } from "@/lib/api";
-import type { DashboardPayload, OnboardProgress, PipelineStep } from "@/lib/types";
+import type { DashboardPayload, OnboardProgress } from "@/lib/types";
+import { ZeiaLoading } from "./ZeiaLoading";
 
 export type UploadTab = "monthly" | "onboard" | "history";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_CAD_BYTES = 25 * 1024 * 1024;
+const MAX_HISTORY_BYTES = 1024 * 1024 * 1024;
 
 interface PdfUploadModalProps {
   open: boolean;
@@ -18,13 +20,6 @@ interface PdfUploadModalProps {
   onSuccess: (dashboard: DashboardPayload, insight: string) => void;
   onOnboardSuccess: (siteId: string, message: string, hasUnifilar: boolean) => void;
 }
-
-const DEFAULT_STAGES: PipelineStep[] = [
-  { stage: "Lectura de recibo", status: "pending", detail: "Extracción de montos, periodos y suministro" },
-  { stage: "Cruce por zonas", status: "pending", detail: "Desagregación proporcional por áreas de tienda" },
-  { stage: "Cálculo de ahorro", status: "pending", detail: "Proyección a 30 días e identificación de mejoras" },
-  { stage: "Diagnóstico listo", status: "pending", detail: "Resumen ejecutivo disponible para gerencia" },
-];
 
 export function PdfUploadModal({
   open,
@@ -40,7 +35,6 @@ export function PdfUploadModal({
   const [tab, setTab] = useState<UploadTab>(defaultTab);
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const [steps, setSteps] = useState<PipelineStep[]>(DEFAULT_STAGES);
   const [error, setError] = useState<string | null>(null);
   const [insight, setInsight] = useState<string | null>(null);
   const [progress, setProgress] = useState<OnboardProgress | null>(null);
@@ -60,7 +54,6 @@ export function PdfUploadModal({
     if (!dialog) return;
     if (open && !dialog.open) {
       setTab(defaultTab);
-      setSteps(DEFAULT_STAGES);
       setError(null);
       setInsight(null);
       setProgress(null);
@@ -71,33 +64,25 @@ export function PdfUploadModal({
     }
   }, [open, defaultTab]);
 
-  async function runStageAnimation(finalPromise: ReturnType<typeof uploadInvoicePdf>) {
+  async function handleFile(file: File) {
+    if (!siteId || processing) return;
     setProcessing(true);
     setError(null);
     setInsight(null);
-    setSteps(DEFAULT_STAGES.map((s, i) => ({ ...s, status: i === 0 ? "running" : "pending" })));
+    const controller = new AbortController();
+    activeRequest.current = controller;
 
     try {
-      const res = await finalPromise;
-      for (let i = 0; i < res.pipeline_steps.length; i++) {
-        await new Promise((r) => setTimeout(r, 180));
-        setSteps((prev) =>
-          prev.map((s, idx) =>
-            idx <= i ? { ...res.pipeline_steps[idx], status: "done" } : s
-          )
-        );
-      }
+      const res = await uploadInvoicePdf(file, tc, siteId, controller.signal);
+      if (controller.signal.aborted) return;
       setInsight(res.agent_insight);
       onSuccess(res.dashboard, res.agent_insight);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo procesar el archivo.");
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "No se pudo procesar el archivo.");
     } finally {
+      activeRequest.current = null;
       setProcessing(false);
     }
-  }
-
-  function handleFile(file: File) {
-    if (siteId && !processing) runStageAnimation(uploadInvoicePdf(file, tc, siteId));
   }
 
   async function handleOnboardSubmit(e: React.FormEvent) {
@@ -147,8 +132,8 @@ export function PdfUploadModal({
   async function handleHistorySubmit(event: React.FormEvent) {
     event.preventDefault();
     if (!siteId || !historyFile || processing) return;
-    if (!/\.csv$/i.test(historyFile.name) || historyFile.size > MAX_UPLOAD_BYTES) {
-      setError("Selecciona un archivo CSV de hasta 5 MB.");
+    if (!/\.csv$/i.test(historyFile.name) || historyFile.size > MAX_HISTORY_BYTES) {
+      setError("Selecciona un archivo CSV de hasta 1 GB.");
       return;
     }
     setProcessing(true);
@@ -242,6 +227,14 @@ export function PdfUploadModal({
       </div>
 
       <div className="p-5">
+        {processing &&
+          <ZeiaLoading
+            title={tab === "history" ? "Procesando el histórico…" : tab === "onboard" ? "Preparando la nueva sede…" : "Procesando el recibo…"}
+            detail={tab === "history" ? "Estamos validando las lecturas y organizando los consumos."
+              : tab === "onboard" ? progress?.message : undefined}
+            progress={tab === "onboard" ? progress?.progress : undefined}/>
+        }
+        <div hidden={processing}>
         {tab === "monthly" && siteId ? (
           <>
             <div
@@ -282,45 +275,25 @@ export function PdfUploadModal({
                 accept=".pdf,.png,.jpg,.jpeg,.webp"
                 className="hidden"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleFile(f);
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (file) void handleFile(file);
                 }}
               />
             </div>
 
-            <div className="mt-4 space-y-1.5">
-              {steps.map((s) => (
-                <div
-                  key={s.stage}
-                  className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-                >
-                  {s.status === "done" ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : s.status === "running" ? (
-                    <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-amber-600" />
-                  ) : (
-                    <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-slate-300" />
-                  )}
-                  <div className="leading-snug">
-                    <span className="font-semibold text-slate-900">{s.stage}:</span>{" "}
-                    <span className="text-slate-600">{s.detail}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
           </>
         ) : tab === "history" && siteId ? (
           <form className="space-y-4 text-sm" onSubmit={handleHistorySubmit}>
             <label className="block rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-3">
               <span className="font-medium">Lecturas históricas de la sede</span>
-              <span className="mt-1 block text-xs text-zinc-600">Adjunta el archivo CSV de lecturas de tus medidores. Tamaño máximo de 5 MB.</span>
+              <span className="mt-1 block text-xs text-zinc-600">Adjunta el archivo CSV de lecturas de tus medidores. Tamaño máximo de 1 GB.</span>
               <input className="mt-3 block w-full text-xs" type="file" accept=".csv,text/csv" required disabled={processing}
                 onChange={e => { setHistoryFile(e.target.files?.[0] ?? null); setError(null); }}/>
             </label>
-            {historyFile && <p role="status" className="text-xs text-zinc-600">
-              {processing ? "Validando lecturas de medidores y organizando consumos por área..." : "El archivo está listo para validar las lecturas de los medidores."}
+            {historyFile && !processing && <p role="status" className="text-xs text-zinc-600">
+              El archivo está listo para validar las lecturas de los medidores.
             </p>}
-            {processing && <progress className="w-full accent-emerald-700" aria-label="Organizando consumos por área"/>}
             <button type="submit" className="primary-action" disabled={processing || !historyFile}>Cargar histórico</button>
           </form>
         ) : progress?.progress === 100 ? null : (
@@ -384,22 +357,13 @@ export function PdfUploadModal({
               disabled={processing}
               className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
-              {processing ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>Procesando sede...</span>
-                </>
-              ) : (
-                <>
-                  <Building2 className="h-3.5 w-3.5 text-blue-400" />
-                  <span>Activar sede y analizar ahorro</span>
-                </>
-              )}
+              <Building2 className="h-3.5 w-3.5 text-blue-400" aria-hidden="true"/>
+              <span>Activar sede y analizar ahorro</span>
             </button>
           </form>
         )}
 
-        {progress && tab === "onboard" && <div role="status" className="mt-4 rounded-lg border border-emerald-100 bg-emerald-50 p-3">
+        {progress && tab === "onboard" && !processing && <div role="status" className="mt-4 rounded-lg border border-emerald-100 bg-emerald-50 p-3">
           <div className="mb-2 flex justify-between gap-3 text-sm">
             <span>{progress.message}</span><strong>{progress.progress}%</strong>
           </div>
@@ -407,7 +371,7 @@ export function PdfUploadModal({
         </div>}
 
         {error && (
-          <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          <div role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
             {error}
           </div>
         )}
@@ -423,6 +387,7 @@ export function PdfUploadModal({
             </button>
           </div>
         )}
+        </div>
       </div>
     </dialog>
   );

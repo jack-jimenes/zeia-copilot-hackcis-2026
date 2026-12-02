@@ -97,10 +97,16 @@ function InventoryExplorer({ items, data }: { items: LocatedEquipment[]; data: D
   </section>;
 }
 
-export function CadInfrastructure({ topology, data }: { topology: SiteUnifilar; data: DashboardPayload }) {
+export function CadInfrastructure({ topology, data, onUploadHistory }: {
+  topology: SiteUnifilar; data: DashboardPayload; onUploadHistory?: () => void;
+}) {
   const [view, setView] = useState<"floors" | "distribution">(topology.inventory?.length ? "floors" : "distribution");
   if (topology.executive) return <div className="space-y-4">
     <InfrastructureBill data={data}/>
+    {!data.historical_metrics && <section className="evidence-panel unifilar-header" aria-label="Histórico de consumo">
+      <p>Este período todavía no tiene lecturas. El histórico de consumo permite calcular el gasto por piso y tablero.</p>
+      {onUploadHistory && <button type="button" className="approval-button shrink-0" onClick={onUploadHistory}>Cargar histórico</button>}
+    </section>}
     <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data}/>
   </div>;
   return <div className="space-y-4">

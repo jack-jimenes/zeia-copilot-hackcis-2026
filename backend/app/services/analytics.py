@@ -862,6 +862,8 @@ def _apply_history(dashboard: dict, site: dict, floors: list[dict]) -> None:
     stats = summary["site"]
     dashboard["historical_metrics"] = stats
     dashboard["historical_circuit_metrics"] = summary["circuits"]
+    if "power_quality" in summary:
+        dashboard["historical_power_quality"] = summary["power_quality"]
     dashboard["telemetry_month"] = month
     kpis = dashboard["current_kpis"]
     kwh = stats["energy_kwh"]
@@ -932,6 +934,7 @@ def _reference_dashboard(site: dict, invoices: list[dict], approvals: dict, site
     return {
         "empty_state": not site, "available_sites": sites, "site_id": site_id, "data_status": PROJECTION_STATUS,
         "is_simulated": False, "plan_asset_url": f"/api/sites/{site_id}/plan" if site.get("plan_key") else None,
+        "plan_type": site.get("plan_type"),
         "proactive_decision": top, "exchange_rate": tc, "selected_month": current["ym"],
         "site": {
             "client": "", "branch": site.get("name", ""), "supply_id": "", "utility": "", "brg": "",

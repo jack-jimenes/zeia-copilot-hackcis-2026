@@ -8,6 +8,7 @@ import { CadInfrastructure, InfrastructureBill } from "./CadInfrastructure";
 import { BuildingCutaway } from "./BuildingCutaway";
 import { FloorZoomModal } from "./FloorZoomModal";
 import { IsometricBuilding } from "./IsometricBuilding";
+import { ZeiaLoading } from "./ZeiaLoading";
 import { buildRackFromDashboard } from "./iso/rackModel";
 import type { DashboardPayload, FloorComparisonItem, HistoryMetrics, SiteCatalog } from "@/lib/types";
 
@@ -27,25 +28,15 @@ function Consumption({ metrics, rate }: { metrics?: HistoryMetrics | null; rate:
   </dl>;
 }
 
-function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerProps, "onArea">) {
+function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog }: Omit<ExplorerProps, "onArea" | "onUploadHistory"> & {
+  catalog: SiteCatalog;
+}) {
   const [selectedFloor, setSelectedFloor] = useState(data.floors[0].floor_number);
   const floor = data.floors.find(item => item.floor_number === selectedFloor) ?? data.floors[0];
-  const [catalog, setCatalog] = useState<SiteCatalog>();
-  const [catalogError, setCatalogError] = useState(false);
   const [selection, setSelection] = useState<string>();
   const [image, setImage] = useState<{ floor: number; revision: number; source: string | null }>();
   const [zoomOpen, setZoomOpen] = useState(false);
   const { floor_number: floorNumber, image_url: floorImage } = floor;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchSiteCircuits(data.site_id, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      setCatalog(result);
-      setCatalogError(false);
-    }).catch(() => { if (!controller.signal.aborted) setCatalogError(true); });
-    return () => controller.abort();
-  }, [data.site_id, catalogRevision]);
 
   useEffect(() => {
     if (!floorImage) return;
@@ -67,7 +58,7 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
     };
   }, [data.site_id, floorNumber, floorImage, catalogRevision]);
 
-  const circuits = catalog?.circuits.filter(item => item.floor_number === floorNumber) ?? [];
+  const circuits = catalog.circuits.filter(item => item.floor_number === floorNumber);
   const selected = circuits.find(item => item.normalized_code === selection) ??
     circuits.find(item => item.area_id === areaId) ?? circuits[0];
   const usage = selected ? data.historical_circuit_metrics?.[selected.normalized_code] : undefined;
@@ -77,7 +68,6 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
   const liveRate = liveEnergyRate(data);
   const floorPace = estimatedSpend(liveRate, floor.live?.demand_kw);
   const circuitPace = estimatedSpend(liveRate, liveCircuit?.active_kw);
-  if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data}/>;
   const rack = buildRackFromDashboard(data);
   const activeIsoId = `nivel:${floorNumber}`;
   return <div className="space-y-4">
@@ -132,6 +122,7 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
     </div>
     <div className="infrastructure-grid">
       <section className="drawing-panel">
+        {floorImage && !displayedImage ? <ZeiaLoading title="Cargando el plano del piso…" detail={floor.label}/> : <>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2>{floor.label}</h2>
           <span className={`rounded-md px-2 py-1 text-xs font-semibold ${floor.live || floor.metrics ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900"}`}>
@@ -139,18 +130,17 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision }: Omit<ExplorerP
           </span>
         </div>
         <p>Esquema de referencia de las zonas identificadas.</p>
-        {floorImage && !displayedImage && <p role="status">Cargando plano del piso…</p>}
         {displayedImage?.source && <img className="mt-4 w-full rounded-xl border border-zinc-100" src={displayedImage.source} alt={`Esquema 2D de ${floor.label}`}/>}
         {displayedImage?.source === null && <p role="alert">No pudimos abrir el plano de este piso.</p>}
         {floorPace !== null && <p className="mt-4 rounded-lg bg-[#eef4ed] px-3 py-2 text-sm">
           Al ritmo de la última lectura <strong>{formatInfrastructureSpend(floorPace)} por hora</strong>
         </p>}
         <Consumption metrics={floor.metrics} rate={rate}/>
+        </>}
       </section>
       <section className="evidence-panel">
         <h2>Equipos del piso</h2>
-        {catalogError ? <p role="alert">No pudimos cargar los equipos del piso.</p> : !catalog ? <p role="status">Cargando equipos…</p> :
-          circuits.length === 0 ? <p>{data.plan_asset_url
+        {circuits.length === 0 ? <p>{data.plan_asset_url
             ? "No se detectaron equipos para este piso. Usa una copia con rótulos legibles o el unifilar DWG/DXF."
             : "Esta sede aún no tiene equipos identificados para este piso."}</p> :
           <div className="system-list">{circuits.map(item => <button key={item.normalized_code} type="button"
@@ -191,13 +181,43 @@ function FloorSection({ floors, selected, onSelect }: {
 type ExplorerProps = {
   data: DashboardPayload; areaId: string; onArea: (id: string) => void; onPlan: () => void;
   catalogRevision: number;
+  onUploadHistory?: () => void;
 };
 
 export function BuildingExplorer(props: ExplorerProps) {
-  return props.data.floors?.length
-    ? <FloorExplorer key={props.data.site_id} data={props.data} areaId={props.areaId} onPlan={props.onPlan}
-        catalogRevision={props.catalogRevision}/>
+  const expectsCad = props.data.plan_type === "application/acad" || props.data.plan_type === "application/dxf"
+    || Boolean(props.data.plan_asset_url && props.data.floors?.some(floor => floor.label === "Unifilar de la sede"));
+  return expectsCad || props.data.floors?.length
+    ? <CatalogExplorer key={props.data.site_id} {...props} expectsCad={expectsCad}/>
     : <LegacyBuildingExplorer key={`${props.data.site_id}/${props.data.selected_month}/${props.areaId}`} {...props}/>;
+}
+
+function CatalogExplorer({ data, catalogRevision, expectsCad, onUploadHistory, ...props }: ExplorerProps & { expectsCad: boolean }) {
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<{ revision: number; attempt: number; catalog?: SiteCatalog; failed?: boolean }>();
+  const current = state?.revision === catalogRevision && state.attempt === attempt ? state : undefined;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchSiteCircuits(data.site_id, controller.signal).then(result => {
+      if (!controller.signal.aborted) setState({ revision: catalogRevision, attempt, catalog: result });
+    }).catch(() => {
+      if (!controller.signal.aborted) setState({ revision: catalogRevision, attempt, failed: true });
+    });
+    return () => controller.abort();
+  }, [data.site_id, catalogRevision, attempt]);
+
+  if (!current) return <ZeiaLoading title={expectsCad ? "Cargando el plano de la sede…" : "Cargando la infraestructura…"}
+    detail={expectsCad ? "La primera lectura de un plano CAD puede tardar unos segundos." : undefined}/>;
+  const catalog = current.catalog;
+  if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data} onUploadHistory={onUploadHistory}/>;
+  if (!catalog || expectsCad) return <section className="evidence-panel">
+    <h2>Infraestructura</h2>
+    <p role="alert">{current.failed ? "No pudimos cargar la infraestructura de esta sede." : "El catálogo todavía no incluye el plano de esta sede."}</p>
+    <button type="button" className="approval-button mt-3" onClick={() => setAttempt(value => value + 1)}>Reintentar</button>
+  </section>;
+
+  return <FloorExplorer {...props} data={data} catalogRevision={catalogRevision} catalog={catalog}/>;
 }
 
 function LegacyBuildingExplorer({ data, areaId, onArea, onPlan }: ExplorerProps) {

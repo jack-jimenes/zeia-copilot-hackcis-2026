@@ -39,8 +39,7 @@ export function InfoTip({
   className?: string;
 }) {
   const id = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLSpanElement>(null);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -59,27 +58,22 @@ export function InfoTip({
     return () => pop.removeEventListener("toggle", onToggle);
   }, []);
 
-  const triggerProps = {
-    interestfor: id,
-    popovertarget: id,
-    popovertargetaction: "show",
-  } as Record<string, string>;
-
   return (
     <span className={`zeia-tip-wrap ${className}`}>
       <button
-        ref={triggerRef}
         type="button"
         className="zeia-tip-btn"
         aria-label={label}
         aria-expanded={expanded}
-        {...triggerProps}
+        popoverTarget={id}
+        popoverTargetAction="show"
+        {...{ interestfor: id }}
       >
         <Info size={14} aria-hidden="true" />
       </button>
-      <div ref={popoverRef} id={id} popover="hint" role="tooltip" className="zeia-tip-popover">
+      <span ref={popoverRef} id={id} popover="hint" role="tooltip" className="zeia-tip-popover">
         {text}
-      </div>
+      </span>
     </span>
   );
 }

@@ -148,11 +148,12 @@ export function postSimulate(body: {
   reactive_fix_pct: number;
   num_sites: number;
   site_id?: string;
-}): Promise<SimulationResult> {
+}, signal?: AbortSignal): Promise<SimulationResult> {
   return request<SimulationResult>("/api/simulate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
 }
 
@@ -206,7 +207,10 @@ export async function streamAgentChat(
     const ev = JSON.parse(part);
     if (ev.type === "trace") handlers.onTrace(ev.step);
     else if (ev.type === "delta") handlers.onDelta(ev.text);
-    else if (ev.type === "done") handlers.onDone(ev);
+    else if (ev.type === "done") {
+      handlers.onDone(ev);
+      return;
+    }
   }
 }
 
@@ -280,8 +284,22 @@ export function fetchIotStatus(siteId: string, signal?: AbortSignal): Promise<Io
 
 export async function fetchFloorPlanBlobUrl(siteId: string, floorNumber: number, revision: number, signal?: AbortSignal): Promise<string> {
   const blob = await fetchProtectedAsset(`/api/sites/${encodeURIComponent(siteId)}/floors/${floorNumber}/image?rev=${revision}`, signal);
+  return previewImageBlobUrl(blob, signal);
+}
+
+export async function previewImageBlobUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
-  return URL.createObjectURL(blob);
+  const source = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    signal?.throwIfAborted();
+    return source;
+  } catch (error) {
+    URL.revokeObjectURL(source);
+    throw error;
+  }
 }
 
 export function uploadSiteHistoryCsv(siteId: string, file: File, tc: number, signal?: AbortSignal): Promise<SiteHistoryResponse> {
@@ -307,6 +325,7 @@ export function uploadInvoicePdf(
   file: File,
   tc: number,
   siteId: string,
+  signal?: AbortSignal,
 ): Promise<UploadInvoiceResponse> {
   const form = new FormData();
   form.append("file", file);
@@ -315,6 +334,7 @@ export function uploadInvoicePdf(
   return request<UploadInvoiceResponse>("/api/invoices/upload", {
     method: "POST",
     body: form,
+    signal,
   });
 }
 

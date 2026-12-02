@@ -263,26 +263,22 @@ export function SpendCompositionChart({
           {visible.map((area) => {
             const color = AREA_COLORS[area.area_id] ?? "#64748b";
             const interactive = area.area_id !== "no_medido";
+            const item = <>
+              <span className="composition-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+              <span className="composition-name">
+                {area.name}
+                {!interactive && <InfoTip
+                  label="Qué significa Sin medición propia"
+                  text="Cargas auxiliares o locales sin submedidor conectado al sistema. No se atribuyen a ningún piso para evitar doble conteo."
+                />}
+              </span>
+              <strong>{area.share_pct.toFixed(1)}%</strong>
+            </>;
             return (
               <li key={area.area_id}>
-                <button
-                  type="button"
-                  disabled={!interactive}
-                  onClick={() => interactive && onInspect(area.area_id)}
-                  className="composition-item"
-                >
-                  <span className="composition-dot" style={{ backgroundColor: color }} aria-hidden="true" />
-                  <span className="composition-name">
-                    {area.name}
-                    {area.area_id === "no_medido" && (
-                      <InfoTip
-                        label="Qué significa Sin medición propia"
-                        text="Cargas auxiliares o locales sin submedidor conectado al sistema. No se atribuyen a ningún piso para evitar doble conteo."
-                      />
-                    )}
-                  </span>
-                  <strong>{area.share_pct.toFixed(1)}%</strong>
-                </button>
+                {interactive
+                  ? <button type="button" className="composition-item" onClick={() => onInspect(area.area_id)}>{item}</button>
+                  : <div className="composition-item composition-item-static">{item}</div>}
               </li>
             );
           })}
