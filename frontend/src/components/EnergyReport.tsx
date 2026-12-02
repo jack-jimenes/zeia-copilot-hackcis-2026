@@ -34,6 +34,8 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
   const highestFloor = [...data.floor_comparison].sort((a, b) => b.est_night_pen - a.est_night_pen)[0];
   const measured = Boolean(highestFloor && data.telemetry_month === data.selected_month);
   const change = previous && previous.total_bill_pen > 0 ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1) : null;
+  const identifiedKwh = data.historical_metrics?.energy_kwh;
+  const billedKwh = data.has_invoice !== false && current.medidor_kwh > 0 ? current.medidor_kwh : null;
   const available = data.savings_ledger.filter(item => item.monthly_savings_pen > 0 && item.area_id in opportunities);
 
   async function toggle(item: SavingsLedgerItem) {
@@ -61,7 +63,9 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
             text="Separa el impacto de la tarifa externa en Hora Punta del gasto recuperable dentro de la sede (madrugada, picos de demanda y reactiva)."
           />
         </div>
-        {data.has_invoice === false ? <p className="mt-3 text-lg font-semibold">Aún no hay recibo para este período.</p> :
+        {data.has_invoice === false ? <p className="mt-3 text-lg font-semibold">{data.iot_status?.source === "historical_replay"
+          && !data.iot_status.replay_finished && data.selected_month === "2026-09"
+          ? "Septiembre en curso · Recibo disponible al cierre" : "Aún no hay recibo para este período."}</p> :
           <div className="bill-amount">{formatPEN(current.total_bill_pen)}</div>}
         {change !== null && previous && <p className="comparison"><strong>{change > 0 ? "+" : ""}{number(change)} %</strong> frente a {previous.label}</p>}
         {previous && <p className="bill-note">{current.total_bill_pen === previous.total_bill_pen
@@ -76,6 +80,14 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
         <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} />
       </div>
     </section>
+    {identifiedKwh != null && <section className="evidence-panel" aria-label="Conciliación del consumo">
+      <h2 className="font-semibold">Consumo del período</h2>
+      <dl className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div><dt>Consumo facturado</dt><dd className="font-semibold">{billedKwh == null ? "Recibo pendiente" : `${number(billedKwh, 0)} kWh`}</dd></div>
+        <div><dt>Consumo identificado en las lecturas</dt><dd className="font-semibold">{number(identifiedKwh, 0)} kWh</dd></div>
+        <div><dt>Diferencia por conciliar</dt><dd className="font-semibold">{billedKwh == null ? "Pendiente de recibo" : `${number(billedKwh - identifiedKwh, 0)} kWh`}</dd></div>
+      </dl>
+    </section>}
     <SpendCompositionChart
       areas={data.business_areas}
       wastePen={current.desperdicio_total_pen}

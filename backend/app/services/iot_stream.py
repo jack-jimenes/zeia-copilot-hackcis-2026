@@ -41,7 +41,8 @@ def _status(site_id: str, snapshot: dict | None) -> dict:
                 "blocks_received": 0, "records_processed": 0, "matched_circuits": 0, "demand_kw": None,
                 "latest_readings": [], "active_alerts": []}
     age = datetime.now(timezone.utc) - datetime.fromisoformat(snapshot["received_at"])
-    is_live = timedelta(0) <= age <= _RECENT_FOR
+    expires = timedelta(minutes=20) if snapshot.get("source") == "gateway" else _RECENT_FOR
+    is_live = timedelta(0) <= age <= expires
     return {"site_id": site_id, **snapshot, "is_live": is_live,
             "active_alerts": snapshot["active_alerts"] if is_live else []}
 
@@ -72,7 +73,7 @@ def _alerts(site: dict, timestamp: datetime, demand: float, contracted_kw: float
              "threshold_kw": round(limit, 2)}] if demand > limit else []
 
 
-def ingest_iot_block(owner: str, block: IotBlock) -> dict:
+def ingest_iot_block(owner: str, block: IotBlock, *, source: str | None = None) -> dict:
     site_id = str(block.site_id)
     site = storage.get_site(owner, site_id)
     stamp = block.virtual_timestamp
@@ -130,6 +131,8 @@ def ingest_iot_block(owner: str, block: IotBlock) -> dict:
         "latest_readings": [floors[number] for number in sorted(floors)],
         "active_alerts": _alerts(site, stamp, demand, contracted),
     }
+    if source:
+        snapshot["source"] = source
     anchor = catalogue[next(iter(samples))]["normalized_code"]
     accepted, saved = storage.accept_iot_block(owner, site_id, anchor, stamp, sum(map(len, samples.values())), snapshot)
     return {"ok": True, "accepted": accepted, **_status(site_id, saved)}

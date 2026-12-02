@@ -16,6 +16,7 @@ interface PdfUploadModalProps {
   defaultTab?: UploadTab;
   tc: number;
   siteId?: string;
+  managedOnboarding?: boolean;
   onClose: () => void;
   onSuccess: (dashboard: DashboardPayload, insight: string) => void;
   onOnboardSuccess: (siteId: string, message: string, hasUnifilar: boolean) => void;
@@ -26,6 +27,7 @@ export function PdfUploadModal({
   defaultTab = "monthly",
   tc,
   siteId,
+  managedOnboarding = false,
   onClose,
   onSuccess,
   onOnboardSuccess,
@@ -199,7 +201,7 @@ export function PdfUploadModal({
           >
             Recibo mensual
           </button>
-          <button
+          {!managedOnboarding && <button
             type="button"
             disabled={processing}
             onClick={() => {
@@ -217,7 +219,7 @@ export function PdfUploadModal({
             }`}
           >
             + Incorporar nueva sede
-          </button>
+          </button>}
           {siteId && <button type="button" disabled={processing}
             onClick={() => { setTab("history"); setError(null); setInsight(null); }}
             className={`flex-1 rounded px-3 py-1.5 font-medium ${tab === "history" ? "bg-white text-zinc-950 shadow-2xs" : "text-zinc-500"}`}>

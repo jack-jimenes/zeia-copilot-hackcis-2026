@@ -101,7 +101,7 @@ export function postLogin(body: { email: string; password: string }) {
 }
 
 export function fetchDemoStatus(signal?: AbortSignal) {
-  return request<{ enabled: boolean }>("/api/auth/demo-status", { signal }, false);
+  return request<{ enabled: boolean; managed_onboarding?: boolean }>("/api/auth/demo-status", { signal }, false);
 }
 
 export function postDemoLogin() {

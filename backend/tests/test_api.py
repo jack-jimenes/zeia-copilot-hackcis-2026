@@ -1094,6 +1094,96 @@ def test_iot_normalizes_codes_units_and_isolates_owners(client, manager):
     assert data["floors"][2]["data_status"] == "PROYECCIÓN · POR VALIDAR"
 
 
+def test_admin_gateway_registers_then_binds_with_site_scoped_credential(client, manager, monkeypatch):
+    admin, headers = register(client, "admin@example.test")
+    monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    assert client.get("/api/admin/managers", headers=manager[1]).status_code == 403
+    response = client.post("/api/admin/managers", headers=headers, json=registration("nuevo@example.test"))
+    assert response.status_code == 200
+    owner = response.json()["id"]
+    assert client.get(f"/api/admin/managers/{owner}/sites", headers=headers).json() == {"sites": []}
+
+    creation = client.post(f"/api/admin/managers/{owner}/sites", headers=headers, data={"site_name": "Local manual"},
+                           files={"bill_file": ("agosto.pdf", invoice_pdf(), "application/pdf"),
+                                  "plan_file": ("plano.pdf", project_plan(), "application/pdf")})
+    assert creation.status_code == 200, creation.text
+    events = [json.loads(line[6:]) for line in creation.text.splitlines() if line.startswith("data: ")]
+    site = events[-1]["result"]["site"]["site_id"]
+    assert client.get("/api/dashboard", headers=manager[1], params={"site_id": site}).status_code == 404
+    login = client.post("/api/auth/login", json={"email": "nuevo@example.test", "password": PASSWORD}).json()
+    new_headers = {"Authorization": f"Bearer {login['token']}"}
+    assert dashboard(client, (login, new_headers), site)["site_id"] == site
+    assert client.post("/api/auth/register", json=registration("registro-publico@example.test")).status_code == 403
+    url = f"/api/admin/managers/{owner}/sites/{site}/gateway"
+    key = client.post(url, headers=headers, json={"simulated": True}).json()["credential"]
+    credentials = {"Authorization": f"Bearer {key}"}
+    ingest = "/api/gateways/ingest"
+    payload = iot_block(site, "2026-09-16T00:00:00-05:00", [reading("iot-luces", 30)])
+    assert client.post(ingest, headers=credentials, json={**payload, "site_id": str(uuid4())}).status_code == 401
+    assert client.get("/api/auth/me", headers=credentials).status_code == 401
+    pending = client.post(ingest, headers=credentials, json=payload).json()
+    assert pending == {"ok": True, "accepted": False, "pending": 1}
+    assert client.put(url + "/bindings", headers=headers, json={"device": "iotluces", "circuit": "tda2"}).status_code == 200
+    status = client.post(ingest, headers=credentials, json=payload).json()
+    assert status["accepted"] and status["source"] == "simulated_gateway" and status["demand_kw"] == 30
+    assert not client.post(ingest, headers=credentials, json=payload).json()["accepted"]
+    assert client.post(url, headers=headers, json={}).status_code == 200
+    assert client.post(ingest, headers=credentials, json=payload).status_code == 401
+
+
+def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkeypatch):
+    from app.services import historical_replay
+
+    admin, headers = register(client, "replay-admin@example.test")
+    owner = manager[0]["user"]["id"]
+    site = register_plan(client, manager[1]).json()["site"]["site_id"]
+    monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    invoice = client.post("/api/invoices/upload", headers=manager[1], data={"site_id": site},
+                          files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")})
+    assert invoice.status_code == 200, invoice.text
+    data = ("Fecha,Hora,Punto de Medicion,kW\n"
+            "2026-09-15,23:45,TD-A2,20\n2026-09-16,00:00,TD-A2,40\n2026-09-30,23:45,TD-A2,60\n").encode()
+    upload = client.post(f"/api/sites/{site}/ingest-history", headers=manager[1], files={"file": ("datos.csv", data, "text/csv")})
+    assert upload.status_code == 200, upload.text
+    url = f"/api/admin/managers/{owner}/sites/{site}/replay"
+    response = client.post(url, headers=headers)
+    assert response.status_code == 200, response.text
+    started = datetime.fromisoformat(response.json()["started_at"])
+    get_replay = historical_replay.view
+    now = started
+    monkeypatch.setattr(historical_replay, "view", lambda owner, site: get_replay(owner, site, now=now))
+    initial = dashboard(client, manager, site)
+    assert initial["has_invoice"] is False and initial["historical_metrics"]["energy_kwh"] == 5
+    now = started + timedelta(seconds=3)
+    following = dashboard(client, manager, site)
+    assert following["historical_metrics"]["energy_kwh"] == 15
+    assert following["iot_status"]["last_virtual_ts"] == "2026-09-16T00:00:00-05:00"
+    now = started + timedelta(days=3)
+    finished = dashboard(client, manager, site)
+    assert finished["has_invoice"] is True
+    assert finished["historical_metrics"]["energy_kwh"] == 30
+    assert finished["iot_status"]["replay_finished"] and not finished["iot_status"]["is_live"]
+    assert finished["iot_status"]["last_virtual_ts"] == "2026-09-30T23:45:00-05:00"
+    assert client.post(url, headers=headers).status_code == 422
+
+
+def test_historical_counter_recovers_gaps_only_for_validated_meters():
+    from app.services.history_ingest import process_history_csv
+
+    lines = ["Fecha,Hora,Punto de Medicion,kW,Consumo de energía activa hacia adelante"]
+    for minute in range(31):
+        if 6 <= minute < 12:
+            continue
+        bucket = f"00:{minute:02d}"
+        lines.append(f"2026-09-15,{bucket},TD-A1,60,{1000 + minute}")
+        lines.append(f"2026-09-15,{bucket},TD-A2,60,{3000 + minute if minute != 15 else 1}")
+    summary, _, _, _ = process_history_csv(("\n".join(lines) + "\n").encode(), [], [])
+    circuits = summary["months"]["2026-09"]["circuits"]
+    assert circuits["tda1"]["counter_intervals"] == 2
+    assert circuits["tda1"]["measured_minutes"] == 25
+    assert circuits["tda2"]["counter_intervals"] == 0
+
+
 def test_iot_retry_order_expiry_and_reset(client, manager, monkeypatch):
     from app.services import iot_stream
 

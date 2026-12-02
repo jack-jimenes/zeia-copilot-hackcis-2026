@@ -151,6 +151,7 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
     if not date_field or not point or not active:
         raise ValueError("El archivo debe incluir fecha, equipo o medidor y potencia activa.")
     device = _field(headers, "dispositivo", "device")
+    energy = _field(headers, "consumodeenergiaactivahaciaadelante", "energiaactivaacumuladakwh", "cumulativeenergykwh")
     real_export = "potenciaactivatotal" == normalize_code(active) and device is not None
     high_capacity = f"contains(coalesce({_identifier(device)}, ''), '4000A')"
     active_default = (f"CASE WHEN {high_capacity} THEN 'mw' ELSE 'kw' END" if real_export else
@@ -178,6 +179,7 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
                    trim({_identifier(floor)}) AS floor_hint, trim({_identifier(area)}) AS area_hint,
                    trim({_identifier(feeder)}) AS feeder_hint, {_sql_code(_identifier(board))} AS board_key,
                    {_power(active, active_unit, active_default)} AS kw,
+                   try_cast({_identifier(energy)} AS DOUBLE) AS counter_kwh,
                    {_power(reactive, reactive_unit, reactive_default, reactive=True)} AS kvar,
                    {_thd(headers, "voltaje")} AS voltage_thd,
                    {_thd(headers, "corriente")} AS current_thd
@@ -185,7 +187,7 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
         ), normalized AS (
             SELECT *, {_sql_code("point")} AS raw_key FROM source_rows
         )
-        SELECT ts, point, floor_hint, area_hint, feeder_hint, kw, kvar,
+        SELECT ts, point, floor_hint, area_hint, feeder_hint, kw, kvar, counter_kwh,
                CASE WHEN board_key = 'ttatr1' AND raw_key = 'rednormal' THEN 'ttatr1normal'
                     WHEN board_key = 'ttatr1' AND raw_key = 'reddeemergencia' THEN 'ttatr1emergencia'
                     ELSE raw_key END AS point_key,
@@ -302,7 +304,7 @@ def _stats(kwh: float, night: float, kvarh: float, peak: float, intervals: int, 
             "covered_hours": intervals / 4, "night_hours": night_intervals / 4}
 
 
-def _gold(con) -> dict:
+def _gold(con, *, power_quality: bool = True) -> dict:
     rows = con.execute("""
         WITH levels AS (
             SELECT *, strftime(ts15, '%Y-%m') AS ym,
@@ -348,12 +350,19 @@ def _gold(con) -> dict:
         FROM silver WHERE included_in_floor GROUP BY 1, 2, 3
     """).fetchall():
         floors[str(number)][ym].setdefault("category_energy_kwh", {})[area] = round(kwh, 4)
-    for ym, voltage, current, voltage_count, current_count in con.execute("""
+    if "measured_minutes" in {row[0] for row in con.execute("DESCRIBE silver").fetchall()}:
+        for ym, circuit, minutes, intervals, recovered in con.execute("""
+            SELECT strftime(ts15, '%Y-%m'), circuit_code, sum(measured_minutes), count(*), count_if(energy_source = 'counter')
+            FROM silver GROUP BY 1, 2
+        """).fetchall():
+            months[ym]["circuits"][circuit].update(measured_minutes=minutes, interval_minutes=intervals * 15,
+                                                  counter_intervals=recovered)
+    for ym, voltage, current, voltage_count, current_count in (con.execute("""
         SELECT strftime(ts, '%Y-%m'), max(voltage_thd), max(current_thd),
                count(DISTINCT time_bucket(INTERVAL '15 minutes', ts)) FILTER (WHERE voltage_thd > ?),
                count(DISTINCT time_bucket(INTERVAL '15 minutes', ts)) FILTER (WHERE current_thd > ?)
         FROM bronze WHERE voltage_thd IS NOT NULL OR current_thd IS NOT NULL GROUP BY 1
-    """, [_VOLTAGE_THD_SCREEN_PCT, _CURRENT_THD_SCREEN_PCT]).fetchall():
+    """, [_VOLTAGE_THD_SCREEN_PCT, _CURRENT_THD_SCREEN_PCT]).fetchall() if power_quality else []):
         if ym not in months:
             continue
         months[ym]["power_quality"] = {
@@ -366,6 +375,37 @@ def _gold(con) -> dict:
             "current_reference_pct": _CURRENT_THD_SCREEN_PCT,
         }
     return {"months": months, "floors": floors}
+
+
+def _counter_intervals(con) -> None:
+    con.execute("""
+        CREATE TEMP TABLE counter_intervals AS
+        WITH samples AS (
+            SELECT ts, code, min(counter_kwh) AS energy, max(kw) AS kw
+            FROM bronze JOIN point_alias ON alias = point_key
+            WHERE isfinite(counter_kwh) AND counter_kwh >= 0 AND isfinite(kw)
+            GROUP BY 1, 2 HAVING min(counter_kwh) = max(counter_kwh)
+        ), differences AS (
+            SELECT *, lag(ts) OVER w AS previous, energy - lag(energy) OVER w AS delta
+            FROM samples WINDOW w AS (PARTITION BY code ORDER BY ts)
+        ), screened AS (
+            SELECT *, epoch(ts - previous) AS seconds, max(kw) OVER (PARTITION BY code) AS peak
+            FROM differences
+        ), validated AS (
+            SELECT code FROM screened GROUP BY code
+            HAVING count(*) >= 16 AND sum(delta) > 0
+               AND bool_and(delta >= 0 AND delta <= greatest(peak, 1) * 2 * seconds / 3600 + 2)
+               AND sum(delta) BETWEEN sum(kw) / 60 * 0.8 AND sum(kw) / 60 * 1.35
+        ), pieces AS (
+            SELECT code, bucket, delta / seconds AS rate,
+                   epoch(least(ts, bucket + INTERVAL '15 minutes') - greatest(previous, bucket)) AS duration
+            FROM (SELECT * FROM screened JOIN validated USING (code) WHERE seconds BETWEEN 1 AND 86400)
+            CROSS JOIN LATERAL generate_series(time_bucket(INTERVAL '15 minutes', previous),
+                time_bucket(INTERVAL '15 minutes', ts - INTERVAL '1 microsecond'), INTERVAL '15 minutes') AS span(bucket)
+        )
+        SELECT code, bucket, sum(rate * duration) AS kwh
+        FROM pieces GROUP BY 1, 2 HAVING sum(duration) = 900
+    """)
 
 
 def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors: list[dict]) -> tuple[dict, bytes, list[dict], list[dict]]:
@@ -389,8 +429,12 @@ def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors:
                 ])
                 con.execute("CREATE TEMP TABLE point_alias(alias VARCHAR PRIMARY KEY, code VARCHAR)")
                 con.executemany("INSERT INTO point_alias VALUES (?, ?)", list(aliases.items()))
+                if con.execute("SELECT EXISTS(SELECT 1 FROM bronze WHERE counter_kwh IS NOT NULL)").fetchone()[0]:
+                    _counter_intervals(con)
+                else:
+                    con.execute("CREATE TEMP TABLE counter_intervals(code VARCHAR, bucket TIMESTAMP, kwh DOUBLE)")
                 con.execute("""
-                    CREATE TEMP TABLE silver AS
+                    CREATE TEMP TABLE intervals AS
                     WITH cleaned AS (
                         SELECT DISTINCT ts, code AS circuit_code, kw,
                                if(isfinite(kvar) AND abs(kvar) < 10000000, kvar, NULL) AS kvar
@@ -399,28 +443,43 @@ def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors:
                     ), per_sample AS (
                         SELECT ts, circuit_code, avg(kw) AS kw, avg(kvar) AS kvar
                           FROM cleaned GROUP BY ts, circuit_code
-                    ), intervals AS (
-                        SELECT time_bucket(INTERVAL '15 minutes', ts) AS ts15, circuit_code, floor_number, area_id,
-                               parent_code, avg(kw) AS avg_kw, coalesce(avg(kvar), 0) AS avg_kvar
-                        FROM per_sample JOIN catalogue ON code = circuit_code GROUP BY 1, 2, 3, 4, 5
+                    ), per_minute AS (
+                        SELECT date_trunc('minute', ts) AS minute, circuit_code, avg(kw) AS kw, avg(kvar) AS kvar
+                        FROM per_sample GROUP BY 1, 2
+                    )
+                        SELECT time_bucket(INTERVAL '15 minutes', minute) AS ts15, circuit_code, floor_number, area_id,
+                               parent_code, avg(kw) AS avg_kw, coalesce(avg(kvar), 0) AS avg_kvar,
+                               count(*) AS measured_minutes
+                        FROM per_minute JOIN catalogue ON code = circuit_code GROUP BY 1, 2, 3, 4, 5
+                """)
+                con.execute("""
+                    CREATE TEMP TABLE silver AS
+                    WITH merged AS (
+                        SELECT coalesce(i.ts15, c.bucket) AS ts15, coalesce(i.circuit_code, c.code) AS circuit_code,
+                               cat.floor_number, cat.area_id, cat.parent_code, coalesce(i.avg_kw, c.kwh * 4) AS avg_kw,
+                               coalesce(i.avg_kvar, 0) AS avg_kvar, coalesce(i.measured_minutes, 0) AS measured_minutes,
+                               coalesce(c.kwh, i.avg_kw * 0.25) AS kwh,
+                               CASE WHEN c.kwh IS NULL THEN 'power' ELSE 'counter' END AS energy_source
+                        FROM intervals i FULL JOIN counter_intervals c ON i.circuit_code = c.code AND i.ts15 = c.bucket
+                        JOIN catalogue cat ON cat.code = coalesce(i.circuit_code, c.code)
                     ), coverage AS (
                         SELECT *, count(*) FILTER (WHERE circuit_code IN ('tgtr1', 'tgtr2', 'tgetr1')
                             OR parent_code IN ('tgtr1', 'tgtr2', 'tgetr1')) OVER (PARTITION BY ts15) AS feeders,
                             count(*) FILTER (WHERE circuit_code IN ('ttatr1normal', 'ttatr1emergencia'))
                                 OVER (PARTITION BY ts15) AS split_mains
-                        FROM intervals
+                        FROM merged
                     )
-                    SELECT i.*, avg_kw * 0.25 AS kwh, avg_kvar * 0.25 AS kvarh, date_part('hour', ts15) < 7 AS is_night,
+                    SELECT i.*, avg_kvar * 0.25 AS kvarh, date_part('hour', ts15) < 7 AS is_night,
                            CASE WHEN i.circuit_code IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia')
                                 THEN feeders = 0 AND (i.circuit_code <> 'ttatr1' OR split_mains = 0)
-                                ELSE NOT EXISTS (SELECT 1 FROM intervals p
+                                ELSE NOT EXISTS (SELECT 1 FROM merged p
                                                  WHERE p.ts15=i.ts15 AND p.circuit_code=i.parent_code)
                            END AS included_in_total,
                            CASE WHEN i.circuit_code IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia') THEN false
                                 WHEN i.parent_code = 'tgtr2' AND i.area_id = 'climatizacion' THEN NOT EXISTS (
-                                    SELECT 1 FROM intervals p WHERE p.ts15=i.ts15 AND p.circuit_code=i.parent_code
+                                    SELECT 1 FROM merged p WHERE p.ts15=i.ts15 AND p.circuit_code=i.parent_code
                                     AND p.floor_number=i.floor_number)
-                                ELSE NOT EXISTS (SELECT 1 FROM intervals child
+                                ELSE NOT EXISTS (SELECT 1 FROM merged child
                                                  WHERE child.ts15=i.ts15 AND child.parent_code=i.circuit_code
                                                  AND NOT (i.circuit_code = 'tgtr2' AND child.area_id = 'climatizacion'
                                                           AND child.floor_number = i.floor_number))

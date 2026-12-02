@@ -13,7 +13,7 @@ interface PortfolioViewProps {
   onRetry: () => void;
   onSelectSite: (siteId: string) => void;
   onNavigateSimulator: () => void;
-  onOpenOnboard: () => void;
+  onOpenOnboard?: () => void;
 }
 
 export function PortfolioView({
@@ -118,14 +118,14 @@ export function PortfolioView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            {onOpenOnboard && <button
               type="button"
               onClick={onOpenOnboard}
               className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-medium text-[#0052CC] hover:bg-blue-100"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Incorporar nueva sede</span>
-            </button>
+            </button>}
             <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5">
               <ToggleSwitch
                 checked={onlyAudited}

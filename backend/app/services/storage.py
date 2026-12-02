@@ -126,6 +126,19 @@ class Storage:
         with self.lock:
             return [row for row in self._read()["sites"] if row["owner_id"] == owner and not row["deleting"]]
 
+    def list_managers(self) -> list[dict]:
+        if self.client:
+            rows = []
+            while True:
+                start = len(rows)
+                page = (self.client.table("users").select("id,name,company,email,is_demo")
+                        .order("id").range(start, start + 99).execute().data)
+                rows.extend(page)
+                if len(page) < 100:
+                    return rows
+        with self.lock:
+            return self._read()["users"]
+
     def get_site(self, owner: str, site_id: str) -> dict:
         if self.client:
             rows = self._scoped("sites", owner, site_id).eq("deleting", False).limit(1).execute().data

@@ -94,31 +94,20 @@ npm run dev
 # Abrir http://localhost:3000
 ```
 
-### 4. Gateway Nube IoT (Bloque 4)
-Desde la raíz del repositorio, inicia el gateway en un puerto independiente.
+### 4. Administración ZEIA y gateways IoT
+Desde la raíz del repositorio, inicia la consola de administración en un puerto independiente.
 
 ```bash
 python -m http.server 3001 --directory iot-cloud-gateway
 ```
 
-En [el gateway local](http://127.0.0.1:3001), inicia sesión con la misma cuenta de gerente y elige la sede. El panel gerencial consulta el estado cada tres segundos mientras la pestaña está visible. Una lectura permanece en vivo hasta 30 segundos después de llegar. [Documentación del gateway](iot-cloud-gateway/README.md)
+Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada mediante `ADMIN_USER_IDS`. La consola crea los gerentes y sus locales manualmente y emite credenciales de ingesta por local. El panel gerencial consulta el estado cada tres segundos mientras la pestaña está visible. [Configuración y API del gateway](iot-cloud-gateway/README.md)
 
 ### 5. Guía rápida para evaluadores
 
-1. Inicia el backend, el frontend y el gateway. Abre [la aplicación gerencial](http://localhost:3000) y crea una cuenta.
-2. Elige **Incorporar mi primera sede** y adjunta el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf). Abre **Infraestructura** para ver los pisos.
-3. Elige **Herramientas → Cargar histórico** y sube el [CSV histórico sintético](samples/historico_ejemplo.csv). Los pisos con lecturas del período mostrarán **AUDITADO · HISTÓRICO**.
-4. Elige la misma sede en el gateway, carga el [CSV IoT sintético](samples/iot_en_vivo_ejemplo.csv) e inicia el envío. El panel muestra **Monitoreo en vivo · Corte HH:MM**. Puedes avanzar por corte hasta **18:15**, hora de Lima, para ver la alerta de demanda.
-
-El kit contiene dos días de histórico y cuatro horas de lecturas sucesivas. Todo el contenido de `samples/` es sintético.
-
-### Cortes privados para la demostración
-
-```bash
-python pipelines/extract_demo_slices.py
-```
-
-El script lee el CSV de `data_raw/` y escribe los dos cortes en `output/demo_slices/`, una carpeta ignorada por Git. El Corte A se carga en el panel y el Corte B se selecciona en el gateway de la sede privada.
+1. Inicia el backend, el frontend y la consola. Desde administración crea un gerente y asígnale un local con el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf).
+2. En **Dispositivos IoT**, genera una credencial en modo **Gateway simulado**. Ejecuta el [simulador de cortes](iot-cloud-gateway/README.md#alta-manual-y-gateway), vincula los dispositivos a su circuito y observa el último corte en el panel gerencial.
+3. Para Salaverry, carga de forma privada el histórico y los recibos en su propio local. Inicia la [reproducción de septiembre](iot-cloud-gateway/README.md#salaverry) cuando comience la demo. El reloj recorre el 16 al 30 de septiembre una sola vez y habilita el recibo del mes al cierre.
 
 ### 6. Tests
 

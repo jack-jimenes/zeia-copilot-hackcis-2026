@@ -364,6 +364,7 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
     {(selectedBoard || selectedEquipment || line) && <section ref={impactRef} className="cad-blueprint-impact" aria-label="Impacto ejecutivo">
       <h4>{line?.nombre ?? (selectedBoard ? `${selectedBoard.name} (${selectedBoard.code})` : selectedEquipment ? equipmentName(selectedEquipment) : "")}</h4>
       {spend?.monthly != null && <p>Gasto mensual <strong>{monthlyMoney(spend.monthly)}</strong> · {infrastructureSpendLabel(spend.source)}</p>}
+      {spend?.coverage && <p>{spend.coverage}</p>}
       {line && technical && line.capacidad_plano?.potencia_kw != null &&
         <p>Potencia de diseño {formatDesignPower(line.capacidad_plano.potencia_kw)}</p>}
       {!line && related.length > 0 && <ul className="cad-impact-lines" aria-label="Circuitos para simular">

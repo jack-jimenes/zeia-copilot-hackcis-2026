@@ -1,0 +1,36 @@
+:root{font-family:system-ui,sans-serif;color:#173229;background:#f3f6f3;color-scheme:light}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0}
+header{display:flex;align-items:center;gap:1rem;padding:.85rem max(1.25rem,calc((100% - 70rem)/2));background:#fff;border-bottom:1px solid #dce5de}
+header strong{font-size:1.6rem;letter-spacing:-.04em}
+header button{margin-left:auto;white-space:nowrap}
+main{max-width:72rem;margin:auto;padding:2rem 1rem 4rem}
+h1,h2,p{margin:0}
+h1{font-size:1.85rem;margin-bottom:1.2rem}
+h2{font-size:1.15rem;font-weight:680}
+p{color:#445d50;line-height:1.5;margin-block:.45rem;overflow-wrap:anywhere}
+.panel{background:#fff;border:1px solid #d8e4dc;border-radius:.7rem;padding:1.25rem;margin-bottom:1rem}
+.access{max-width:30rem;margin:5vh auto;font-size:.95rem}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem}
+form{display:grid;gap:.8rem;margin-block:.8rem}
+form.inline,.section-heading{display:flex;align-items:end;flex-wrap:wrap;gap:.65rem 1rem}
+.section-heading{justify-content:space-between;align-items:start}
+label{display:grid;gap:.3rem;margin-top:.55rem;font-size:.9rem;font-weight:600;min-width:0}
+input,select,button{font:inherit;border:1px solid #a4b9ab;border-radius:.42rem;padding:.55rem .65rem;color:inherit;background:#fff;max-width:100%;min-width:0}
+input[type=file]{font-size:.82rem}
+input[readonly]{background:#f2f6f2}
+button{cursor:pointer;width:fit-content;min-height:2.45rem}
+button.primary{background:#215640;color:#fff;border-color:#215640;font-weight:650}
+button:hover:not(:disabled){border-color:#2f6450;box-shadow:0 1px 4px rgb(23 50 41 / .12)}
+button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:2px solid #2c7456;outline-offset:2px}
+details{border-top:1px solid #dce5de;margin-top:1rem;padding-top:.8rem}
+summary{cursor:pointer;color:#275e47;font-weight:650}
+.error,.status{margin-block:.65rem;padding:.75rem 1rem;border-radius:.45rem}
+.error{background:#faede9;color:#772815}
+.status{background:#e4f0e8;color:#214e39}
+.devices{display:grid;gap:.35rem;margin-top:.9rem}
+.devices form{border-top:1px solid #e1eae3;padding-top:.6rem;margin:0}
+.devices form p{flex:1;min-width:12rem}
+@media(max-width:44rem){.workspace{grid-template-columns:1fr;gap:0}main{padding-top:1.2rem}.panel{padding:1rem}}

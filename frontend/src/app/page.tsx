@@ -37,9 +37,26 @@ import { ZeiaLoading } from "@/components/ZeiaLoading";
 
 const tc = 3.75;
 const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const replayTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 function liveVersion(status?: IotStatus): string {
-  return status ? [status.last_virtual_ts, status.received_at, status.blocks_received, status.is_live].join("|") : "";
+  return status ? [status.last_virtual_ts, status.received_at, status.blocks_received, status.is_live, status.source, status.replay_finished].join("|") : "";
+}
+
+function monitorLabel(status?: IotStatus) {
+  if (status?.replay_finished) {
+    return status.last_virtual_ts
+      ? `Reproducción finalizada · Último corte ${replayTime.format(new Date(status.last_virtual_ts))}`
+      : "Reproducción finalizada · Septiembre cerrado";
+  }
+  if (status?.source === "historical_replay" && status.replay_as_of) {
+    return `Reproducción histórica · Datos hasta ${replayTime.format(new Date(status.replay_as_of))}`;
+  }
+  if (status?.is_live && status.last_virtual_ts) {
+    const source = status.source === "simulated_gateway" ? "Gateway simulado" : "Monitoreo en vivo";
+    return `${source} · Corte ${corteTime.format(new Date(status.last_virtual_ts))}`;
+  }
+  return status?.last_virtual_ts ? "Gateway sin señal reciente" : "Esperando conexión de medidores";
 }
 
 export default function HomePage() {
@@ -419,6 +436,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
   const voiceLabel = voiceLoading ? "Preparando resumen" : isSpeaking ? "Detener lectura" : "Escuchar resumen";
   const uploadModal = <PdfUploadModal
     open={uploadOpen}
+    managedOnboarding={dashboard.managed_onboarding}
     defaultTab={uploadTab}
     tc={tc}
     siteId={dashboard.empty_state || pending ? undefined : dashboard.site_id}
@@ -463,10 +481,11 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
         <section className="empty-dashboard">
           <span className="area-icon"><Building2 size={22}/></span>
           <h1>Aún no tienes sedes registradas</h1>
-          <p>Incorpora una sede con su recibo eléctrico para ver cuánto gasta y qué ahorros vale la pena revisar.</p>
-          <button className="primary-action" onClick={() => { setUploadTab("onboard"); setUploadOpen(true); }}>
+          <p>{dashboard.managed_onboarding ? "Acá aparecerán los locales que te asigne el administrador de ZEIA."
+            : "Incorpora una sede con su recibo eléctrico para ver cuánto gasta y qué ahorros vale la pena revisar."}</p>
+          {!dashboard.managed_onboarding && <button className="primary-action" onClick={() => { setUploadTab("onboard"); setUploadOpen(true); }}>
             + Incorporar mi primera sede
-          </button>
+          </button>}
         </section>
       </main> : <>
       <main className="report-main">
@@ -494,7 +513,7 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
           }}>
             <button disabled={Boolean(pending)} onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo</button>
             <button disabled={Boolean(pending)} onClick={() => {setUploadTab("history"); setUploadOpen(true)}}>Cargar histórico</button>
-            <button onClick={() => {setUploadTab("onboard"); setUploadOpen(true)}}>Incorporar sede</button>
+            {!dashboard.managed_onboarding && <button onClick={() => {setUploadTab("onboard"); setUploadOpen(true)}}>Incorporar sede</button>}
             <button onClick={() => {setActiveView("overview"); setExtra("simulator")}}>Simular ahorro</button>
             <button
               className={isDemo ? "text-zinc-400 cursor-not-allowed" : "text-rose-700"}
@@ -511,10 +530,8 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
         <section className="mt-4" aria-label="Monitoreo de la sede">
           <p className="flex items-center gap-2 text-sm text-[#315846]" aria-live="polite">
             <span aria-hidden="true" className={`size-2 rounded-full ${dashboard.iot_status?.is_live ? "bg-emerald-600" : "bg-zinc-400"}`}/>
-            {dashboard.iot_status?.is_live && dashboard.iot_status.last_virtual_ts
-              ? `Monitoreo en vivo · Corte ${corteTime.format(new Date(dashboard.iot_status.last_virtual_ts))}`
-              : "Esperando conexión de medidores"}
-            {dashboard.iot_status?.is_live && dashboard.iot_status.demand_kw != null && <>
+            {monitorLabel(dashboard.iot_status)}
+            {(dashboard.iot_status?.is_live || dashboard.iot_status?.replay_finished) && dashboard.iot_status.demand_kw != null && <>
               <span aria-hidden="true">·</span>
               <strong>{dashboard.iot_status.demand_kw.toLocaleString("es-PE", { maximumFractionDigits: 1 })} kW</strong>
             </>}
@@ -543,7 +560,8 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
           {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
           {extra === "portfolio" && <PortfolioView portfolio={portfolio?.data ?? null} error={portfolio?.error}
             onRetry={() => setPortfolioAttempt(value => value + 1)}
-            onSelectSite={id => {changeContext(id, selectedMonth); setExtra(null)}} onNavigateSimulator={() => setExtra("simulator")} onOpenOnboard={() => {setUploadTab("onboard"); setUploadOpen(true)}}/>}
+            onSelectSite={id => {changeContext(id, selectedMonth); setExtra(null)}} onNavigateSimulator={() => setExtra("simulator")}
+            onOpenOnboard={dashboard.managed_onboarding ? undefined : () => {setUploadTab("onboard"); setUploadOpen(true)}}/>}
           {extra === "simulator" && (
             <PeakShavingSim
               activeSiteName={dashboard.site.branch}

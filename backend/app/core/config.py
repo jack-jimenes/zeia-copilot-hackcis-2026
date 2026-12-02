@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     JWT_EXPIRES_HOURS: int = Field(default=72, gt=0)
     DEMO_EMAIL: str = ""
     DEMO_PASSWORD: str = ""
+    ADMIN_USER_IDS: str = ""
 
     @property
     def use_supabase(self) -> bool:

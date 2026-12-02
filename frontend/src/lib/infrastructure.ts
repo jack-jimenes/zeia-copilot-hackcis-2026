@@ -37,6 +37,7 @@ export interface InfrastructureSpend {
   hourly: number | null;
   offHoursMonthly: number | null;
   source: "history" | "live" | "design";
+  coverage?: string;
 }
 
 export function infrastructureSpendLabel(source: InfrastructureSpend["source"]) {
@@ -73,11 +74,16 @@ export function buildExecutiveSpend(document: CadExecutive, data: DashboardPaylo
     const nightHours = stats.night_hours ?? days * 7;
     const hourly = hours > 0 ? period / hours : null;
     const night = estimatedSpend(savingsRate, stats.night_kwh);
+    const coverage = stats.interval_minutes && stats.measured_minutes != null
+      ? `${stats.measured_minutes.toLocaleString("es-PE")} de ${stats.interval_minutes.toLocaleString("es-PE")} min con lectura` : undefined;
     return {
       period, hourly,
       monthly: hourly !== null ? hourly * days * 24 : null,
       offHoursMonthly: night !== null && nightHours > 0 ? night / nightHours * days * 7 : null,
       source: "history",
+      coverage: coverage && (stats.counter_intervals
+        ? `Medición acumulada en ${stats.counter_intervals.toLocaleString("es-PE")} cortes · ${coverage}`
+        : `Estimado por potencia · ${coverage}`),
     };
   }
 

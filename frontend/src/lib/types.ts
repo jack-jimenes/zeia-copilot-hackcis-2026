@@ -285,6 +285,7 @@ export interface DashboardPayload {
     current_intervals_above_reference?: number;
   };
   iot_status?: IotStatus;
+  managed_onboarding?: boolean;
 }
 
 export interface HistoryMetrics {
@@ -296,6 +297,9 @@ export interface HistoryMetrics {
   covered_hours?: number;
   night_hours?: number;
   category_energy_kwh?: Record<string, number>;
+  measured_minutes?: number;
+  interval_minutes?: number;
+  counter_intervals?: number;
 }
 
 export interface SiteFloor {
@@ -323,6 +327,9 @@ export interface IotFloorReading {
 }
 
 export interface IotStatus {
+  source?: "historical_replay" | "simulated_gateway" | "gateway";
+  replay_as_of?: string;
+  replay_finished?: boolean;
   site_id: string;
   is_live: boolean;
   last_virtual_ts: string | null;

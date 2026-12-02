@@ -21,7 +21,7 @@ from storage3.exceptions import StorageApiError
 
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
-from app.services import auth
+from app.services import auth, gateways, historical_replay
 from app.services.analytics import get_dashboard_payload, get_portfolio_summary, public_floor
 from app.services.cad_executive import UNKNOWN_FLOOR, apply_assignments
 from app.services.cad_extraction import stable_id
@@ -51,6 +51,7 @@ app.add_middleware(
 )
 
 CurrentUser = Annotated[dict, Depends(auth.get_current_user)]
+Admin = Annotated[dict, Depends(auth.require_admin)]
 Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
 Period = Annotated[str, StringConstraints(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")]
 ActionId = Annotated[str, StringConstraints(pattern=r"^ACT_(PEAK_CHILLERS|REACTIVA_VENT|NOCTURNO_PISOS|SERVICIOS_BASE)$")]
@@ -138,7 +139,13 @@ def health() -> dict:
 
 @app.post("/api/auth/register")
 def api_register(req: RegisterRequest) -> dict:
+    _require_self_service()
     return auth.register(req.name, req.company, req.email, req.password)
+
+
+def _require_self_service() -> None:
+    if settings.ADMIN_USER_IDS.strip():
+        raise HTTPException(403, detail="El administrador de ZEIA gestiona las cuentas y los locales.")
 
 
 @app.post("/api/auth/login")
@@ -148,7 +155,7 @@ def api_login(req: LoginRequest) -> dict:
 
 @app.get("/api/auth/demo-status")
 def api_demo_status() -> dict:
-    return {"enabled": auth.demo_available()}
+    return {"enabled": auth.demo_available(), **({"managed_onboarding": True} if settings.ADMIN_USER_IDS.strip() else {})}
 
 
 @app.post("/api/auth/demo")
@@ -192,7 +199,77 @@ def api_iot_ingest(block: IotBlock, user: CurrentUser) -> dict:
 
 @app.get("/api/iot/status")
 def api_iot_status(site_id: UUID, user: CurrentUser) -> dict:
-    return iot_status(user["id"], str(site_id))
+    storage.get_site(user["id"], str(site_id))
+    replay = historical_replay.view(user["id"], str(site_id))
+    return replay["status"] if replay else iot_status(user["id"], str(site_id), verify_owner=False)
+
+
+class GatewayRequest(BaseModel):
+    simulated: bool = False
+
+
+class GatewayBinding(BaseModel):
+    device: str = Field(min_length=1, max_length=160)
+    circuit: str = Field(min_length=1, max_length=160)
+
+
+@app.get("/api/admin/managers")
+def admin_managers(admin: Admin) -> dict:
+    managers = [auth.public_user(user) for user in storage.list_managers() if not auth.is_admin(user["id"])]
+    return {"managers": sorted(managers, key=lambda user: (user["company"].casefold(), user["name"].casefold()))}
+
+
+@app.post("/api/admin/managers")
+def admin_create_manager(req: RegisterRequest, admin: Admin) -> dict:
+    return auth.public_user(auth.create_manager(req.name, req.company, req.email, req.password))
+
+
+@app.get("/api/admin/managers/{owner}/sites")
+def admin_sites(owner: UUID, admin: Admin) -> dict:
+    return {"sites": [{"site_id": row["site_id"], "name": row["name"], "has_history": bool(row.get("silver_parquet_path"))}
+                      for row in storage.list_sites(str(owner))]}
+
+
+@app.get("/api/admin/managers/{owner}/sites/{site}/gateway")
+def admin_gateway(owner: UUID, site: UUID, admin: Admin) -> dict:
+    config = gateways.get_gateway(str(owner), str(site))
+    return {**gateways.public_gateway(config), "status": api_iot_status(site, {"id": str(owner)}),
+            "circuits": [{key: row[key] for key in ("normalized_code", "friendly_name")}
+                         for row in storage.circuits(str(owner), str(site))]}
+
+
+@app.post("/api/admin/managers/{owner}/sites/{site}/gateway")
+def admin_issue_gateway(owner: UUID, site: UUID, req: GatewayRequest, admin: Admin) -> dict:
+    return gateways.issue(str(owner), str(site), "simulated_gateway" if req.simulated else "gateway")
+
+
+@app.put("/api/admin/managers/{owner}/sites/{site}/gateway/bindings")
+def admin_bind_gateway(owner: UUID, site: UUID, req: GatewayBinding, admin: Admin) -> dict:
+    try:
+        return gateways.bind(str(owner), str(site), req.device, req.circuit)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/managers/{owner}/sites/{site}/replay")
+def admin_start_replay(owner: UUID, site: UUID, admin: Admin) -> dict:
+    try:
+        return historical_replay.start(str(owner), str(site))
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@app.post("/api/gateways/ingest")
+def gateway_ingest(block: IotBlock, request: Request) -> dict:
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, detail="Ingresa la credencial del gateway.")
+    try:
+        return gateways.receive(token, block)
+    except OlderIotBlock as exc:
+        raise HTTPException(409, detail="El local ya recibió un corte posterior.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
 @app.post("/api/iot/reset")
@@ -268,14 +345,37 @@ async def _onboard_args(user: CurrentUser, site_name: str = Form(..., min_length
 
 @app.post("/api/sites/onboard")
 async def api_onboard_site(args: Annotated[tuple, Depends(_onboard_args)]) -> dict:
+    _require_self_service()
     try:
         return await run_in_threadpool(onboard_new_site, *args)
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
 
 
+@app.post("/api/admin/managers/{owner}/sites")
+async def admin_onboard_site(owner: UUID, admin: Admin, site_name: str = Form(..., min_length=2, max_length=80),
+                             bill_file: UploadFile = File(...), plan_file: UploadFile | None = File(default=None)) -> dict:
+    owner_id = str(owner)
+    if not await run_in_threadpool(storage.find_user, id=owner_id) or auth.is_admin(owner_id):
+        raise HTTPException(404, detail="Selecciona una cuenta de gerente.")
+    args = await _onboard_args({"id": owner_id}, site_name, "mediano", bill_file, plan_file, 3.75)
+    if not site_name.strip() or len(site_name.strip()) < 2:
+        raise HTTPException(422, detail="Ingresa un nombre válido para el local.")
+    return _onboard_stream(args)
+
+
+@app.post("/api/admin/managers/{owner}/sites/{site}/invoices")
+async def admin_upload_invoice(owner: UUID, site: UUID, admin: Admin, file: UploadFile = File(...)) -> dict:
+    return await api_upload_invoice({"id": str(owner)}, site, file, 3.75)
+
+
 @app.post("/api/sites/onboard/stream")
 async def api_onboard_site_stream(args: Annotated[tuple, Depends(_onboard_args)]) -> StreamingResponse:
+    _require_self_service()
+    return _onboard_stream(args)
+
+
+def _onboard_stream(args: tuple) -> StreamingResponse:
     def events():
         try:
             yield from (f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in onboard_site_events(*args))
@@ -442,6 +542,8 @@ async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile 
                              tc: float = Form(default=3.75, gt=0, le=15)) -> dict:
     owner, site = user["id"], str(site_id)
     await run_in_threadpool(storage.get_site, owner, site)
+    if await run_in_threadpool(historical_replay.configured, owner, site):
+        raise HTTPException(409, detail="El histórico está reservado para la reproducción programada de este local.")
     if Path(file.filename or "").suffix.lower() != ".csv":
         raise HTTPException(400, detail="Selecciona un archivo CSV con las lecturas de la sede.")
     if file.size is not None and file.size > MAX_HISTORY_BYTES:
@@ -450,6 +552,12 @@ async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile 
         return await run_in_threadpool(_ingest_history, owner, site, file.file, tc)
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/managers/{owner}/sites/{site}/history")
+async def admin_upload_history(owner: UUID, site: UUID, admin: Admin, file: UploadFile = File(...)) -> dict:
+    result = await api_ingest_history(site, {"id": str(owner)}, file, 3.75)
+    return {"ok": result["ok"], "message": result["message"]}
 
 
 @app.get("/api/sites/{site_id}/plan")

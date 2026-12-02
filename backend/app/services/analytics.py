@@ -28,6 +28,7 @@ from app.services.custom_sites import (
 )
 from app.services.storage import SiteNotFound, storage
 from app.services.iot_stream import LIVE_STATUS, iot_status
+from app.services import historical_replay
 
 if str(settings.root_dir) not in sys.path:
     sys.path.insert(0, str(settings.root_dir))
@@ -812,6 +813,20 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
     resolved = site.get("site_id", "")
     invoices = [row["payload"] for row in storage.invoices(owner, resolved)] if site else []
     summary = site.get("history_summary", {})
+    replay = historical_replay.view(owner, resolved) if site else None
+    replay_floors = {}
+    if replay:
+        replay_month = historical_replay.MONTH
+        visible = replay["summary"]
+        previous = {ym: values for ym, values in summary.get("months", {}).items() if ym < replay_month}
+        summary = {**summary, "months": {**previous, **visible["months"]}}
+        invoices = historical_replay.visible_invoices(invoices, replay["closed"])
+        if replay["closed"] and "power_quality" in site.get("history_summary", {}).get("months", {}).get(replay_month, {}):
+            summary["months"][replay_month] = {**summary["months"][replay_month],
+                "power_quality": site["history_summary"]["months"][replay_month]["power_quality"]}
+        site = {**site, "history_summary": summary}
+        replay_floors = visible["floors"]
+        month = month if month and month < replay_month else replay_month
     periods = set(summary.get("months", {}))
     invoice_periods = {invoice["ym"] for invoice in invoices}
     if not month and periods:
@@ -821,22 +836,29 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         invoices = sorted([*invoices, {"ym": month, "label": month}], key=lambda row: row["ym"])
     dashboard = _reference_dashboard(site, invoices, storage.approvals(owner, resolved) if site else {},
                                     _available_sites(sites), tc, month)
+    if settings.ADMIN_USER_IDS.strip():
+        dashboard["managed_onboarding"] = True
     if historical_only:
         dashboard["has_invoice"] = False
         dashboard["monthly_forensic"] = [row for row in dashboard["monthly_forensic"] if row["ym"] in invoice_periods]
     labels = {period["ym"]: period["label"] for period in dashboard["active_months"]}
     dashboard["active_months"] = [{"ym": ym, "label": labels.get(ym, ym)} for ym in sorted(periods | labels.keys())]
     if site:
-        _apply_history(dashboard, site, storage.floors(owner, resolved))
-        live = iot_status(owner, resolved, verify_owner=False)
+        floors = storage.floors(owner, resolved)
+        if replay:
+            floors = [{**floor, "metrics": {**floor.get("metrics", {}),
+                       historical_replay.MONTH: replay_floors.get(str(floor["floor_number"]), {}).get(historical_replay.MONTH)}}
+                      for floor in floors]
+        _apply_history(dashboard, site, floors)
+        live = replay["status"] if replay else iot_status(owner, resolved, verify_owner=False)
         dashboard["iot_status"] = live
         if live["is_live"]:
-            dashboard["data_status"] = LIVE_STATUS
+            dashboard["data_status"] = "AUDITADO · REPRODUCCIÓN HISTÓRICA" if replay else LIVE_STATUS
             by_floor = {item["floor_number"]: item for item in live["latest_readings"]}
             for floor in dashboard["floors"]:
                 reading = by_floor.get(floor["floor_number"])
                 if reading is not None:
-                    floor["data_status"] = LIVE_STATUS
+                    floor["data_status"] = dashboard["data_status"]
                     floor["live"] = reading
     return dashboard
 
@@ -1367,6 +1389,9 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None, *,
         sites = []
         for site in storage.list_sites(owner_id):
             invoices = [row["payload"] for row in storage.invoices(owner_id, site["site_id"])]
+            replay = historical_replay.view(owner_id, site["site_id"])
+            if replay:
+                invoices = historical_replay.visible_invoices(invoices, replay["closed"])
             selected = next((row for row in invoices if row["ym"] == month), invoices[-1] if invoices else {})
             current = _reference_breakdown(selected, invoices[0] if invoices else {}, tc_val)
             bill = current["total_bill_pen"]

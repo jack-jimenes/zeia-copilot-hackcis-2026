@@ -1,16 +1,29 @@
-# Zeia Cloud IoT Gateway
+# Administración ZEIA
 
-Aplicación estática para enviar las lecturas de una sede al panel de gerencia. Iníciala desde la raíz del repositorio.
+Abre la consola desde la raíz del proyecto con el backend de ZEIA en marcha.
 
-```bash
+```powershell
 python -m http.server 3001 --directory iot-cloud-gateway
 ```
 
-1. Abre [el gateway local](http://127.0.0.1:3001) y conserva `http://127.0.0.1:8001` como URL del backend si FastAPI corre localmente.
-2. Inicia sesión con tu cuenta de gerente. Elige una sede con equipos identificados en su plano.
-3. Selecciona [el CSV IoT del kit público](../samples/iot_en_vivo_ejemplo.csv) para esa sede, o `output/demo_slices/corte_b_iot_vivo.csv` para una sede privada con catálogo compatible.
-4. Usa **Iniciar envío automático** para enviar un corte cada tres segundos, o **Enviar siguiente corte** para avanzar manualmente. **Pausar** conserva la posición y **Reiniciar transmisión** limpia el estado en vivo de la sede para repetir el archivo.
+Entra a `http://127.0.0.1:3001`. La cuenta debe existir y su UUID tiene que figurar en `ADMIN_USER_IDS` en el backend. Puedes consultar tu UUID en `GET /api/auth/me` con tu sesión. Reinicia FastAPI después de cambiar esa variable. Con esta configuración, el alta de cuentas y locales se realiza en administración. En Vercel publica este directorio como sitio estático y añade su origen HTTPS a `CORS_ORIGINS` en Railway.
 
-El archivo se lee en el navegador. El backend recibe los cortes agrupados en intervalos de 15 minutos. El registro muestra los equipos reconocidos, la demanda y la respuesta de cada envío. El kit público incluye 16 cortes con una demanda alta a las **18:15**, hora de Lima.
+## Alta manual y gateway
 
-Para servirlo en Vercel, configura `iot-cloud-gateway` como directorio raíz y usa la opción de sitio estático sin comando de compilación. En el gateway ingresa la URL HTTPS de Railway y agrega el origen público del gateway a `CORS_ORIGINS` en el backend. [Configuración de la aplicación](../README.md)
+1. Crea la cuenta del gerente e indica el nombre del cliente. El gerente puede manejar varios locales. Cada local pertenece a un gerente.
+2. Crea un local bajo ese gerente con su recibo y su plano. Puedes agregar recibos posteriores desde **Recibos e histórico**.
+3. En **Dispositivos IoT**, genera una credencial y copia la URL de ingesta y el ID del local. Al emitir otra credencial se revoca la anterior.
+4. El gateway usa `POST /api/gateways/ingest` con `Authorization: Bearer <credencial>` y un JSON con `site_id`, `virtual_timestamp` (inicio del cuarto de hora), `interval_minutes: 15` y `readings`. Cada lectura incluye `circuit_code` (ID emitido por el dispositivo), `active_kw_or_mw` y `unit` (`kW`, `MW` o `W`).
+5. Tras el primer envío, pulsa **Actualizar lecturas** y vincula cada dispositivo con su circuito. Los siguientes cortes con lecturas vinculadas aparecerán en el panel del gerente.
+
+Para comprobar un local creado manualmente, genera la credencial en modo **Gateway simulado**. El comando pide la credencial sin mostrarla y envía cortes automáticamente, uno cada tres segundos. Puedes repetir `--device` por cada medidor.
+
+```powershell
+python pipelines/send_gateway_demo.py --api http://127.0.0.1:8001 --site UUID_DEL_LOCAL --device iot-luces
+```
+
+## Salaverry
+
+Selecciona el local de Salaverry que corresponda, carga su histórico completo y sus recibos en **Recibos e histórico**, y pulsa **Iniciar reproducción de septiembre** cuando debas empezar la demo. ZEIA muestra primero el acumulado al 15 de septiembre. Publica un corte de 15 minutos cada tres segundos reales a partir del 16 de septiembre de 2026. El último corte empieza el día 30 a las 23:45, hora de Lima. Al cumplirse los 72 minutos de reproducción, habilita el recibo de septiembre cargado y conserva el último corte.
+
+FastAPI guarda el momento de inicio y el Parquet en el almacenamiento privado de ese local. El servidor calcula la posición de la reproducción a partir del tiempo transcurrido, incluso después de reiniciar el servicio. Durante la preparación se puede procesar el histórico sin iniciar aún el reloj.

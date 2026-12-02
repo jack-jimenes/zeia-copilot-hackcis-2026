@@ -7,7 +7,9 @@ import { fetchDemoStatus, postDemoLogin, postLogin, postRegister, saveAuthSessio
 import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
 
 export function ManagerAuthGate() {
-  const [register, setRegister] = useState(false);
+  const [registerRequested, setRegister] = useState(false);
+  const [allowRegistration, setAllowRegistration] = useState(false);
+  const register = registerRequested && allowRegistration;
   const [activity, setActivity] = useState<"login" | "register" | "demo">();
   const busy = Boolean(activity);
   const [demoEnabled, setDemoEnabled] = useState<boolean | null>(null);
@@ -17,7 +19,10 @@ export function ManagerAuthGate() {
     const controller = new AbortController();
     fetchDemoStatus(controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setDemoEnabled(res.enabled);
+        if (!controller.signal.aborted) {
+          setDemoEnabled(res.enabled);
+          setAllowRegistration(!res.managed_onboarding);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setDemoEnabled(false);
@@ -67,14 +72,14 @@ export function ManagerAuthGate() {
       <div className="wordmark zeia-auth-brand"><span><AudioLines size={24} aria-hidden="true"/></span>zeia</div>
       <section className="zeia-auth-card" aria-labelledby="manager-title">
         <h1 id="manager-title">{register ? "Crea tu cuenta" : "Acceso gerencial"}</h1>
-        <div className="mt-5 grid grid-cols-2 gap-1 rounded-lg bg-[#eef3eb] p-1 text-sm" role="group" aria-label="Modo de acceso">
+        {allowRegistration && <div className="mt-5 grid grid-cols-2 gap-1 rounded-lg bg-[#eef3eb] p-1 text-sm" role="group" aria-label="Modo de acceso">
           {[false, true].map(mode => <button key={String(mode)} type="button" disabled={busy}
             aria-pressed={mode === register}
             className={mode === register ? "rounded-md bg-white px-2 py-2 font-semibold text-[#1d5c43] shadow-xs" : "px-2 py-2"}
             onClick={() => { setRegister(mode); setError(""); }}>
             {mode ? "Crear cuenta" : "Iniciar sesión"}
           </button>)}
-        </div>
+        </div>}
         <form key={String(register)} onSubmit={submit} className="mt-5 grid gap-4 text-sm">
           {register && <>
             <label className="grid gap-1.5 font-medium">Nombre<input className="auth-input" name="name" autoComplete="name" required minLength={2} maxLength={100}/></label>

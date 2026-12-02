@@ -43,16 +43,20 @@ def _session(user: dict) -> dict:
     return {"token": token, "user": public_user(user)}
 
 
-def register(name: str, company: str, email: str, password: str) -> dict:
+def create_manager(name: str, company: str, email: str, password: str) -> dict:
     salt = secrets.token_bytes(16)
     user = {
         "id": str(uuid4()), "name": name, "company": company, "email": email,
         "password_hash": f"{salt.hex()}:{_hash(password, salt).hex()}",
     }
     try:
-        return _session(storage.create_user(user))
+        return storage.create_user(user)
     except EmailTaken as exc:
         raise HTTPException(409, detail="Ya existe una cuenta con ese correo.") from exc
+
+
+def register(name: str, company: str, email: str, password: str) -> dict:
+    return _session(create_manager(name, company, email, password))
 
 
 def login(email: str, password: str) -> dict:
@@ -104,3 +108,13 @@ def get_current_user(credentials: Annotated[HTTPAuthorizationCredentials | None,
     if user is None:
         raise _unauthorized()
     return public_user(user)
+
+
+def is_admin(user_id: str) -> bool:
+    return user_id in {value.strip() for value in settings.ADMIN_USER_IDS.split(",") if value.strip()}
+
+
+def require_admin(user: Annotated[dict, Depends(get_current_user)]) -> dict:
+    if not is_admin(user["id"]):
+        raise HTTPException(403, detail="Esta cuenta no tiene acceso a administración.")
+    return user
