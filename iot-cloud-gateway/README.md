@@ -12,12 +12,14 @@ En Vercel, usa `iot-cloud-gateway` como directorio raíz y configura `NEXT_PUBLI
 
 ## Operación de Sedes y Altas y Permisos
 
-En **Operación de Sedes**, elige empresa, gerente y local. La ficha muestra su horario, plano, recibos e histórico, además del estado y la última lectura del gateway. En **Altas y Permisos**, crea gerentes y locales manualmente, revisa sus asignaciones y genera credenciales para el local seleccionado.
+En **Altas y Permisos**, la tabla reúne las empresas, los gerentes y sus locales. Usa **+ Nuevo Gerente / Empresa** para dar de alta una cuenta y **+ Asignar Local** o **+ Sede** para crear un local para ese gerente. Puedes abrir la ficha de cada local haciendo clic en su nombre. **Editar acceso** permite cambiar los datos del gerente o suspender su acceso a todos sus locales.
 
-El gateway físico usa `POST /api/gateways/ingest` con `Authorization: Bearer <credencial>`. El JSON incluye `site_id`, `virtual_timestamp` (inicio del cuarto de hora), `interval_minutes: 15` y `readings`. Cada lectura lleva `circuit_code` (ID del dispositivo), `active_kw_or_mw` y `unit` (`kW`, `MW` o `W`). Tras el primer envío, pulsa **Actualizar lecturas** y vincula cada dispositivo a su circuito. Una nueva credencial revoca la anterior.
+En **Operación de Sedes**, elige empresa, gerente y local. La ficha muestra el horario, el plano, los recibos, el histórico y la última lectura. Salaverry queda vinculada automáticamente. En otro local, pulsa **Vincular flujo de telemetría (Dataset base)**. El consumo estimado usa el 60 %, 80 % o 120 % del perfil base para los tamaños compacto, mediano o grande. El costo por hora usa la tarifa efectiva del último recibo del local o S/ 0.55 por kWh si falta esa información.
 
 ## Publicación automática desde el servidor
 
-En el backend, configura `IOT_HISTORICAL_SITE_IDS` con los UUID de las sedes autorizadas, separados por comas. Cada sede debe tener un histórico que incluya cortes del 16 al 30 de septiembre de 2026. El backend recorre estos cortes continuamente. Publica el último cuarto de hora completado en cada límite :00, :15, :30 y :45, con una marca de tiempo de operación actual. Si faltan lecturas para un corte, espera al siguiente sin generar lecturas artificiales. El estado persistido evita publicar dos veces el mismo corte al reiniciar el servidor.
+En Supabase, aplica los campos nuevos incluidos en `backend/sql/supabase_schema.sql` antes de desplegar. Carga en Salaverry el CSV con cortes del 16 al 30 de septiembre de 2026. Si hay varias sedes con «Salaverry» en el nombre, configura `IOT_BASE_SITE_ID` con el UUID de la sede base autorizada.
 
-El gateway físico tiene prioridad y se configura desde **Altas y Permisos**. Las sedes sin un gateway conectado o sin histórico autorizado aparecen como **Sin conexión**.
+Para preparar el flujo base en local, desde la raíz ejecuta `python pipelines/prepare_telemetry_base.py "ruta/al/histórico.csv"`. El archivo procesado queda en el almacenamiento privado.
+
+El servidor recorre esos cortes en bucle. Publica el último cuarto de hora completado a los minutos :00, :15, :30 y :45. Si falta un corte, espera al siguiente. El estado persistido evita duplicar cortes tras un reinicio.

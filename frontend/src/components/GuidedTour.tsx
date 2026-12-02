@@ -8,7 +8,7 @@ export function startZeiaTour() {
     {
       element: '[data-tour="bill-panel"]',
       popover: {
-        title: "1 · Efecto Mercado vs. Desperdicio",
+        title: "Factura y consumo",
         description:
           "Compara tu factura en soles contra el consumo real en MWh y descubre si subió por tarifa externa o por consumo evitable.",
       },
@@ -16,7 +16,7 @@ export function startZeiaTour() {
     {
       element: '[data-tour="opportunities"]',
       popover: {
-        title: "2 · Aprobación en 1 clic",
+        title: "Oportunidades de ahorro",
         description:
           "Cada recomendación muestra el ahorro mensual en soles. Puedes inspeccionar el piso responsable o aprobar la medida al instante.",
       },
@@ -24,25 +24,31 @@ export function startZeiaTour() {
     {
       element: '[data-tour="nav-infrastructure"]',
       popover: {
-        title: "3 · Edificio isométrico y mapa de calor",
+        title: "Infraestructura",
         description:
-          "Explora cada piso del plano, abre el zoom interactivo para ver nodos críticos en rojo y revisa qué pasa si apagas un circuito.",
+          "Explora los pisos, el plano y los circuitos de la sede seleccionada.",
       },
     },
     {
       element: '[data-tour="ask-agent"]',
       popover: {
-        title: "4 · Copiloto Ejecutivo IA",
+        title: "Preguntar a Zeia",
         description:
           "Pregunta en lenguaje natural sobre picos de demanda, consumo de madrugada o proyecciones (también con Ctrl+K).",
       },
     },
     {
+      element: '[data-tour="simulate-savings"]',
+      popover: {
+        title: "Simular ahorro",
+        description: "Proyecta el impacto de reducir el consumo en una sede o en varios locales.",
+      },
+    },
+    {
       element: '[data-tour="tools-menu"]',
       popover: {
-        title: "5 · Recibos, Planos, Histórico y Simulador",
-        description:
-          "Sube nuevos recibos PDF, planos CAD (.dwg/.dxf), históricos CSV o proyecta el ahorro de 1 a 300 locales.",
+        title: "Herramientas",
+        description: "Carga el recibo eléctrico de la sede o vuelve a abrir esta guía.",
       },
     },
   ];

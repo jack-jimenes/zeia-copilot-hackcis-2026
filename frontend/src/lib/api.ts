@@ -12,7 +12,6 @@ import type {
   PortfolioPayload,
   SimulationResult,
   SiteCatalog,
-  SiteHistoryResponse,
   ToolTraceStep,
   UploadInvoiceResponse,
   VoiceBriefingResponse,
@@ -110,10 +109,6 @@ export function postDemoLogin() {
 
 export function fetchMe(signal?: AbortSignal) {
   return request<{ user: ManagerUser }>("/api/auth/me", { signal });
-}
-
-export function deleteSite(siteId: string) {
-  return request<{ ok: boolean; deleted_site_id: string }>(`/api/sites/${encodeURIComponent(siteId)}`, { method: "DELETE" });
 }
 
 export async function fetchProtectedAsset(path: string, signal?: AbortSignal): Promise<Blob> {
@@ -300,13 +295,6 @@ export async function previewImageBlobUrl(blob: Blob, signal?: AbortSignal): Pro
     URL.revokeObjectURL(source);
     throw error;
   }
-}
-
-export function uploadSiteHistoryCsv(siteId: string, file: File, tc: number, signal?: AbortSignal): Promise<SiteHistoryResponse> {
-  const body = new FormData();
-  body.append("file", file);
-  body.append("tc", String(tc));
-  return request<SiteHistoryResponse>(`/api/sites/${encodeURIComponent(siteId)}/ingest-history`, { method: "POST", body, signal });
 }
 
 export function postToggleAction(body: {

@@ -101,13 +101,13 @@ Desde la raíz del repositorio, inicia la consola de administración en un puert
 python -m http.server 3001 --directory iot-cloud-gateway
 ```
 
-Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada mediante `ADMIN_USER_IDS`. La consola crea los gerentes y sus locales manualmente y emite credenciales de ingesta por local. El panel gerencial consulta el estado cada tres segundos mientras la pestaña está visible. [Configuración y API del gateway](iot-cloud-gateway/README.md)
+Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada mediante `ADMIN_USER_IDS`. La consola permite administrar gerentes y locales desde la tabla de **Altas y Permisos**. [Configuración de Administración y telemetría](iot-cloud-gateway/README.md)
 
 ### 5. Guía rápida para evaluadores
 
 1. Inicia el backend, el frontend y la consola. Desde administración crea un gerente y asígnale un local con el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf).
-2. En **Altas y Permisos**, genera la credencial IoT. Tras el primer envío del gateway, vincula los dispositivos al circuito correspondiente desde **Operación de Sedes**.
-3. Para publicar los datos de Salaverry desde el histórico, carga de forma privada el CSV y los recibos en su propio local y configura el [publicador de 15 minutos](iot-cloud-gateway/README.md#publicación-automática-desde-el-servidor) con el UUID del local.
+2. En **Operación de Sedes**, abre la ficha del local y pulsa **Vincular flujo de telemetría (Dataset base)**.
+3. Para publicar los datos de Salaverry, carga de forma privada el CSV y los recibos en su local. Consulta la [configuración del publicador de 15 minutos](iot-cloud-gateway/README.md#publicación-automática-desde-el-servidor).
 
 ### 6. Tests
 

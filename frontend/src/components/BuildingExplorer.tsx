@@ -28,7 +28,7 @@ function Consumption({ metrics, rate }: { metrics?: HistoryMetrics | null; rate:
   </dl>;
 }
 
-function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog }: Omit<ExplorerProps, "onArea" | "onUploadHistory"> & {
+function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog }: Omit<ExplorerProps, "onArea"> & {
   catalog: SiteCatalog;
 }) {
   const [selectedFloor, setSelectedFloor] = useState(data.floors[0].floor_number);
@@ -181,7 +181,6 @@ function FloorSection({ floors, selected, onSelect }: {
 type ExplorerProps = {
   data: DashboardPayload; areaId: string; onArea: (id: string) => void; onPlan: () => void;
   catalogRevision: number;
-  onUploadHistory?: () => void;
 };
 
 export function BuildingExplorer(props: ExplorerProps) {
@@ -192,7 +191,7 @@ export function BuildingExplorer(props: ExplorerProps) {
     : <LegacyBuildingExplorer key={`${props.data.site_id}/${props.data.selected_month}/${props.areaId}`} {...props}/>;
 }
 
-function CatalogExplorer({ data, catalogRevision, expectsCad, onUploadHistory, ...props }: ExplorerProps & { expectsCad: boolean }) {
+function CatalogExplorer({ data, catalogRevision, expectsCad, ...props }: ExplorerProps & { expectsCad: boolean }) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{ revision: number; attempt: number; catalog?: SiteCatalog; failed?: boolean }>();
   const current = state?.revision === catalogRevision && state.attempt === attempt ? state : undefined;
@@ -210,7 +209,7 @@ function CatalogExplorer({ data, catalogRevision, expectsCad, onUploadHistory, .
   if (!current) return <ZeiaLoading title={expectsCad ? "Cargando el plano de la sede…" : "Cargando la infraestructura…"}
     detail={expectsCad ? "La primera lectura de un plano CAD puede tardar unos segundos." : undefined}/>;
   const catalog = current.catalog;
-  if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data} onUploadHistory={onUploadHistory}/>;
+  if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data}/>;
   if (!catalog || expectsCad) return <section className="evidence-panel">
     <h2>Infraestructura</h2>
     <p role="alert">{current.failed ? "No pudimos cargar la infraestructura de esta sede." : "El catálogo todavía no incluye el plano de esta sede."}</p>

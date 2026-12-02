@@ -2,14 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Building2, FileUp, X } from "lucide-react";
-import { onboardSiteStream, uploadInvoicePdf, uploadSiteHistoryCsv } from "@/lib/api";
+import { onboardSiteStream, uploadInvoicePdf } from "@/lib/api";
 import type { DashboardPayload, OnboardProgress } from "@/lib/types";
 import { ZeiaLoading } from "./ZeiaLoading";
 
-export type UploadTab = "monthly" | "onboard" | "history";
+export type UploadTab = "monthly" | "onboard";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_CAD_BYTES = 25 * 1024 * 1024;
-const MAX_HISTORY_BYTES = 1024 * 1024 * 1024;
 
 interface PdfUploadModalProps {
   open: boolean;
@@ -40,7 +39,6 @@ export function PdfUploadModal({
   const [error, setError] = useState<string | null>(null);
   const [insight, setInsight] = useState<string | null>(null);
   const [progress, setProgress] = useState<OnboardProgress | null>(null);
-  const [historyFile, setHistoryFile] = useState<File | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
 
   // Estado formulario "+ Nueva sede"
@@ -59,7 +57,6 @@ export function PdfUploadModal({
       setError(null);
       setInsight(null);
       setProgress(null);
-      setHistoryFile(null);
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -131,30 +128,6 @@ export function PdfUploadModal({
     }
   }
 
-  async function handleHistorySubmit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!siteId || !historyFile || processing) return;
-    if (!/\.csv$/i.test(historyFile.name) || historyFile.size > MAX_HISTORY_BYTES) {
-      setError("Selecciona un archivo CSV de hasta 1 GB.");
-      return;
-    }
-    setProcessing(true);
-    setError(null);
-    const controller = new AbortController();
-    activeRequest.current = controller;
-    try {
-      const res = await uploadSiteHistoryCsv(siteId, historyFile, tc, controller.signal);
-      if (controller.signal.aborted) return;
-      setHistoryFile(null);
-      onSuccess(res.dashboard, res.message);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "No se pudo cargar el histórico.");
-    } finally {
-      activeRequest.current = null;
-      setProcessing(false);
-    }
-  }
-
   return (
     <dialog
       ref={dialogRef}
@@ -167,12 +140,9 @@ export function PdfUploadModal({
       <div className="border-b border-zinc-200 bg-white px-5 py-4 text-zinc-950">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h1 id="upload-modal-title" className="text-sm font-semibold">
-              Recibos, sedes e histórico
-            </h1>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              Registra una sede, actualiza su recibo o incorpora las lecturas de sus medidores.
-            </p>
+            <h2 id="upload-modal-title" className="text-sm font-semibold">
+              {tab === "monthly" ? "Cargar recibo eléctrico" : "Incorporar una sede"}
+            </h2>
           </div>
           <form method="dialog">
             <button
@@ -186,7 +156,7 @@ export function PdfUploadModal({
           </form>
         </div>
 
-        <div className="mt-3 flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
+        {!managedOnboarding && <div className="mt-3 flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
           <button
             type="button"
             disabled={!siteId || processing}
@@ -201,7 +171,7 @@ export function PdfUploadModal({
           >
             Recibo mensual
           </button>
-          {!managedOnboarding && <button
+          <button
             type="button"
             disabled={processing}
             onClick={() => {
@@ -219,21 +189,15 @@ export function PdfUploadModal({
             }`}
           >
             + Incorporar nueva sede
-          </button>}
-          {siteId && <button type="button" disabled={processing}
-            onClick={() => { setTab("history"); setError(null); setInsight(null); }}
-            className={`flex-1 rounded px-3 py-1.5 font-medium ${tab === "history" ? "bg-white text-zinc-950 shadow-2xs" : "text-zinc-500"}`}>
-            Cargar histórico
-          </button>}
-        </div>
+          </button>
+        </div>}
       </div>
 
       <div className="p-5">
         {processing &&
           <ZeiaLoading
-            title={tab === "history" ? "Procesando el histórico…" : tab === "onboard" ? "Preparando la nueva sede…" : "Procesando el recibo…"}
-            detail={tab === "history" ? "Estamos validando las lecturas y organizando los consumos."
-              : tab === "onboard" ? progress?.message : undefined}
+            title={tab === "onboard" ? "Preparando la nueva sede…" : "Procesando el recibo…"}
+            detail={tab === "onboard" ? progress?.message : undefined}
             progress={tab === "onboard" ? progress?.progress : undefined}/>
         }
         <div hidden={processing}>
@@ -285,19 +249,6 @@ export function PdfUploadModal({
             </div>
 
           </>
-        ) : tab === "history" && siteId ? (
-          <form className="space-y-4 text-sm" onSubmit={handleHistorySubmit}>
-            <label className="block rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-3">
-              <span className="font-medium">Lecturas históricas de la sede</span>
-              <span className="mt-1 block text-xs text-zinc-600">Adjunta el archivo CSV de lecturas de tus medidores. Tamaño máximo de 1 GB.</span>
-              <input className="mt-3 block w-full text-xs" type="file" accept=".csv,text/csv" required disabled={processing}
-                onChange={e => { setHistoryFile(e.target.files?.[0] ?? null); setError(null); }}/>
-            </label>
-            {historyFile && !processing && <p role="status" className="text-xs text-zinc-600">
-              El archivo está listo para validar las lecturas de los medidores.
-            </p>}
-            <button type="submit" className="primary-action" disabled={processing || !historyFile}>Cargar histórico</button>
-          </form>
         ) : progress?.progress === 100 ? null : (
           <form onSubmit={handleOnboardSubmit} className="space-y-3.5 text-xs">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

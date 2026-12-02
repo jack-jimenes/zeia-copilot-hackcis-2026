@@ -44,50 +44,114 @@ function options(select, entries, placeholder, preferred = select.value) {
   if (entries.some(([value]) => value === preferred)) select.value = preferred;
 }
 
-async function managers(preferred) {
+async function managers(preferred = $("managers").value, preferredSite = $("sites").value) {
   const { managers } = await query("/admin/managers");
   managerRows = managers;
   const company = managers.find(row => row.id === preferred)?.company ?? $("companies").value;
   const companies = [...new Set(managers.map(row => row.company))].sort((a, b) => a.localeCompare(b, "es"));
   options($("companies"), companies.map(name => [name, name]), "Sin empresas", company);
   $("known-companies").replaceChildren(...companies.map(name => new Option(name, name)));
-  await selectCompany(preferred);
+  renderAssignments();
+  await selectCompany(preferred, preferredSite);
 }
 
-async function selectCompany(preferred) {
+async function selectCompany(preferred, preferredSite) {
   const company = $("companies").value;
   options($("managers"), managerRows.filter(row => row.company === company).map(row => [row.id, row.name]), "Sin gerentes", preferred);
-  await listSites();
+  await listSites(preferredSite);
 }
 
 async function listSites(preferred) {
   const owner = $("managers").value;
   $("site-record").hidden = true;
-  $("open-site").disabled = !owner;
   show("context-empty", owner ? "Cargando locales…" : "Agrega un gerente para asignarle un local.");
   ++selectedGateway;
   sites = owner ? (await query(ownerPath())).sites : [];
   options($("sites"), sites.map(site => [site.site_id, site.name]), "Sin locales asignados", preferred);
-  renderAssignments();
   await selectSite();
 }
 
+function action(label, className, click) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.textContent = label;
+  button.addEventListener("click", click);
+  return button;
+}
+
+function openSite(owner) {
+  if (busy || !managerRows.length) return;
+  options($("new-site").elements.owner_id, managerRows.map(manager =>
+    [manager.id, manager.name + " · " + manager.company]), "Selecciona un gerente", owner);
+  $("site-dialog").showModal();
+  feedback("");
+}
+
+function openEdit(manager) {
+  if (busy) return;
+  const fields = $("edit-manager").elements;
+  for (const key of ["id", "company", "name", "email"]) fields[key].value = manager[key];
+  fields.access_enabled.value = String(manager.access_enabled !== false);
+  $("edit-dialog").showModal();
+  feedback("");
+}
+
+function goToOperation(manager, site) {
+  void run("Abriendo local…", async () => {
+    $("companies").value = manager.company;
+    showTab(tabs[0]);
+    await selectCompany(manager.id, site.site_id);
+    $("site-title").focus();
+  });
+}
+
 function renderAssignments() {
-  const manager = managerRows.find(item => item.id === $("managers").value);
   const rows = $("assignment-rows");
-  rows.replaceChildren(...sites.map(site => {
+  $("open-site").disabled = !managerRows.length;
+  rows.replaceChildren(...managerRows.map(manager => {
+    const assigned = manager.sites ?? [];
     const row = document.createElement("tr");
-    for (const content of [manager.company, manager.name, site.name]) {
-      const cell = document.createElement("td");
-      cell.textContent = content;
-      row.append(cell);
+    row.insertCell().textContent = manager.company;
+    const representative = row.insertCell();
+    representative.className = "manager-contact";
+    const name = document.createElement("strong");
+    name.textContent = manager.name;
+    const email = document.createElement("span");
+    email.textContent = manager.email;
+    representative.append(name, email);
+    if (manager.access_enabled === false) {
+      const suspended = document.createElement("span");
+      suspended.className = "state-chip";
+      suspended.dataset.state = "pending";
+      suspended.textContent = "Acceso suspendido";
+      representative.append(suspended);
     }
+    const locations = document.createElement("div");
+    locations.className = "site-chips";
+    for (const site of assigned) {
+      const chip = action(site.name, "site-chip", () => goToOperation(manager, site));
+      chip.setAttribute("aria-label", "Ir a Operación de " + site.name);
+      locations.append(chip);
+    }
+    locations.append(action("+ Sede", "table-action", () => openSite(manager.id)));
+    row.insertCell().append(locations);
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    if (assigned.length) {
+      const site = assigned.find(site => site.site_id === $("sites").value) ?? assigned[0];
+      const link = action("Ir a Operación →", "table-action", () => goToOperation(manager, site));
+      link.setAttribute("aria-label", "Ir a Operación de " + site.name);
+      actions.append(link);
+    }
+    actions.append(action("Editar acceso", "table-action", () => openEdit(manager)));
+    row.insertCell().append(actions);
     return row;
   }));
-  if (!sites.length) {
+  if (!managerRows.length) {
     const cell = rows.insertRow().insertCell();
-    cell.colSpan = 3;
-    cell.textContent = "Todavía no hay locales asignados a este gerente.";
+    cell.colSpan = 4;
+    cell.textContent = "Agrega un gerente y su empresa para asignarle un local.";
   }
 }
 
@@ -95,6 +159,7 @@ const localTime = new Intl.DateTimeFormat("es-PE", {
   timeZone: "America/Lima", dateStyle: "short", timeStyle: "short", hourCycle: "h23",
 });
 const localMonth = new Intl.DateTimeFormat("es-PE", { timeZone: "UTC", month: "short", year: "numeric" });
+const soles = new Intl.NumberFormat("es-PE", { style: "currency", currency: "PEN" });
 const monthList = months => months.map(month => localMonth.format(new Date(month + "-01T00:00:00Z"))).join(" · ");
 
 function renderDocuments({ plan_extension: extension, history_months: months, invoice_months: invoices }) {
@@ -128,9 +193,13 @@ function renderTelemetry(status) {
   const state = $("telemetry-state");
   state.dataset.connected = String(Boolean(status.is_live));
   const points = status.is_live ? status.matched_circuits ?? 0 : 0;
-  if (status.is_live) state.textContent = `Conectado · ${points} ${points === 1 ? "punto activo" : "puntos activos"}`;
-  else state.textContent = mins === null ? "Sin conexión" : "Sin señal reciente";
+  if (status.is_live) state.textContent = `Telemetría IoT activa · ${points} ${points === 1 ? "punto conectado" : "puntos conectados"}`;
+  else if (status.dataset_linked) state.textContent = mins === null ? "Flujo vinculado · esperando lecturas" : "Flujo vinculado · sin señal reciente";
+  else state.textContent = "Sin telemetría vinculada";
   $("telemetry-age").textContent = "Última lectura: " + (mins === null ? "pendiente" : `hace ${mins} min`);
+  $("link-telemetry").hidden = Boolean(status.dataset_linked || status.is_live);
+  show("telemetry-spend", status.is_live && Number.isFinite(status.estimated_hourly_pen)
+    ? `Costo estimado del corte · ${soles.format(status.estimated_hourly_pen)}/h` : "");
 }
 
 function renderPublishedDevices(status) {
@@ -170,7 +239,8 @@ async function refreshConnection({ includeSchedule = false } = {}) {
   $("telemetry-interval").textContent = `Intervalo de corte: ${gateway.interval_minutes ?? 15} min`;
   if (includeSchedule) renderSchedule(gateway.operating_hours);
   const entries = Object.entries(gateway.devices || {});
-  hasDeviceBindings = entries.length > 0 && (gateway.status.source !== "historical_gateway" || gateway.mode === "gateway");
+  hasDeviceBindings = entries.length > 0 && !gateway.status.dataset_linked &&
+    (gateway.status.source !== "historical_gateway" || gateway.mode === "gateway");
   const list = $("device-list");
   if (!hasDeviceBindings) {
     renderPublishedDevices(gateway.status);
@@ -212,15 +282,9 @@ async function refreshConnection({ includeSchedule = false } = {}) {
 
 async function selectSite() {
   ++selectedGateway;
-  $("credential").value = "";
-  $("connection-data").hidden = true;
   $("site-record").hidden = true;
   const site = sites.find(item => item.site_id === $("sites").value);
   const manager = managerRows.find(item => item.id === $("managers").value);
-  $("permission-owner").textContent = manager ? "Responsable: " + manager.name + " (" + manager.company + ")"
-    : "Selecciona un gerente para asignarle un local.";
-  $("permission-site").textContent = site ? "Local seleccionado: " + site.name : "Selecciona un local para generar su credencial de ingesta.";
-  $("issue-submit").disabled = !site;
   $("sites").disabled = !sites.length;
   if (!site || !manager) {
     show("context-empty", manager ? "Este gerente aún no tiene locales asignados." : "Agrega un gerente para asignarle un local.");
@@ -265,6 +329,7 @@ function showTab(active) {
     $(tab.getAttribute("aria-controls")).hidden = !selected;
   }
   if (active === tabs[0]) void pollTelemetry();
+  else renderAssignments();
 }
 for (const [index, tab] of tabs.entries()) {
   tab.addEventListener("click", () => showTab(tab));
@@ -367,7 +432,6 @@ form("login", "Validando acceso…", async fields => {
 $("logout").addEventListener("click", () => {
   if (busy) return;
   token = "";
-  $("credential").value = "";
   $("console").hidden = true;
   $("access").hidden = false;
   $("admin-header").hidden = true;
@@ -385,6 +449,11 @@ $("managers").addEventListener("change", () => void run("Buscando locales…", (
 $("companies").addEventListener("change", () => void run("Buscando gerentes…", () => selectCompany()));
 $("sites").addEventListener("change", () => void run("Abriendo local…", selectSite));
 $("refresh").addEventListener("click", () => void run("Buscando lecturas…", refreshConnection));
+$("link-telemetry").addEventListener("click", () => void run("Vinculando flujo…", async () => {
+  await query(sitePath() + "/telemetry", { method: "PUT" });
+  await refreshConnection();
+  return "Flujo de telemetría vinculado.";
+}));
 form("schedule-form", "Guardando horario…", async fields => {
   const opens_at = fields.get("opens_at");
   const closes_at = fields.get("closes_at");
@@ -394,44 +463,40 @@ form("schedule-form", "Guardando horario…", async fields => {
   return "Horario del local actualizado.";
 });
 form("new-site", "Leyendo recibo y plano…", async (fields, element) => {
+  const owner = fields.get("owner_id");
+  fields.delete("owner_id");
   if (!fields.get("plan_file").size) fields.delete("plan_file");
-  const result = await siteEvents(await request(ownerPath(), { method: "POST", body: fields }));
+  const result = await siteEvents(await request("/admin/managers/" + encodeURIComponent(owner) + "/sites", { method: "POST", body: fields }));
   element.reset();
   $("site-dialog").close();
-  await listSites(result.site.site_id);
+  await managers(owner, result.site.site_id);
   return "Local creado y asignado al gerente.";
 });
-for (const [button, dialog] of [["open-manager", "manager-dialog"], ["open-site", "site-dialog"]]) {
+form("edit-manager", "Guardando acceso…", async fields => {
+  const { id, access_enabled, ...manager } = Object.fromEntries(fields);
+  await query("/admin/managers/" + encodeURIComponent(id), json({ ...manager, access_enabled: access_enabled === "true" }, "PUT"));
+  $("edit-dialog").close();
+  await managers();
+  return access_enabled === "true" ? "Acceso actualizado." : "Acceso suspendido.";
+});
+$("open-manager").addEventListener("click", () => {
+  if (busy) return;
+  $("manager-dialog").showModal();
+  feedback("");
+});
+$("open-site").addEventListener("click", () => openSite($("managers").value));
+for (const dialog of ["manager-dialog", "site-dialog", "edit-dialog"]) {
   const modal = $(dialog);
-  $(button).addEventListener("click", () => {
-    if (busy) return;
-    if (dialog === "site-dialog") {
-      const manager = managerRows.find(item => item.id === $("managers").value);
-      if (!manager) return;
-      $("new-site-owner").textContent = "Asignado a " + manager.name + " (" + manager.company + ")";
-    }
-    modal.showModal();
-    feedback("");
-  });
   modal.querySelector("[data-close]").addEventListener("click", () => { if (!busy) modal.close(); });
   modal.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
 }
-form("issue", "Generando credencial…", async () => {
-  const gateway = await query(sitePath() + "/gateway", json({}));
-  $("credential").value = gateway.credential;
-  $("endpoint").value = apiOrigin + "/api/gateways/ingest";
-  $("site-id").value = $("sites").value;
-  $("connection-data").hidden = false;
-  await refreshConnection();
-  $("credential").select();
-});
-for (const [id, endpoint, message, result] of [
+for (const [id, path, message, result] of [
   ["invoice-form", "/invoices", "Leyendo recibo…", "Recibo guardado."],
   ["history-form", "/history", "Procesando el histórico del local…", "Histórico procesado."],
   ["plan-form", "/plan", "Leyendo el plano CAD…", "Plano CAD actualizado."],
 ]) {
   form(id, message, async (fields, element) => {
-    await query(sitePath() + endpoint, { method: "POST", body: fields });
+    await query(sitePath() + path, { method: "POST", body: fields });
     element.reset();
     await refreshConnection();
     return result;

@@ -347,7 +347,7 @@ export function BillVsUsageChart({
               </>
             )
           ) : (
-            "Carga un mes previo desde Herramientas para activar la alerta +30 %."
+            "Carga el recibo del mes anterior desde Herramientas para activar la alerta +30 %."
           )}
         </p>
       </div>
@@ -390,7 +390,7 @@ export function SpendCompositionChart({
           </div>
         </div>
         <p className="panel-footnote">
-          Carga un recibo o histórico de consumo desde Herramientas para
+          Carga un recibo eléctrico desde Herramientas para
           visualizar dónde se concentra el presupuesto.
         </p>
       </section>

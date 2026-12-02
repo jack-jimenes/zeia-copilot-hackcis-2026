@@ -18,6 +18,8 @@ from app.services.storage import OlderIotBlock, SiteNotFound, storage
 
 SECONDS_PER_BLOCK = 900
 INTERVAL = timedelta(seconds=SECONDS_PER_BLOCK)
+BASE_PARQUET_KEY = "datasets/telemetry-base.parquet"
+_SIZE_FACTORS = {"compacto": .60, "mediano": .80, "grande": 1.20}
 logger = logging.getLogger(__name__)
 
 
@@ -38,6 +40,90 @@ def source_cut(stamp: datetime) -> datetime:
     local = stamp.astimezone(LIMA).replace(tzinfo=None)
     offset = (local - historical_replay.START) // INTERVAL
     return historical_replay.START + (offset % historical_replay.BLOCKS) * INTERVAL
+
+
+def _is_salaverry(site: dict) -> bool:
+    base_id = settings.IOT_BASE_SITE_ID.strip()
+    return site["site_id"] == base_id if base_id else "salaverry" in site["name"].casefold()
+
+
+def uses_dataset(site: dict) -> bool:
+    return bool(site.get("telemetry_linked") or _is_salaverry(site))
+
+
+def _base_asset(base: dict | None) -> tuple[str, str, str, str]:
+    if base and (key := base.get("silver_parquet_path")):
+        digest = hashlib.sha256(json.dumps(base.get("history_summary", {}), sort_keys=True).encode()).hexdigest()
+        return base["owner_id"], base["site_id"], key, digest
+    return "", "", BASE_PARQUET_KEY, ""
+
+
+def _rate(owner: str, site_id: str) -> float:
+    invoices = storage.invoices(owner, site_id)
+    if invoices:
+        invoice = invoices[-1]["payload"]
+        energy = invoice.get("medidor_kwh", 0) or 0
+        total = (invoice.get("total_pen", 0) or 0) + (invoice.get("total_usd", 0) or 0) * settings.DEFAULT_EXCHANGE_RATE_PEN
+        if energy > 0 and total > 0:
+            return total / energy
+    return .55
+
+
+def _scaled_points(floors: list, factor: float, demand: float, numbers: dict[str, int]) -> list[dict]:
+    readings = []
+    for floor in floors:
+        for reading in floor["readings"]:
+            number = numbers[reading["normalized_code"]]
+            readings.append({
+                "circuit_code": f"Punto {number:02d}", "normalized_code": f"basepunto{number:02d}",
+                "friendly_name": f"Punto del flujo {number:02d}", "active_kw": round(reading["active_kw"] * factor, 4),
+                "reactive_kvar": None, "included_in_total": reading["included_in_total"],
+            })
+    readings.sort(key=lambda point: point["normalized_code"])
+    return [{"floor_number": 0, "demand_kw": demand, "readings": readings}]
+
+
+def publish_datasets(now: datetime, *, selected: dict | None = None) -> None:
+    stamp = boundary(now) - INTERVAL
+    candidates = storage.dataset_sites()
+    if settings.IOT_BASE_SITE_ID.strip():
+        known = storage.telemetry_sites(frozenset({settings.IOT_BASE_SITE_ID.strip()}))
+        candidates = [*candidates, *(row for row in known if row["site_id"] not in {s["site_id"] for s in candidates})]
+    destinations = [row for row in ([selected] if selected else candidates) if uses_dataset(row)]
+    waiting = [row for row in destinations if not row.get("telemetry_observed_at")
+               or datetime.fromisoformat(row["telemetry_observed_at"]) < stamp]
+    if not waiting:
+        return
+    bases = [row for row in candidates if _is_salaverry(row)]
+    base = bases[0] if len(bases) == 1 else None
+    source = _base_asset(base)
+    try:
+        floors, demand, count, numbers = historical_replay.dataset_cut(*source, source_cut(stamp))
+    except FileNotFoundError:
+        return
+    if demand is None:
+        return
+    local = stamp.astimezone(LIMA)
+    for site in waiting:
+        try:
+            owner, site_id = site["owner_id"], site["site_id"]
+            is_base = base is not None and site_id == base["site_id"]
+            factor = 1 if is_base else _SIZE_FACTORS.get(site["archetype"], .80)
+            power = round(demand * factor, 4)
+            previous = site.get("telemetry_snapshot") or {}
+            snapshot = {
+                "source": "historical_gateway" if is_base else "base_gateway",
+                "last_virtual_ts": local.isoformat(), "matched_circuits": count, "demand_kw": power,
+                "blocks_received": previous.get("blocks_received", 0) + 1,
+                "records_processed": previous.get("records_processed", 0) + count,
+                "latest_readings": floors if is_base else _scaled_points(floors, factor, power, numbers),
+                "estimated_hourly_pen": round(power * _rate(owner, site_id), 2), "active_alerts": [],
+            }
+            storage.publish_dataset(owner, site_id, local, snapshot)
+        except SiteNotFound:
+            continue
+        except Exception:
+            logger.exception("No se pudo publicar el corte del flujo base para una sede.")
 
 
 def _publish(site: dict, stamp: datetime) -> None:
@@ -81,7 +167,10 @@ def publish_tick(site_ids: frozenset[str], now: datetime) -> None:
 async def run(site_ids: frozenset[str]) -> None:
     while True:
         try:
-            await run_in_threadpool(publish_tick, site_ids, datetime.now(timezone.utc))
+            now = datetime.now(timezone.utc)
+            if site_ids:
+                await run_in_threadpool(publish_tick, site_ids, now)
+            await run_in_threadpool(publish_datasets, now)
         except Exception:
             logger.exception("No se pudo consultar la lista de sedes para la telemetría.")
         now = datetime.now(timezone.utc)

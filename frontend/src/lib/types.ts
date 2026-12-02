@@ -327,7 +327,9 @@ export interface IotFloorReading {
 }
 
 export interface IotStatus {
-  source?: "historical_replay" | "historical_gateway" | "simulated_gateway" | "gateway";
+  source?: "historical_replay" | "historical_gateway" | "base_gateway" | "simulated_gateway" | "gateway";
+  dataset_linked?: boolean;
+  estimated_hourly_pen?: number;
   replay_as_of?: string;
   replay_finished?: boolean;
   replay_paused?: boolean;
@@ -496,12 +498,6 @@ export interface SiteUnifilar {
 export interface OnboardProgress {
   progress: number;
   message: string;
-}
-
-export interface SiteHistoryResponse {
-  ok: boolean;
-  message: string;
-  dashboard: DashboardPayload;
 }
 
 export interface SimulationResult {

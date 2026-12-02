@@ -8,12 +8,11 @@ import {
   GitBranch,
   Send,
   SlidersHorizontal,
-  Sparkles,
   X,
 } from "lucide-react";
 import { streamAgentChat } from "@/lib/api";
 import type { ToolTraceStep } from "@/lib/types";
-import { ZeiaLoading } from "./ZeiaLoading";
+import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
 
 interface LinearAgentDrawerProps {
   open: boolean;
@@ -188,7 +187,7 @@ export function LinearAgentDrawer({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
-      setTimeout(() => inputRef.current?.focus(), 40);
+      inputRef.current?.focus();
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -279,14 +278,14 @@ export function LinearAgentDrawer({
       onClose={() => onClose()}
       className="linear-drawer bg-white p-0 text-zinc-950 shadow-2xl"
     >
-      <div className="flex h-[100svh] flex-col bg-white">
+      <div className="flex h-full flex-col bg-white">
         {/* Header estilo Linear */}
         <div className="shrink-0 border-b border-zinc-200 px-5 py-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-zinc-950 text-white">
-                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
-              </div>
+              <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-[#e5efde]">
+                <ZeiaAvatar decorative/>
+              </span>
               <span className="text-sm font-semibold tracking-tight text-zinc-950">
                 Zeia Copiloto Ejecutivo
               </span>
@@ -296,7 +295,7 @@ export function LinearAgentDrawer({
               type="button"
               onClick={onClose}
               aria-label="Cerrar copiloto"
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-50 hover:text-zinc-950"
+              className="inline-flex min-h-10 items-center gap-1 rounded-md px-2 text-xs font-medium text-zinc-600 transition hover:bg-[#edf3eb] hover:text-[#185640]"
             >
               <span>Esc</span>
               <X className="h-3.5 w-3.5" />
@@ -400,15 +399,16 @@ export function LinearAgentDrawer({
             <input
               ref={inputRef}
               type="text"
+              aria-label="Pregunta para Zeia"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Consulta por áreas, pisos, horas o recibos..."
-              className="flex-1 rounded-md border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-[#0052CC] focus:outline-none"
+              placeholder="Escribe tu pregunta…"
+              className="min-h-11 min-w-0 flex-1 rounded-md border border-[#cbd8ce] bg-white px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-500 focus:border-[#278461] sm:text-sm"
             />
             <button
               type="submit"
               disabled={loading || !question.trim()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-[#185640] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#114533] disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>Enviar</span>

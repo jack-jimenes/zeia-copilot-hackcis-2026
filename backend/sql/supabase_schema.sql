@@ -82,6 +82,9 @@ alter table public.sites add column if not exists history_summary jsonb not null
 alter table public.sites add column if not exists history_write_id uuid;
 alter table public.sites add column if not exists history_write_until timestamptz;
 alter table public.sites add column if not exists cad_review_assignments jsonb not null default '{}'::jsonb;
+alter table public.sites add column if not exists telemetry_linked boolean not null default false;
+alter table public.sites add column if not exists telemetry_observed_at timestamptz;
+alter table public.sites add column if not exists telemetry_snapshot jsonb;
 alter table public.site_floors add column if not exists floor_number integer check (floor_number between 1 and 8);
 alter table public.site_floors add column if not exists image_storage_path text;
 alter table public.site_floors add column if not exists metrics jsonb not null default '{}'::jsonb;
@@ -91,6 +94,7 @@ alter table public.circuit_catalog add column if not exists normalized_code text
 alter table public.circuit_catalog add column if not exists equipment_type text;
 alter table public.circuit_catalog add column if not exists parent_code text;
 alter table public.users add column if not exists is_demo boolean not null default false;
+alter table public.users add column if not exists access_enabled boolean not null default true;
 create unique index if not exists users_single_demo_idx on public.users (is_demo) where is_demo;
 
 -- El JWT de la aplicación se valida en FastAPI. Solo su rol de servidor usa la Data API.

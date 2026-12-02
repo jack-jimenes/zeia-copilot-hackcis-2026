@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertCircle, AudioLines, Building2, CalendarDays, ChartNoAxesColumnIncreasing, HelpCircle, Layers3, MessageCircle, Square, Volume2 } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AlertCircle, AudioLines, Building2, CalendarDays, ChevronDown, Square, Volume2 } from "lucide-react";
 import {
-  deleteSite,
   fetchDashboard,
   fetchIotStatus,
   fetchMe,
   fetchPortfolio,
   fetchProtectedAsset,
+  formatPEN,
   getAuthSnapshot,
   parseAuthSession,
   postSimulate,
@@ -33,7 +33,7 @@ import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
 import { startZeiaTour } from "@/components/GuidedTour";
 import { ManagerAuthGate } from "@/components/ManagerAuthGate";
-import { ZeiaLoading } from "@/components/ZeiaLoading";
+import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
 
 const tc = 3.75;
 const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -53,7 +53,8 @@ function monitorLabel(status?: IotStatus) {
     return `${status.replay_paused ? "Reproducción en pausa" : "Reproducción histórica"} · Datos hasta ${replayTime.format(new Date(status.replay_as_of))}`;
   }
   if (status?.is_live && status.last_virtual_ts) {
-    const source = status.source === "historical_gateway" ? "Telemetría de fuente histórica"
+    const source = status.source === "base_gateway" ? "Telemetría estimada del flujo base"
+      : status.source === "historical_gateway" ? "Telemetría de fuente histórica"
       : status.source === "simulated_gateway" ? "Gateway simulado" : "Monitoreo en vivo";
     return `${source} · Corte ${corteTime.format(new Date(status.last_virtual_ts))}`;
   }
@@ -64,7 +65,6 @@ export default function HomePage() {
   const snapshot = useSyncExternalStore(subscribeToAuth, getAuthSnapshot, () => undefined);
   const session = parseAuthSession(snapshot ?? null);
   const token = session?.token;
-  const isDemo = Boolean(session?.is_demo);
   const [verification, setVerification] = useState<{ token: string; attempt: number; user?: ManagerUser; error?: string }>();
   const [authRetry, setAuthRetry] = useState(0);
   useEffect(() => {
@@ -90,7 +90,34 @@ export default function HomePage() {
       <button onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
     </main>;
   }
-  return <ManagerConsole key={token} user={verification.user} isDemo={isDemo} />;
+  return <ManagerConsole key={token} user={verification.user} />;
+}
+
+function HeaderMenu({ label, kind, children }: { label: ReactNode; kind: "profile" | "tools"; children: ReactNode }) {
+  const trigger = useRef<HTMLElement>(null);
+  return <details
+    className={`header-menu ${kind}-menu`}
+    data-tour={kind === "tools" ? "tools-menu" : undefined}
+    onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+    }}
+    onKeyDown={event => {
+      if (event.key !== "Escape" || !event.currentTarget.open) return;
+      event.preventDefault();
+      event.currentTarget.open = false;
+      trigger.current?.focus();
+    }}
+  >
+    <summary ref={trigger}>{label}<ChevronDown size={15} aria-hidden="true"/></summary>
+    <div className="header-menu-options" onClickCapture={event => {
+      if (!(event.target instanceof Element) || !event.target.closest("button")) return;
+      const menu = event.currentTarget.parentElement;
+      if (menu instanceof HTMLDetailsElement) menu.open = false;
+      trigger.current?.focus();
+    }}>
+      {children}
+    </div>
+  </details>;
 }
 
 function releaseAudio(audio: HTMLAudioElement | null, objectUrl: string | null) {
@@ -103,7 +130,7 @@ function releaseAudio(audio: HTMLAudioElement | null, objectUrl: string | null) 
   if (objectUrl) URL.revokeObjectURL(objectUrl);
 }
 
-function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: boolean }) {
+function ManagerConsole({ user }: { user: ManagerUser }) {
   const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
   const [siteId, setSiteId] = useState<string>();
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
@@ -143,8 +170,6 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
   const [unifilarOpen, setUnifilarOpen] = useState(false);
   const [businessCaseOpen, setBusinessCaseOpen] = useState(false);
   const [bannerInsight, setBannerInsight] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [operationError, setOperationError] = useState<string | null>(null);
   const dashboardRequest = JSON.stringify([siteId, selectedMonth, retry, contextRevision]);
   const currentDashboard = dashboardResult?.request === dashboardRequest ? dashboardResult : undefined;
   const pending = !currentDashboard;
@@ -400,7 +425,6 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
     setBusinessCaseOpen(false);
     stopVoice();
     setBannerInsight(null);
-    setOperationError(null);
   }
 
   function updateApproval(site: string, actionId: string, approved: boolean) {
@@ -411,29 +435,13 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
     } : current);
   }
 
-  async function removeSite() {
-    if (!activeSiteId || deleting || !window.confirm("¿Eliminar esta sede, sus recibos, el plano y sus aprobaciones?")) return;
-    setDeleting(true);
-    setOperationError(null);
-    try {
-      await deleteSite(activeSiteId);
-      stopVoice();
-      setUnifilarOpen(false);
-      setAgentDrawerOpen(false);
-      setDashboard(null);
-      setSiteId(undefined);
-      setSelectedMonth(undefined);
-      setActiveView("overview");
-      setExtra(null);
-      setBannerInsight(null);
-      setRetry(value => value + 1);
-    } catch (cause) {
-      setOperationError(cause instanceof Error ? cause.message : "No se pudo eliminar la sede.");
-    } finally {
-      setDeleting(false);
-    }
+  function openSimulator() {
+    setActiveView("overview");
+    setExtra("simulator");
   }
 
+  const status = dashboard.iot_status;
+  const liveCost = status?.is_live ? status.estimated_hourly_pen : undefined;
   const voiceLabel = voiceLoading ? "Preparando resumen" : isSpeaking ? "Detener lectura" : "Escuchar resumen";
   const uploadModal = <PdfUploadModal
     open={uploadOpen}
@@ -465,16 +473,16 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
   return (
     <div className="energy-app">
       <header className="report-header"><div className="header-inner">
-        <div className="wordmark"><span><AudioLines size={25} /></span>zeia</div>
-        {!dashboard.empty_state && <nav aria-label="Navegación principal">
-          <button aria-current={activeView === "overview" ? "page" : undefined} onClick={() => {setActiveView("overview"); setExtra(null)}}><ChartNoAxesColumnIncreasing size={17}/>Gasto y oportunidades</button>
-          <button data-tour="nav-infrastructure" aria-current={activeView === "infrastructure" ? "page" : undefined} onClick={() => {setActiveView("infrastructure"); setExtra(null)}}><Layers3 size={17}/>Infraestructura</button>
-        </nav>}
-        {!dashboard.empty_state && <button data-tour="ask-agent" className="ask-agent" onClick={() => setAgentDrawerOpen(true)} disabled={Boolean(pending)}><MessageCircle size={16}/>Preguntar a Zeia</button>}
-        <div className="manager-account">
-          <div><strong>{user.name}</strong><small>{user.company}</small></div>
+        <div className="wordmark"><span><AudioLines size={25} aria-hidden="true"/></span>zeia</div>
+        {!dashboard.empty_state && <div className="header-navigation">
+          <nav aria-label="Navegación principal">
+            <button type="button" aria-current={activeView === "overview" ? "page" : undefined} onClick={() => {setActiveView("overview"); setExtra(null)}}>Gasto y oportunidades</button>
+            <button type="button" data-tour="nav-infrastructure" aria-current={activeView === "infrastructure" ? "page" : undefined} onClick={() => {setActiveView("infrastructure"); setExtra(null)}}>Infraestructura</button>
+          </nav>
+        </div>}
+        <HeaderMenu kind="profile" label={<span className="manager-identity"><strong>{user.name}</strong><small>{user.company}</small></span>}>
           <button type="button" onClick={() => saveAuthSession(null)}>Cerrar sesión</button>
-        </div>
+        </HeaderMenu>
       </div></header>
       {pending ? <main className="report-main">
         <ZeiaLoading title="Cargando la sede y el período…"/>
@@ -490,74 +498,61 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
         </section>
       </main> : <>
       <main className="report-main">
-        <div className="context-row">
-          <label className="context-control"><Building2 size={16}/><span className="sr-only">Sede</span><select aria-label="Sede" value={extra === "portfolio" ? "portfolio" : activeSiteId} onChange={e => {
-            if (e.target.value === "portfolio") {setActiveView("overview"); setExtra("portfolio");}
-            else {setExtra(null); changeContext(e.target.value, selectedMonth);}
-          }}>
-            <option value="portfolio">Comparar sedes</option>
-            {dashboard.available_sites.map(site => <option key={site.site_id} value={site.site_id}>{site.name}{site.is_simulated ? " · Proyección" : ""}</option>)}
-          </select></label>
-          <label className="context-control"><CalendarDays size={16}/><span className="sr-only">Período</span><select aria-label="Período" value={dashboard.selected_month} onChange={e => changeContext(dashboard.site_id,e.target.value)}>
-            {dashboard.active_months.map(m => <option key={m.ym} value={m.ym}>{m.label}</option>)}
-          </select></label>
-          <div className="context-actions">
-          <button type="button" className="tour-button" onClick={() => startZeiaTour()} title="Ver guía rápida">
-            <HelpCircle size={16} aria-hidden="true"/>Guía rápida
-          </button>
-          <button type="button" className="listen-button" title={voiceLabel} aria-label={voiceLabel}
-            disabled={voiceLoading || Boolean(pending) || tc !== dashboard.exchange_rate} onClick={handleToggleVoice}>
-            {isSpeaking ? <Square size={16}/> : <Volume2 size={19}/>}
-          </button>
-          <details className="tools-menu" data-tour="tools-menu"><summary>Herramientas</summary><div onClick={e => {
-            if (e.target instanceof HTMLButtonElement) e.currentTarget.closest("details")?.removeAttribute("open");
-          }}>
-            <button disabled={Boolean(pending)} onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo</button>
-            <button disabled={Boolean(pending)} onClick={() => {setUploadTab("history"); setUploadOpen(true)}}>Cargar histórico</button>
-            {!dashboard.managed_onboarding && <button onClick={() => {setUploadTab("onboard"); setUploadOpen(true)}}>Incorporar sede</button>}
-            <button onClick={() => {setActiveView("overview"); setExtra("simulator")}}>Simular ahorro</button>
-            <button
-              className={isDemo ? "text-zinc-400 cursor-not-allowed" : "text-rose-700"}
-              onClick={removeSite}
-              disabled={isDemo || deleting || Boolean(pending)}
-            >
-              {isDemo ? "Sede demo protegida" : "Eliminar sede actual"}
-            </button>
-          </div></details>
+        <div className="section-header">
+          <div className="section-heading">
+            <h1>{activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
+            <span className="connection-badge" data-live={Boolean(status?.is_live)} role="status" title={monitorLabel(status)}>
+              <span aria-hidden="true"/>{status?.is_live ? "En vivo" : "Esperando medidores"}
+            </span>
+          </div>
+          <div className="context-actions" role="group" aria-label="Filtros y herramientas">
+            <label className="context-control">
+              <Building2 size={16} aria-hidden="true"/><span className="sr-only">Sede</span>
+              <select value={extra === "portfolio" ? "portfolio" : activeSiteId} onChange={event => {
+                const next = event.target.value;
+                if (next === "portfolio") {setActiveView("overview"); setExtra("portfolio");}
+                else {setExtra(null); changeContext(next, selectedMonth);}
+              }}>
+                <option value="portfolio">Comparar sedes</option>
+                {dashboard.available_sites.map(site => <option key={site.site_id} value={site.site_id}>{site.name}{site.is_simulated ? " · Proyección" : ""}</option>)}
+              </select>
+              <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
+            </label>
+            <label className="context-control">
+              <CalendarDays size={16} aria-hidden="true"/><span className="sr-only">Mes</span>
+              <select value={dashboard.selected_month} onChange={event => changeContext(dashboard.site_id, event.target.value)}>
+                {dashboard.active_months.map(month => <option key={month.ym} value={month.ym}>{month.label}</option>)}
+              </select>
+              <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
+            </label>
+            <button type="button" className="simulate-button" data-tour="simulate-savings" onClick={openSimulator}>Simular ahorro</button>
+            <HeaderMenu kind="tools" label="Herramientas">
+              <button type="button" onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo eléctrico</button>
+              <button type="button" onClick={() => startZeiaTour()}>Guía rápida</button>
+            </HeaderMenu>
           </div>
         </div>
         {bannerInsight && <p role="status" className="status-note">{bannerInsight}</p>}
-        {operationError && <p role="alert" className="status-note">{operationError}</p>}
-        <section className="mt-4" aria-label="Monitoreo de la sede">
-          <p className="flex items-center gap-2 text-sm text-[#315846]" aria-live="polite">
-            <span aria-hidden="true" className={`size-2 rounded-full ${dashboard.iot_status?.is_live ? "bg-emerald-600" : "bg-zinc-400"}`}/>
-            {monitorLabel(dashboard.iot_status)}
-            {(dashboard.iot_status?.is_live || dashboard.iot_status?.replay_finished) && dashboard.iot_status.demand_kw != null && <>
-              <span aria-hidden="true">·</span>
-              <strong>{dashboard.iot_status.demand_kw.toLocaleString("es-PE", { maximumFractionDigits: 1 })} kW</strong>
-            </>}
-          </p>
-          {Boolean(dashboard.iot_status?.active_alerts.length) && <ul className="mt-3 space-y-2">
-            {dashboard.iot_status?.active_alerts.map(alert => <li key={alert.kind} className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
-              <strong>{alert.title}</strong>
-              <p className="mt-1">{alert.message}</p>
-            </li>)}
-          </ul>}
-        </section>
+        <div className="section-support">
+          {liveCost != null
+            ? <p><strong>{formatPEN(liveCost)}/h estimados</strong> · {status?.source === "base_gateway" ? "Flujo base" : "Último corte"}</p>
+            : !status?.is_live && <p>{dashboard.data_status}</p>}
+          <button type="button" className="listen-button" disabled={voiceLoading || tc !== dashboard.exchange_rate} onClick={handleToggleVoice}>
+            {isSpeaking ? <Square size={14} aria-hidden="true"/> : <Volume2 size={17} aria-hidden="true"/>}
+            {voiceLabel}
+          </button>
+        </div>
+        {Boolean(status?.active_alerts.length) && <ul className="mb-4 space-y-2" aria-label="Alertas de consumo">
+          {status?.active_alerts.map(alert => <li key={alert.kind} className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
+            <strong>{alert.title}</strong>
+            <p className="mt-1">{alert.message}</p>
+          </li>)}
+        </ul>}
         {voiceLoading ? <ZeiaLoading layout="inline" title="Preparando el resumen de voz…"/> :
           (voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
-          <div className="report-title"><h1>{activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
-            <p>{extra === "portfolio" ? "Comparación de locales" : dashboard.site.branch} · {dashboard.current_kpis.label}</p>
-          </div>
-          {!extra && <p className="status-note">{dashboard.data_status} · {dashboard.iot_status?.is_live
-            ? "La demanda en vivo corresponde al último corte. Las oportunidades de ahorro son estimaciones."
-            : dashboard.historical_metrics
-            ? "Las lecturas del período aparecen en Infraestructura. Las oportunidades de ahorro siguen siendo estimaciones."
-            : "Las estimaciones por área usan un perfil de referencia."}</p>}
           {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}/>}
           {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId}
-            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry}
-            onUploadHistory={() => { setUploadTab("history"); setUploadOpen(true); }}/>}
+            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry}/>}
           {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
           {extra === "portfolio" && <PortfolioView portfolio={portfolio?.data ?? null} error={portfolio?.error}
             onRetry={() => setPortfolioAttempt(value => value + 1)}
@@ -593,15 +588,14 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
         siteId={dashboard.site_id}
         siteName={dashboard.site.branch}
         selectedMonth={dashboard.selected_month}
-        monthLabel={dashboard.current_kpis.label}
+        monthLabel={dashboard.active_months.find(month => month.ym === dashboard.selected_month)?.label ?? dashboard.current_kpis.label}
         onNavigateInfrastructure={() => {
           setAgentDrawerOpen(false);
           inspect("iluminacion");
         }}
         onNavigateSimulator={() => {
           setAgentDrawerOpen(false);
-          setActiveView("overview");
-          setExtra("simulator");
+          openSimulator();
         }}
       />
 
@@ -624,6 +618,18 @@ function ManagerConsole({ user, isDemo = false }: { user: ManagerUser; isDemo?: 
         onClose={() => setBusinessCaseOpen(false)}
       />
       </>}
+      {!dashboard.empty_state && <button
+        type="button"
+        data-tour="ask-agent"
+        className="ask-agent fixed z-50"
+        aria-haspopup="dialog"
+        aria-expanded={agentDrawerOpen}
+        disabled={pending}
+        onClick={() => setAgentDrawerOpen(true)}
+      >
+        <span className="ask-agent-avatar"><ZeiaAvatar decorative/></span>
+        <span className="ask-agent-label">Preguntar a Zeia</span>
+      </button>}
       {uploadModal}
     </div>
   );

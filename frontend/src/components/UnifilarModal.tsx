@@ -262,8 +262,7 @@ export function UnifilarModal({
                   </text>
                 </svg>
                 <p className="text-[11px] text-zinc-500">
-                  Si deseas adjuntar un plano propio en imagen o PDF para otra sede, usa el botón{" "}
-                  <strong>Incorporar sede</strong> en el menú Herramientas.
+                  El plano se administra desde la ficha de la sede.
                 </p>
               </div>
             )}

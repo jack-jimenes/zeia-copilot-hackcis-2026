@@ -66,6 +66,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "client", None)
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", "")
     monkeypatch.setattr(settings, "IOT_HISTORICAL_SITE_IDS", "")
+    monkeypatch.setattr(settings, "IOT_BASE_SITE_ID", "")
     monkeypatch.setattr(settings, "FLOORPLAN_IMAGE_MODE", "auto")
     for key in ("GEMINI_API_KEY", "SOL_API_KEY", "SOL_AI_API_KEY"):
         monkeypatch.setattr(settings, key, "")
@@ -1096,7 +1097,9 @@ def test_iot_normalizes_codes_units_and_isolates_owners(client, manager):
     assert data["floors"][2]["data_status"] == "PROYECCIÓN · POR VALIDAR"
 
 
-def test_admin_gateway_registers_then_binds_with_site_scoped_credential(client, manager, monkeypatch):
+def test_admin_registers_managers_and_binds_existing_gateway(client, manager, monkeypatch):
+    from app.services import gateways
+
     admin, old_headers = register(client, "admin@example.test")
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
     credentials = {"email": "admin@example.test", "password": PASSWORD}
@@ -1124,13 +1127,18 @@ def test_admin_gateway_registers_then_binds_with_site_scoped_credential(client, 
     assert creation.status_code == 200, creation.text
     events = [json.loads(line[6:]) for line in creation.text.splitlines() if line.startswith("data: ")]
     site = events[-1]["result"]["site"]["site_id"]
+    directory = client.get("/api/admin/managers", headers=headers).json()["managers"]
+    assert next(row["sites"] for row in directory if row["id"] == owner) == [{"site_id": site, "name": "Local manual"}]
+    assert all(row["id"] != admin["user"]["id"] for row in directory)
     assert client.get("/api/dashboard", headers=manager[1], params={"site_id": site}).status_code == 404
     login = client.post("/api/auth/login", json={"email": "nuevo@example.test", "password": PASSWORD}).json()
     new_headers = {"Authorization": f"Bearer {login['token']}"}
     assert dashboard(client, (login, new_headers), site)["site_id"] == site
+    assert client.delete(f"/api/sites/{site}", headers=new_headers).status_code == 403
     assert client.post("/api/auth/register", json=registration("registro-publico@example.test")).status_code == 403
     url = f"/api/admin/managers/{owner}/sites/{site}/gateway"
-    key = client.post(url, headers=headers, json={"simulated": True}).json()["credential"]
+    assert client.post(url, headers=headers, json={}).status_code == 405
+    key = gateways.issue(owner, site, "simulated_gateway")["credential"]
     credentials = {"Authorization": f"Bearer {key}"}
     ingest = "/api/gateways/ingest"
     payload = iot_block(site, "2026-09-16T00:00:00-05:00", [reading("iot-luces", 30)])
@@ -1142,8 +1150,63 @@ def test_admin_gateway_registers_then_binds_with_site_scoped_credential(client, 
     status = client.post(ingest, headers=credentials, json=payload).json()
     assert status["accepted"] and status["source"] == "simulated_gateway" and status["demand_kw"] == 30
     assert not client.post(ingest, headers=credentials, json=payload).json()["accepted"]
-    assert client.post(url, headers=headers, json={}).status_code == 200
+    gateways.issue(owner, site, "gateway")
     assert client.post(ingest, headers=credentials, json=payload).status_code == 401
+
+    access = f"/api/admin/managers/{owner}"
+    profile = {"email": "nuevo@example.test", "name": "Gerente actualizado", "company": "Empresa actualizada"}
+    assert client.put(access, headers=new_headers, json={**profile, "access_enabled": False}).status_code == 403
+    assert client.put(access, headers=headers, json={**profile, "access_enabled": False}).json()["access_enabled"] is False
+    assert client.get("/api/auth/me", headers=new_headers).status_code == 401
+    assert client.post("/api/auth/login", json={"email": profile["email"], "password": PASSWORD}).status_code == 401
+    assert client.put(access, headers=headers, json={**profile, "access_enabled": True}).json()["company"] == profile["company"]
+    assert client.post("/api/auth/login", json={"email": profile["email"], "password": PASSWORD}).status_code == 200
+
+
+def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monkeypatch):
+    from app.services import historical_replay, telemetry_publisher
+    from app.services.history_ingest import process_history_csv
+
+    admin, _ = register(client, "dataset-admin@example.test")
+    salaverry = onboard(client, manager[1], with_plan=False, name="Salaverry")["site_id"]
+    site = onboard(client, manager[1], with_plan=False, name="Sede vinculada")["site_id"]
+    other = onboard(client, manager[1], with_plan=False, name="Sede sin vincular")["site_id"]
+    owner = manager[0]["user"]["id"]
+    monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    headers = {"Authorization": "Bearer " + client.post("/api/admin/login", json={
+        "email": "dataset-admin@example.test", "password": PASSWORD,
+    }).json()["token"]}
+    url = f"/api/admin/managers/{owner}/sites/{site}/telemetry"
+    current = telemetry_publisher.boundary(datetime.now(timezone.utc))
+    csv_file = (
+        "timestamp,Punto de Medicion,kW,kVAr,Consumo de energía activa hacia adelante\n"
+        "2026-09-16 00:00:00,Llave general TG-TR1,90,0,100\n"
+        "2026-09-16 00:15:00,Llave general TG-TR1,60,0,122.5\n"
+    )
+    _, parquet, _, _ = process_history_csv(csv_file.encode(), [], [])
+    storage.put_asset(telemetry_publisher.BASE_PARQUET_KEY, parquet, "application/octet-stream")
+    historical_replay._data.cache_clear()
+    monkeypatch.setattr(telemetry_publisher, "source_cut",
+                        lambda stamp: historical_replay.START if stamp < current else historical_replay.START + telemetry_publisher.INTERVAL)
+    assert not client.get(url, headers=headers).json()["is_live"]
+    assert client.put(url, headers=manager[1]).status_code == 403
+    linked = client.put(url, headers=headers).json()
+    assert linked["dataset_linked"] and linked["source"] == "base_gateway"
+    assert linked["matched_circuits"] == 1 and linked["demand_kw"] == 72
+    assert linked["estimated_hourly_pen"] == 46.8
+    assert linked["latest_readings"][0]["readings"][0]["circuit_code"] == "Punto 01"
+    assert dashboard(client, manager, site)["data_status"] == "ESTIMADO · FLUJO BASE"
+    telemetry_publisher.publish_datasets(current)
+    base_url = f"/api/admin/managers/{owner}/sites/{salaverry}/telemetry"
+    base = client.get(base_url, headers=headers).json()
+    assert base["is_live"] and base["demand_kw"] == 90
+    assert base["source"] == "historical_gateway"
+    telemetry_publisher.publish_datasets(current)
+    assert client.get(base_url, headers=headers).json()["received_at"] == base["received_at"]
+    telemetry_publisher.publish_datasets(current + telemetry_publisher.INTERVAL)
+    assert client.get(url, headers=headers).json()["demand_kw"] == 48
+    assert not client.get(f"/api/admin/managers/{owner}/sites/{other}/telemetry", headers=headers).json()["is_live"]
+    historical_replay._data.cache_clear()
 
 
 def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkeypatch):

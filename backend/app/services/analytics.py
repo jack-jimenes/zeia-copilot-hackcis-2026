@@ -813,7 +813,9 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
     resolved = site.get("site_id", "")
     invoices = [row["payload"] for row in storage.invoices(owner, resolved)] if site else []
     summary = site.get("history_summary", {})
-    replay = historical_replay.view(owner, resolved) if site and resolved not in telemetry_publisher.configured_sites() else None
+    replay = (historical_replay.view(owner, resolved)
+              if site and not telemetry_publisher.uses_dataset(site) and resolved not in telemetry_publisher.configured_sites()
+              else None)
     replay_floors = {}
     if replay:
         replay_month = historical_replay.MONTH
@@ -852,7 +854,9 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         _apply_history(dashboard, site, floors)
         live = replay["status"] if replay else iot_status(owner, resolved, verify_owner=False)
         dashboard["iot_status"] = live
-        if live["is_live"]:
+        if live["is_live"] and live.get("source") == "base_gateway":
+            dashboard["data_status"] = "ESTIMADO · FLUJO BASE"
+        elif live["is_live"]:
             dashboard["data_status"] = "AUDITADO · REPRODUCCIÓN HISTÓRICA" if replay else LIVE_STATUS
             by_floor = {item["floor_number"]: item for item in live["latest_readings"]}
             for floor in dashboard["floors"]:
@@ -1389,7 +1393,9 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None, *,
         sites = []
         for site in storage.list_sites(owner_id):
             invoices = [row["payload"] for row in storage.invoices(owner_id, site["site_id"])]
-            replay = historical_replay.view(owner_id, site["site_id"]) if site["site_id"] not in telemetry_publisher.configured_sites() else None
+            replay = (historical_replay.view(owner_id, site["site_id"])
+                      if not telemetry_publisher.uses_dataset(site) and site["site_id"] not in telemetry_publisher.configured_sites()
+                      else None)
             if replay:
                 invoices = historical_replay.visible_invoices(invoices, replay["closed"])
             selected = next((row for row in invoices if row["ym"] == month), invoices[-1] if invoices else {})

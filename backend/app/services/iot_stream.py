@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.services.history_ingest import catalogue_measurements
 from app.services.plan_extractor import normalize_code
-from app.services.storage import storage
+from app.services.storage import SiteNotFound, storage
 
 LIMA = timezone(timedelta(hours=-5))
 LIVE_STATUS = "AUDITADO · EN VIVO"
@@ -41,15 +41,23 @@ def _status(site_id: str, snapshot: dict | None) -> dict:
                 "blocks_received": 0, "records_processed": 0, "matched_circuits": 0, "demand_kw": None,
                 "latest_readings": [], "active_alerts": []}
     age = datetime.now(timezone.utc) - datetime.fromisoformat(snapshot["received_at"])
-    expires = timedelta(minutes=20) if snapshot.get("source") in {"gateway", "historical_gateway"} else _RECENT_FOR
+    expires = timedelta(minutes=20) if snapshot.get("source") in {"gateway", "historical_gateway", "base_gateway"} else _RECENT_FOR
     is_live = timedelta(0) <= age <= expires
     return {"site_id": site_id, **snapshot, "is_live": is_live,
             "active_alerts": snapshot["active_alerts"] if is_live else []}
 
 
 def iot_status(owner: str, site_id: str, *, verify_owner: bool = True) -> dict:
-    if verify_owner:
-        storage.get_site(owner, site_id)
+    from app.services.telemetry_publisher import uses_dataset
+
+    try:
+        record = storage.get_site(owner, site_id)
+    except SiteNotFound:
+        if verify_owner:
+            raise
+        return _status(site_id, None)
+    if uses_dataset(record):
+        return {**_status(site_id, record.get("telemetry_snapshot")), "dataset_linked": True}
     return _status(site_id, storage.iot_snapshot(owner, site_id))
 
 

@@ -67,6 +67,8 @@ def login(email: str, password: str, *, admin: bool = False) -> dict:
     salt, expected_hash = user["password_hash"].split(":", 1)
     if not hmac.compare_digest(_hash(password, bytes.fromhex(salt)), bytes.fromhex(expected_hash)):
         raise _unauthorized("Correo o contraseña incorrectos.")
+    if not user.get("access_enabled", True):
+        raise _unauthorized("El acceso de esta cuenta está suspendido.")
     if is_admin(user["id"]) != admin:
         message = "Esta cuenta no tiene acceso a administración." if admin else "Usa tu cuenta en Administración ZEIA."
         raise HTTPException(403, detail=message)
@@ -80,7 +82,7 @@ def demo_available() -> bool:
 def login_demo() -> dict:
     demo_user = storage.find_demo_user()
     if demo_user is not None:
-        if is_admin(demo_user["id"]):
+        if is_admin(demo_user["id"]) or not demo_user.get("access_enabled", True):
             raise HTTPException(503, detail="La cuenta demo no está disponible.")
         return {**_session(demo_user), "is_demo": True}
     demo_email = settings.DEMO_EMAIL.strip().lower()
@@ -112,6 +114,8 @@ def get_current_user(credentials: Annotated[HTTPAuthorizationCredentials | None,
     user = storage.find_user(id=user_id)
     if user is None:
         raise _unauthorized()
+    if not user.get("access_enabled", True):
+        raise _unauthorized("El acceso de esta cuenta está suspendido.")
     return {**public_user(user), "session_role": claims.get("role", "manager")}
 
 

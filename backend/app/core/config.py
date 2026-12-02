@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     DEMO_PASSWORD: str = ""
     ADMIN_USER_IDS: str = ""
     IOT_HISTORICAL_SITE_IDS: str = ""
+    IOT_BASE_SITE_ID: str = ""
 
     @property
     def use_supabase(self) -> bool:

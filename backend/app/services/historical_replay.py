@@ -139,11 +139,15 @@ def _status_for(site: str, published: int, paused: bool, received: str | None) -
 def _data(owner: str, site: str, parquet_key: str, revision: str = ""):
     with TemporaryDirectory() as folder:
         file = Path(folder) / "replay.parquet"
-        file.write_bytes(storage.get_asset(parquet_key) or b"")
+        content = storage.get_asset(parquet_key)
+        if not content:
+            raise FileNotFoundError(parquet_key)
+        file.write_bytes(content)
         con = duckdb.connect(config={"threads": "1"})
         con.execute("CREATE TABLE readings AS SELECT * FROM read_parquet(?) WHERE ts15 >= ? AND ts15 < ?",
                     [str(file), MONTH_START, END])
-    return con, {row["normalized_code"]: row for row in storage.circuits(owner, site)}
+    catalogue = {row["normalized_code"]: row for row in storage.circuits(owner, site)} if owner else {}
+    return con, catalogue
 
 
 @lru_cache(maxsize=16)
@@ -161,6 +165,14 @@ def history_cut(owner: str, site: str, parquet_key: str, revision: str, timestam
     with _lock:
         con, catalogue = _data(owner, site, parquet_key, revision)
         return _block(con, catalogue, timestamp)
+
+
+def dataset_cut(owner: str, site: str, parquet_key: str, revision: str, timestamp: datetime):
+    with _lock:
+        con, catalogue = _data(owner, site, parquet_key, revision)
+        floors, demand, count = _block(con, catalogue, timestamp)
+        codes = con.execute("SELECT DISTINCT circuit_code FROM readings ORDER BY circuit_code").fetchall()
+        return floors, demand, count, {code: number for number, (code,) in enumerate(codes, start=1)}
 
 
 def _block(con, catalogue, virtual: datetime) -> tuple[list, float | None, int]:

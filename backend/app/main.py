@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from threading import Lock
 from typing import Annotated, BinaryIO, Literal
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -33,7 +34,7 @@ from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
 from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
 from app.services.simulator import run_simulation
 from app.services.unifilar import CAD_ANALYSIS_VERSION, CAD_TYPES, asset_key, evidence_key, import_unifilar
-from app.services.storage import OlderIotBlock, SiteBusy, SiteNotFound, storage
+from app.services.storage import EmailTaken, OlderIotBlock, SiteBusy, SiteNotFound, storage
 from app.services.voice import generate_executive_briefing, stream_briefing_audio
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -45,14 +46,13 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     sites = telemetry_publisher.configured_sites()
-    task = asyncio.create_task(telemetry_publisher.run(sites)) if sites else None
+    task = asyncio.create_task(telemetry_publisher.run(sites))
     try:
         yield
     finally:
-        if task:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 app = FastAPI(title="FisiOps · Zeia Copilot API", version="2.0.0", lifespan=lifespan)
@@ -83,6 +83,13 @@ class RegisterRequest(LoginRequest):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
     company: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
     password: str = Field(min_length=6, max_length=256)
+
+
+class ManagerAccess(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+    company: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    email: Email
+    access_enabled: bool
 
 
 class SiteRequest(BaseModel):
@@ -221,13 +228,10 @@ def api_iot_ingest(block: IotBlock, user: CurrentUser) -> dict:
 
 @app.get("/api/iot/status")
 def api_iot_status(site_id: UUID, user: CurrentUser) -> dict:
-    storage.get_site(user["id"], str(site_id))
-    replay = historical_replay.view(user["id"], str(site_id)) if str(site_id) not in telemetry_publisher.configured_sites() else None
+    site = storage.get_site(user["id"], str(site_id))
+    live = telemetry_publisher.uses_dataset(site) or str(site_id) in telemetry_publisher.configured_sites()
+    replay = historical_replay.view(user["id"], str(site_id)) if not live else None
     return replay["status"] if replay else iot_status(user["id"], str(site_id), verify_owner=False)
-
-
-class GatewayRequest(BaseModel):
-    simulated: bool = False
 
 
 class GatewayBinding(BaseModel):
@@ -248,13 +252,31 @@ class OperatingHours(BaseModel):
 
 @app.get("/api/admin/managers")
 def admin_managers(admin: Admin) -> dict:
-    managers = [auth.public_user(user) for user in storage.list_managers() if not auth.is_admin(user["id"])]
+    assignments = {}
+    for site in storage.list_site_assignments():
+        assignments.setdefault(site["owner_id"], []).append({key: site[key] for key in ("site_id", "name")})
+    managers = [{**auth.public_user(user), "access_enabled": user.get("access_enabled", True),
+                 "sites": sorted(assignments.get(user["id"], []), key=lambda site: site["name"].casefold())}
+                for user in storage.list_managers() if not auth.is_admin(user["id"])]
     return {"managers": sorted(managers, key=lambda user: (user["company"].casefold(), user["name"].casefold()))}
 
 
 @app.post("/api/admin/managers")
 def admin_create_manager(req: RegisterRequest, admin: Admin) -> dict:
     return auth.public_user(auth.create_manager(req.name, req.company, req.email, req.password))
+
+
+@app.put("/api/admin/managers/{owner}")
+def admin_update_manager(owner: UUID, req: ManagerAccess, admin: Admin) -> dict:
+    if auth.is_admin(str(owner)):
+        raise HTTPException(404, detail="No encontramos ese gerente.")
+    try:
+        user = storage.update_manager(str(owner), req.model_dump())
+    except EmailTaken as exc:
+        raise HTTPException(409, detail="Ya existe una cuenta con ese correo.") from exc
+    if user is None:
+        raise HTTPException(404, detail="No encontramos ese gerente.")
+    return {**auth.public_user(user), "access_enabled": user["access_enabled"]}
 
 
 @app.get("/api/admin/managers/{owner}/sites")
@@ -286,6 +308,17 @@ def admin_telemetry(owner: UUID, site: UUID, admin: Admin) -> dict:
     return iot_status(str(owner), str(site))
 
 
+@app.put("/api/admin/managers/{owner}/sites/{site}/telemetry")
+def admin_link_telemetry(owner: UUID, site: UUID, admin: Admin) -> dict:
+    owner_id, site_id = str(owner), str(site)
+    storage.link_dataset(owner_id, site_id)
+    try:
+        telemetry_publisher.publish_datasets(datetime.now(timezone.utc), selected=storage.get_site(owner_id, site_id))
+    except Exception:
+        logger.exception("No se pudo publicar de inmediato el primer corte del flujo vinculado.")
+    return iot_status(owner_id, site_id)
+
+
 @app.put("/api/admin/managers/{owner}/sites/{site}/operating-hours")
 def admin_operating_hours(owner: UUID, site: UUID, req: OperatingHours, admin: Admin) -> dict:
     if req.opens_at == req.closes_at:
@@ -293,11 +326,6 @@ def admin_operating_hours(owner: UUID, site: UUID, req: OperatingHours, admin: A
     hours = {**req.model_dump(), "timezone": "America/Lima"}
     storage.set_operating_hours(str(owner), str(site), hours)
     return {"operating_hours": hours}
-
-@app.post("/api/admin/managers/{owner}/sites/{site}/gateway")
-def admin_issue_gateway(owner: UUID, site: UUID, req: GatewayRequest, admin: Admin) -> dict:
-    return gateways.issue(str(owner), str(site), "simulated_gateway" if req.simulated else "gateway")
-
 
 @app.put("/api/admin/managers/{owner}/sites/{site}/gateway/bindings")
 def admin_bind_gateway(owner: UUID, site: UUID, req: GatewayBinding, admin: Admin) -> dict:
@@ -426,11 +454,12 @@ async def api_onboard_site(args: Annotated[tuple, Depends(_onboard_args)]) -> di
 
 @app.post("/api/admin/managers/{owner}/sites")
 async def admin_onboard_site(owner: UUID, admin: Admin, site_name: str = Form(..., min_length=2, max_length=80),
-                             bill_file: UploadFile = File(...), plan_file: UploadFile | None = File(default=None)) -> dict:
+                             bill_file: UploadFile = File(...), plan_file: UploadFile | None = File(default=None),
+                             archetype: Literal["compacto", "mediano", "grande"] = Form(default="mediano")) -> dict:
     owner_id = str(owner)
     if not await run_in_threadpool(storage.find_user, id=owner_id) or auth.is_admin(owner_id):
         raise HTTPException(404, detail="Selecciona una cuenta de gerente.")
-    args = await _onboard_args({"id": owner_id}, site_name, "mediano", bill_file, plan_file, 3.75)
+    args = await _onboard_args({"id": owner_id}, site_name, archetype, bill_file, plan_file, 3.75)
     if not site_name.strip() or len(site_name.strip()) < 2:
         raise HTTPException(422, detail="Ingresa un nombre válido para el local.")
     return _onboard_stream(args)
@@ -692,6 +721,7 @@ def api_get_site_plan(site_id: UUID, user: CurrentUser) -> Response:
 def api_delete_site(site_id: UUID, user: CurrentUser) -> dict:
     if auth.is_demo_user(user["id"]):
         raise HTTPException(403, detail="La sede de demostración está protegida contra eliminación.")
+    _require_self_service()
     storage.delete_site(user["id"], str(site_id))
     return {"ok": True, "deleted_site_id": str(site_id)}
 

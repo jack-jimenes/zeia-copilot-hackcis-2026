@@ -36,19 +36,18 @@
         <button id="operation-tab" type="button" role="tab" aria-controls="operation-panel" aria-selected="true">Operación de Sedes</button>
         <button id="access-tab" type="button" role="tab" aria-controls="permissions-panel" aria-selected="false" tabindex="-1">Altas y Permisos</button>
       </div>
-      <section class="context-bar" aria-label="Contexto activo">
-        <label><span><b>1</b> Empresa</span><select id="companies"></select></label>
-        <span class="context-arrow" aria-hidden="true">→</span>
-        <label><span><b>2</b> Gerente</span><select id="managers"></select></label>
-        <span class="context-arrow" aria-hidden="true">→</span>
-        <label><span><b>3</b> Sede / Local</span><select id="sites"></select></label>
-      </section>
-
       <div id="operation-panel" role="tabpanel" aria-labelledby="operation-tab">
+        <section class="context-bar" aria-label="Contexto activo">
+          <label><span><b>1</b> Empresa</span><select id="companies"></select></label>
+          <span class="context-arrow" aria-hidden="true">→</span>
+          <label><span><b>2</b> Gerente</span><select id="managers"></select></label>
+          <span class="context-arrow" aria-hidden="true">→</span>
+          <label><span><b>3</b> Sede / Local</span><select id="sites"></select></label>
+        </section>
         <p id="context-empty" class="context-empty" hidden></p>
         <section id="site-record" class="site-record" aria-labelledby="site-title" hidden>
           <div class="record-heading">
-            <div><h2 id="site-title"></h2><p id="site-responsible"></p></div>
+            <div><h2 id="site-title" tabindex="-1"></h2><p id="site-responsible"></p></div>
             <span id="invoice-count" class="state-chip"></span>
           </div>
           <div class="record-base">
@@ -95,7 +94,9 @@
                 <strong id="telemetry-state"></strong>
                 <p id="telemetry-age"></p>
                 <p id="telemetry-interval">Intervalo de corte: 15 min</p>
+                <p id="telemetry-spend" hidden></p>
               </div>
+              <button id="link-telemetry" class="secondary" type="button" hidden>Vincular flujo de telemetría (Dataset base)</button>
               <div class="devices-heading">
                 <h4>Dispositivos y vinculación</h4>
                 <button id="refresh" type="button">Actualizar lecturas</button>
@@ -107,38 +108,24 @@
       </div>
 
       <div id="permissions-panel" role="tabpanel" aria-labelledby="access-tab" hidden>
-        <div class="permissions-grid">
-          <section class="permissions-card">
-            <h2>Empresa y gerente</h2>
-            <p>Registra un gerente bajo una empresa existente o indica una nueva empresa.</p>
-            <button id="open-manager" type="button" class="secondary">Agregar gerente</button>
-          </section>
-          <section class="permissions-card">
-            <h2>Nuevo local y asignación</h2>
-            <p id="permission-owner">Selecciona un gerente para asignarle un local.</p>
-            <button id="open-site" type="button" class="secondary">Agregar local</button>
-          </section>
-          <section class="permissions-card permission-wide">
-            <h2>Credencial IoT del gateway</h2>
-            <p id="permission-site">Selecciona un local para generar su credencial de ingesta.</p>
-            <form id="issue"><button id="issue-submit" class="primary">Generar credencial IoT</button></form>
-            <div id="connection-data" hidden>
-              <label>Dirección de ingesta<input id="endpoint" readonly></label>
-              <label>ID del local<input id="site-id" readonly></label>
-              <label>Credencial del gateway<input id="credential" readonly></label>
-              <p class="helper">Guarda esta credencial. Al generar otra se revoca la anterior.</p>
+        <section class="permissions-master" aria-labelledby="master-title">
+          <div class="master-heading">
+            <h2 id="master-title">Empresas, Gerentes y Locales</h2>
+            <div class="master-actions">
+              <button id="open-manager" type="button" class="primary">+ Nuevo Gerente / Empresa</button>
+              <button id="open-site" type="button" class="secondary">+ Asignar Local</button>
             </div>
-          </section>
-          <section class="permissions-card permission-wide">
-            <h2>Asignaciones vigentes</h2>
-            <div class="assignment-table">
-              <table><thead><tr><th>Empresa</th><th>Gerente</th><th>Local</th></tr></thead><tbody id="assignment-rows"></tbody></table>
-            </div>
-          </section>
-        </div>
+          </div>
+          <div class="assignment-table" role="region" aria-labelledby="master-title" tabindex="0">
+            <table>
+              <thead><tr><th scope="col">Empresa</th><th scope="col">Gerente Representante</th><th scope="col">Locales Asignados</th><th scope="col">Acciones</th></tr></thead>
+              <tbody id="assignment-rows"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
       <dialog id="manager-dialog" aria-labelledby="manager-dialog-title">
-        <h2 id="manager-dialog-title">Agregar gerente</h2>
+        <h2 id="manager-dialog-title">Nuevo gerente / empresa</h2>
         <form id="new-manager">
           <label>Cliente o empresa<input name="company" list="known-companies" minlength="2" maxlength="120" required autofocus></label>
           <datalist id="known-companies"></datalist>
@@ -150,14 +137,28 @@
         </form>
       </dialog>
       <dialog id="site-dialog" aria-labelledby="site-dialog-title">
-        <h2 id="site-dialog-title">Agregar local</h2>
-        <p id="new-site-owner" class="helper"></p>
+        <h2 id="site-dialog-title">Asignar local</h2>
         <form id="new-site">
-          <label>Nombre del local<input name="site_name" minlength="2" maxlength="80" required autofocus></label>
+          <label>Gerente responsable<select name="owner_id" required autofocus></select></label>
+          <label>Nombre del local<input name="site_name" minlength="2" maxlength="80" required></label>
+          <label>Tamaño del local<select name="archetype"><option value="compacto">Compacto</option><option value="mediano" selected>Mediano</option><option value="grande">Grande</option></select></label>
           <label>Recibo eléctrico<input name="bill_file" type="file" accept=".pdf,.json" required></label>
           <label>Plano del local<input name="plan_file" type="file" accept=".dwg,.dxf,.pdf,.png,.jpg,.jpeg,.webp"></label>
           <p class="dialog-feedback" role="status" hidden></p>
-          <div class="dialog-actions"><button type="button" data-close>Cancelar</button><button class="primary">Crear local</button></div>
+          <div class="dialog-actions"><button type="button" data-close>Cancelar</button><button class="primary">Asignar local</button></div>
+        </form>
+      </dialog>
+      <dialog id="edit-dialog" aria-labelledby="edit-dialog-title">
+        <h2 id="edit-dialog-title">Editar acceso</h2>
+        <form id="edit-manager">
+          <input name="id" type="hidden">
+          <label>Cliente o empresa<input name="company" list="known-companies" minlength="2" maxlength="120" required autofocus></label>
+          <label>Nombre del gerente<input name="name" minlength="2" maxlength="100" required></label>
+          <label>Correo<input name="email" type="email" required></label>
+          <label>Acceso del gerente<select name="access_enabled"><option value="true">Activo</option><option value="false">Suspendido</option></select></label>
+          <p class="helper">Suspender el acceso impide que el gerente consulte todos sus locales.</p>
+          <p class="dialog-feedback" role="status" hidden></p>
+          <div class="dialog-actions"><button type="button" data-close>Cancelar</button><button class="primary">Guardar cambios</button></div>
         </form>
       </dialog>
     </div>

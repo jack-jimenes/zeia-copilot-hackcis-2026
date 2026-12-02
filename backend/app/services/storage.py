@@ -117,6 +117,28 @@ class Storage:
         content = self.get_asset(key, fresh=True)
         return json.loads(content) if content else None
 
+    def update_manager(self, user_id: str, changes: dict) -> dict | None:
+        if self.client:
+            from postgrest.exceptions import APIError
+
+            try:
+                rows = self.client.table("users").update(changes).eq("id", user_id).execute().data
+            except APIError as exc:
+                if exc.code == "23505":
+                    raise EmailTaken from exc
+                raise
+            return next(iter(rows), None)
+        with self.lock:
+            state = self._read()
+            user = next((row for row in state["users"] if row["id"] == user_id), None)
+            if user is None:
+                return None
+            if "email" in changes and any(row["id"] != user_id and row["email"] == changes["email"] for row in state["users"]):
+                raise EmailTaken
+            user.update(changes)
+            self._write(state)
+            return user
+
     def set_operating_hours(self, owner: str, site_id: str, hours: dict) -> None:
         self.get_site(owner, site_id)
         key = f"{owner}/{site_id}/operating-hours.json"
@@ -141,7 +163,7 @@ class Storage:
             rows = []
             while True:
                 start = len(rows)
-                page = (self.client.table("users").select("id,name,company,email,is_demo")
+                page = (self.client.table("users").select("id,name,company,email,is_demo,access_enabled")
                         .order("id").range(start, start + 99).execute().data)
                 rows.extend(page)
                 if len(page) < 100:
@@ -149,12 +171,74 @@ class Storage:
         with self.lock:
             return self._read()["users"]
 
+    def list_site_assignments(self) -> list[dict]:
+        if self.client:
+            rows = []
+            while True:
+                start = len(rows)
+                page = (self.client.table("sites").select("owner_id,site_id,name").eq("deleting", False)
+                        .order("owner_id").order("site_id").range(start, start + 99).execute().data)
+                rows.extend(page)
+                if len(page) < 100:
+                    return rows
+        with self.lock:
+            return [{key: site[key] for key in ("owner_id", "site_id", "name")}
+                    for site in self._read()["sites"] if not site["deleting"]]
+
     def telemetry_sites(self, site_ids: frozenset[str]) -> list[dict]:
         if self.client:
-            return (self.client.table("sites").select("owner_id,site_id,silver_parquet_path,history_summary")
+            return (self.client.table("sites").select("*")
                     .in_("site_id", sorted(site_ids)).eq("deleting", False).execute().data)
         with self.lock:
             return [row for row in self._read()["sites"] if row["site_id"] in site_ids and not row["deleting"]]
+
+    def dataset_sites(self) -> list[dict]:
+        if self.client:
+            rows = []
+            while True:
+                start = len(rows)
+                page = (self.client.table("sites").select("*").eq("deleting", False)
+                        .or_("telemetry_linked.eq.true,name.ilike.*Salaverry*")
+                        .order("site_id").range(start, start + 99).execute().data)
+                rows.extend(page)
+                if len(page) < 100:
+                    return rows
+        with self.lock:
+            return [row for row in self._read()["sites"] if not row["deleting"]
+                    and (row.get("telemetry_linked") or "salaverry" in row["name"].casefold())]
+
+    def link_dataset(self, owner: str, site_id: str) -> None:
+        if self.client:
+            rows = (self.client.table("sites").update({"telemetry_linked": True}).eq("owner_id", owner)
+                    .eq("site_id", site_id).eq("deleting", False).execute().data)
+            if not rows:
+                raise SiteNotFound
+            return
+        with self.lock:
+            state = self._read()
+            site = next((row for row in state["sites"] if self._matches(row, owner, site_id) and not row["deleting"]), None)
+            if site is None:
+                raise SiteNotFound
+            site["telemetry_linked"] = True
+            self._write(state)
+
+    def publish_dataset(self, owner: str, site_id: str, timestamp: datetime, snapshot: dict) -> None:
+        stamp = timestamp.isoformat()
+        changes = {"telemetry_snapshot": {**snapshot, "received_at": datetime.now(timezone.utc).isoformat()},
+                   "telemetry_observed_at": stamp}
+        if self.client:
+            (self.client.table("sites").update(changes).eq("owner_id", owner).eq("site_id", site_id)
+             .eq("deleting", False).or_(f"telemetry_observed_at.is.null,telemetry_observed_at.lt.{stamp}").execute())
+            return
+        with self.lock:
+            state = self._read()
+            site = next((row for row in state["sites"] if self._matches(row, owner, site_id) and not row["deleting"]), None)
+            if site is None:
+                raise SiteNotFound
+            previous = site.get("telemetry_observed_at")
+            if previous is None or datetime.fromisoformat(previous) < timestamp:
+                site.update(changes)
+                self._write(state)
 
     def get_site(self, owner: str, site_id: str) -> dict:
         if self.client:
