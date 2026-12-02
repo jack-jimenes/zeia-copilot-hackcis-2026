@@ -1,7 +1,26 @@
+"use client";
+
 import { useState } from "react";
-import { ArrowUpRight, Fan, Lightbulb, Plug, Snowflake } from "lucide-react";
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Fan,
+  Lightbulb,
+  Plug,
+  Snowflake,
+  TrendingUp,
+} from "lucide-react";
 import { formatPEN, postToggleAction } from "@/lib/api";
-import type { DashboardPayload, SavingsLedgerItem } from "@/lib/types";
+import type {
+  BusinessAreaCard,
+  DashboardPayload,
+  HourlyPoint,
+  SavingsLedgerItem,
+} from "@/lib/types";
 import { BillVsUsageChart, SpendCompositionChart } from "./DashboardCharts";
 import { InfoTip } from "./InfoTip";
 
@@ -9,18 +28,154 @@ export const number = (value: number, digits = 1) =>
   value.toLocaleString("es-PE", { maximumFractionDigits: digits });
 
 export const areaTitles: Record<string, string> = {
-  iluminacion: "Iluminación", climatizacion: "Climatización",
-  ventilacion: "Ventilación", servicios: "Servicios generales", no_medido: "Sin medición propia",
+  iluminacion: "Iluminación",
+  climatizacion: "Climatización",
+  ventilacion: "Ventilación",
+  servicios: "Servicios generales",
+  no_medido: "Sin medición propia",
 };
 
-const opportunities = {
-  iluminacion: { icon: Lightbulb, title: "Revisar la iluminación de madrugada", detail: "Confirmar qué luces necesita la tienda para vigilancia y limpieza después del cierre." },
-  climatizacion: { icon: Snowflake, title: "Escalonar el encendido de los enfriadores", detail: "Revisar los arranques en hora punta para evitar que los dos equipos eleven juntos la demanda del mes." },
-  ventilacion: { icon: Fan, title: "Revisar los recargos por energía reactiva", detail: "Pedir a mantenimiento que revise la compensación eléctrica de los equipos de ventilación." },
-  servicios: { icon: Plug, title: "Identificar los servicios que siguen activos", detail: "Distinguir los equipos esenciales de las cargas que podrían apagarse al cierre." },
+type AreaMeta = {
+  icon: typeof Lightbulb;
+  title: string;
+  detail: string;
+  reviewStep: string;
+  effort: string;
+  timeframe: string;
+  owner: string;
 };
 
-export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
+const opportunities: Record<string, AreaMeta> = {
+  iluminacion: {
+    icon: Lightbulb,
+    title: "Apagar iluminación de madrugada",
+    detail: "Apaga las luces no esenciales del salón al cerrar la tienda.",
+    reviewStep:
+      "Dejar solo las luces mínimas de vigilancia y apagar el alumbrado comercial al cerrar.",
+    effort: "Fácil",
+    timeframe: "Se ve en 1 mes",
+    owner: "jefe de tienda",
+  },
+  climatizacion: {
+    icon: Snowflake,
+    title: "Escalonar el aire acondicionado",
+    detail: "Evita que los equipos arranquen juntos en la hora más cara.",
+    reviewStep:
+      "Programar el encendido por etapas en la franja de mayor tarifa para no subir el cargo del mes.",
+    effort: "Media",
+    timeframe: "Próximo recibo",
+    owner: "mantenimiento",
+  },
+  ventilacion: {
+    icon: Fan,
+    title: "Evitar recargos en ventilación",
+    detail: "Corrige extractores que trabajan sin pausa y generan cobros extra.",
+    reviewStep:
+      "Revisar los horarios de los extractores y la compensación eléctrica de esta área.",
+    effort: "Media",
+    timeframe: "Próximo recibo",
+    owner: "mantenimiento",
+  },
+  servicios: {
+    icon: Plug,
+    title: "Apagar servicios no esenciales al cierre",
+    detail: "Separa los equipos críticos de los que pueden descansar de noche.",
+    reviewStep:
+      "Validar la rutina de cierre de los equipos de apoyo sin atención al público.",
+    effort: "Fácil",
+    timeframe: "Se ve en 1 mes",
+    owner: "jefe de tienda",
+  },
+};
+
+function getAreaMeta(item: SavingsLedgerItem): AreaMeta {
+  if (item.area_id in opportunities) {
+    return opportunities[item.area_id];
+  }
+  return {
+    icon: Plug,
+    title: item.title || `Revisar ${item.area_name}`,
+    detail: item.event_impact_text || "Oportunidad detectada en este período.",
+    reviewStep: "Validar los horarios de uso con operaciones y mantenimiento.",
+    effort: "Media",
+    timeframe: "Se ve en 1 mes",
+    owner: "operaciones",
+  };
+}
+
+// Geometría del gráfico de madrugada (viewBox 600 x 220)
+const NIGHT_CHART = { width: 600, top: 44, bottom: 186 };
+const NIGHT_BAND_END_HOUR = 7;
+const HOUR_TICKS = [0, 6, 12, 18, 23];
+
+// Silueta referencial (x en px, valor normalizado 0–1) cuando aún no hay histórico horario
+const FALLBACK_SHAPE: Array<[number, number]> = [
+  [0, 0.41],
+  [40, 0.36],
+  [100, 0.33],
+  [175, 0.38],
+  [225, 0.66],
+  [285, 0.885],
+  [350, 0.934],
+  [420, 0.9],
+  [485, 0.967],
+  [545, 0.74],
+  [600, 0.44],
+];
+
+function hourToX(hour: number): number {
+  return Math.round(
+    (Math.min(23, Math.max(0, hour)) / 23) * NIGHT_CHART.width,
+  );
+}
+
+function buildHourlyPaths(points: HourlyPoint[]): {
+  linePath: string;
+  areaPath: string;
+  isFallback: boolean;
+} {
+  const { width, top, bottom } = NIGHT_CHART;
+
+  const sorted = [...points]
+    .filter((pt) => Number.isFinite(pt.hr) && Number.isFinite(pt.total_kw))
+    .sort((a, b) => a.hr - b.hr);
+
+  if (sorted.length < 4) {
+    const coords = FALLBACK_SHAPE.map(([x, norm]) => {
+      const y = Math.round(bottom - norm * (bottom - top));
+      return `${x} ${y}`;
+    });
+    const fallbackLine = `M${coords.join(" L")}`;
+    return {
+      linePath: fallbackLine,
+      areaPath: `${fallbackLine} L${width} ${bottom} L0 ${bottom} Z`,
+      isFallback: true,
+    };
+  }
+
+  const maxKw = Math.max(1, ...sorted.map((pt) => Math.max(0, pt.total_kw)));
+  const coords = sorted.map((pt) => {
+    const x = hourToX(pt.hr);
+    const y = Math.round(
+      bottom - (Math.max(0, pt.total_kw) / maxKw) * (bottom - top),
+    );
+    return `${x} ${y}`;
+  });
+
+  const linePath = `M${coords.join(" L")}`;
+  return {
+    linePath,
+    areaPath: `${linePath} L${width} ${bottom} L0 ${bottom} Z`,
+    isFallback: false,
+  };
+}
+
+export function EnergyReport({
+  data,
+  onInspect,
+  onMonth,
+  onApproval,
+}: {
   data: DashboardPayload;
   onInspect: (area: string) => void;
   onMonth: (month: string) => void;
@@ -28,15 +183,164 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
 }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState("");
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
   const current = data.current_kpis;
   const months = data.monthly_forensic;
-  const previous = months[months.findIndex(row => row.ym === current.ym) - 1];
-  const highestFloor = [...data.floor_comparison].sort((a, b) => b.est_night_pen - a.est_night_pen)[0];
-  const measured = Boolean(highestFloor && data.telemetry_month === data.selected_month);
-  const change = previous && previous.total_bill_pen > 0 ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1) : null;
-  const identifiedKwh = data.historical_metrics?.energy_kwh;
-  const billedKwh = data.has_invoice !== false && current.medidor_kwh > 0 ? current.medidor_kwh : null;
-  const available = data.savings_ledger.filter(item => item.monthly_savings_pen > 0 && item.area_id in opportunities);
+  const currentIndex = months.findIndex((row) => row.ym === current.ym);
+  const previous = currentIndex > 0 ? months[currentIndex - 1] : undefined;
+
+  const billChangePct =
+    previous && previous.total_bill_pen > 0
+      ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1)
+      : null;
+
+  // Oportunidades ordenadas de mayor a menor impacto económico
+  const available = [...data.savings_ledger]
+    .filter((item) => item.monthly_savings_pen > 0)
+    .sort((a, b) => b.monthly_savings_pen - a.monthly_savings_pen);
+
+  const areaById = new Map<string, BusinessAreaCard>(
+    data.business_areas.map((area) => [area.area_id, area]),
+  );
+
+  const recoverableMonthly =
+    available.length > 0
+      ? available.reduce((sum, item) => sum + item.monthly_savings_pen, 0)
+      : Math.max(0, current.desperdicio_total_pen);
+
+  const recoverableAnnual =
+    available.length > 0
+      ? available.reduce(
+          (sum, item) =>
+            sum +
+            (item.annual_savings_pen > 0
+              ? item.annual_savings_pen
+              : item.monthly_savings_pen * 12),
+          0,
+        )
+      : recoverableMonthly * 12;
+
+  const recoverablePct =
+    current.total_bill_pen > 0
+      ? (100 * recoverableMonthly) / current.total_bill_pen
+      : 0;
+
+  const approvedItems = available.filter((item) => item.approved);
+  const approvedMonthly = approvedItems.reduce(
+    (sum, item) => sum + item.monthly_savings_pen,
+    0,
+  );
+  const approvedAnnual = approvedItems.reduce(
+    (sum, item) =>
+      sum +
+      (item.annual_savings_pen > 0
+        ? item.annual_savings_pen
+        : item.monthly_savings_pen * 12),
+    0,
+  );
+  const planProgressPct =
+    recoverableMonthly > 0
+      ? Math.min(100, (100 * approvedMonthly) / recoverableMonthly)
+      : 0;
+
+  // KPI 3: tarifa externa vs. desperdicio controlable
+  const marketEffectPen = current.efecto_mercado_pen;
+  const controllableWastePen =
+    current.desperdicio_total_pen > 0
+      ? current.desperdicio_total_pen
+      : recoverableMonthly;
+  const positiveMarket = Math.max(0, marketEffectPen);
+  const splitDenominator = Math.max(1, positiveMarket + controllableWastePen);
+  const marketSplitPct = (100 * positiveMarket) / splitDenominator;
+  const wasteSplitPct = (100 * controllableWastePen) / splitDenominator;
+
+  // Anticípate a tu factura (proyección 30 días)
+  const projectedBaseline30d =
+    data.forecast_30d && data.forecast_30d.projected_30d_pen > 0
+      ? data.forecast_30d.projected_30d_pen
+      : current.total_bill_pen;
+
+  const projectedFull30d =
+    data.forecast_30d && data.forecast_30d.optimized_30d_pen > 0
+      ? data.forecast_30d.optimized_30d_pen
+      : Math.max(0, projectedBaseline30d - recoverableMonthly);
+
+  const usingActivePlan = approvedMonthly > 0;
+  const projectedWithPlan30d = usingActivePlan
+    ? Math.max(0, projectedBaseline30d - approvedMonthly)
+    : projectedFull30d;
+
+  const projectedDelta30d = Math.max(
+    0,
+    projectedBaseline30d - projectedWithPlan30d,
+  );
+  const projectedReductionPct =
+    projectedBaseline30d > 0
+      ? (100 * projectedDelta30d) / projectedBaseline30d
+      : 0;
+
+  // Fila extra: lo que aún falta por recuperar si se suman todas las medidas
+  const showFullPlanRow =
+    usingActivePlan &&
+    approvedItems.length < available.length &&
+    projectedFull30d < projectedWithPlan30d;
+
+  const barWidth = (value: number) =>
+    projectedBaseline30d > 0
+      ? Math.max(8, Math.min(100, (100 * value) / projectedBaseline30d))
+      : 100;
+
+  // Perfil horario 00–24h y madrugada (00–07h)
+  const nightSharePct = (() => {
+    if (
+      data.historical_metrics &&
+      data.historical_metrics.night_share_pct > 0
+    ) {
+      return data.historical_metrics.night_share_pct;
+    }
+    if (data.hourly_profile.length > 0) {
+      const totalKw = data.hourly_profile.reduce(
+        (sum, pt) => sum + Math.max(0, pt.total_kw),
+        0,
+      );
+      const nightKw = data.hourly_profile
+        .filter((pt) => pt.hr >= 0 && pt.hr <= 6)
+        .reduce((sum, pt) => sum + Math.max(0, pt.total_kw), 0);
+      if (totalKw > 0) return (100 * nightKw) / totalKw;
+    }
+    return null;
+  })();
+
+  const hourlySvg = buildHourlyPaths(data.hourly_profile);
+  const nightBandWidth = hourToX(NIGHT_BAND_END_HOUR);
+  const hasNightStats =
+    nightSharePct !== null || current.desperdicio_nocturno_pen > 0;
+
+  const sortedFloors = [...data.floor_comparison].sort(
+    (a, b) =>
+      b.est_night_pen - a.est_night_pen || b.est_total_pen - a.est_total_pen,
+  );
+  const highestFloor = sortedFloors[0];
+  const measured = Boolean(
+    highestFloor && data.telemetry_month === data.selected_month,
+  );
+  const maxFloorSpend = Math.max(
+    1,
+    ...sortedFloors.map((floor) =>
+      floor.est_night_pen > 0 ? floor.est_night_pen : floor.est_total_pen,
+    ),
+  );
+
+  // Cobertura de medición: evita mostrar "Cobertura 0%" cuando no hay medidores
+  const hasMeters = !data.is_simulated && current.covered_pct >= 1;
+  const coveredShown = hasMeters ? current.covered_pct : 0;
+  const unmeteredShown = hasMeters ? current.unmetered_pct : 0;
+  const showCoverageBar = hasMeters && current.unmetered_pct > 0;
+
+  function toggleExpand(actionId: string) {
+    setExpandedIds((prev) => ({ ...prev, [actionId]: !prev[actionId] }));
+  }
 
   async function toggle(item: SavingsLedgerItem) {
     if (saving) return;
@@ -44,79 +348,636 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
     setApprovalError("");
     onApproval(data.site_id, item.action_id, !item.approved);
     try {
-      const result = await postToggleAction({ site_id: data.site_id, action_id: item.action_id, approved: !item.approved });
+      const result = await postToggleAction({
+        site_id: data.site_id,
+        action_id: item.action_id,
+        approved: !item.approved,
+      });
       onApproval(result.site_id, result.action_id, result.approved);
     } catch (cause) {
       onApproval(data.site_id, item.action_id, item.approved);
-      setApprovalError(cause instanceof Error ? cause.message : "No se pudo guardar la aprobación.");
+      setApprovalError(
+        cause instanceof Error
+          ? cause.message
+          : "No se pudo guardar la medida en el plan.",
+      );
     } finally {
       setSaving(null);
     }
   }
-  return <>
-    <section className="bill-panel" aria-label="Resumen de facturación" data-tour="bill-panel">
-      <div className="bill-copy">
-        <div className="flex items-center gap-2">
-          <h2>{data.is_simulated ? "Factura proyectada" : "Factura del mes"}</h2>
-          <InfoTip
-            label="Cómo leer esta tarjeta"
-            text="Separa el impacto de la tarifa externa en Hora Punta del gasto recuperable dentro de la sede (madrugada, picos de demanda y reactiva)."
+
+  return (
+    <>
+      {/* 1. CUATRO KPIs EJECUTIVOS: lo que importa en soles, de un vistazo */}
+      <section className="exec-kpis" aria-label="Resumen económico del mes">
+        <article className="kpi-card kpi-card--hero">
+          <div className="kpi-head">
+            <span className="kpi-label-group">
+              <span className="kpi-label">Ahorro recuperable</span>
+              <InfoTip
+                label="Cómo se estima el ahorro recuperable"
+                text="Lo que dejarías de pagar si aplicas las medidas de abajo: horarios de luces, aire acondicionado, ventilación y equipos al cierre."
+              />
+            </span>
+            {recoverablePct > 0 && (
+              <span className="kpi-delta is-hero">
+                {number(recoverablePct)} % del recibo
+              </span>
+            )}
+          </div>
+          <strong className="kpi-value">
+            {formatPEN(recoverableAnnual)}
+            <small>/año</small>
+          </strong>
+          <p className="kpi-sub">
+            <strong>{formatPEN(recoverableMonthly)}/mes</strong> en{" "}
+            {available.length}{" "}
+            {available.length === 1 ? "oportunidad" : "oportunidades"}
+          </p>
+        </article>
+
+        <article className="kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label-group">
+              <span className="kpi-label">
+                {data.is_simulated ? "Factura proyectada" : "Factura del mes"}
+              </span>
+              <InfoTip
+                label="Cómo leer Factura del mes"
+                text="Total del recibo actual, convertido a soles, frente al mes anterior."
+              />
+            </span>
+            {billChangePct !== null && (
+              <span
+                className={`kpi-delta ${billChangePct > 0 ? "is-up" : "is-down"}`}
+              >
+                {billChangePct > 0 ? (
+                  <ArrowUpRight size={14} aria-hidden="true" />
+                ) : (
+                  <ArrowDownRight size={14} aria-hidden="true" />
+                )}
+                {billChangePct > 0 ? "+" : ""}
+                {number(billChangePct)} %
+              </span>
+            )}
+          </div>
+          {data.has_invoice === false ? (
+            <p className="kpi-empty">Sin recibo cargado</p>
+          ) : (
+            <strong className="kpi-value">
+              {formatPEN(current.total_bill_pen)}
+            </strong>
+          )}
+          <p className="kpi-sub">
+            {previous
+              ? `vs. ${previous.label} (${formatPEN(previous.total_bill_pen)})`
+              : "Período seleccionado"}
+          </p>
+          {data.has_invoice !== false && (
+            <details className="kpi-conversion no-print">
+              <summary>Tipo de cambio</summary>
+              <p>S/ {number(data.exchange_rate, 4)} por US$ 1.</p>
+            </details>
+          )}
+        </article>
+
+        <article className="kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label-group">
+              <span className="kpi-label">Tarifa vs. desperdicio</span>
+              <InfoTip
+                label="Tarifa externa vs. desperdicio"
+                text="La tarifa la fija el mercado eléctrico y no depende de ti. El desperdicio sale de horarios y equipos de tu tienda, y sí puedes corregirlo."
+              />
+            </span>
+          </div>
+          <div className="kpi-split-values">
+            <div>
+              <small>Alza de tarifa</small>
+              <strong>
+                {marketEffectPen > 0
+                  ? `+${formatPEN(marketEffectPen)}`
+                  : formatPEN(Math.max(0, marketEffectPen))}
+              </strong>
+              <em>no depende de ti</em>
+            </div>
+            <div>
+              <small>Desperdicio</small>
+              <strong className="text-waste">
+                {formatPEN(controllableWastePen)}
+              </strong>
+              <em>sí lo corriges</em>
+            </div>
+          </div>
+          <div className="kpi-split-bar" aria-hidden="true">
+            <span
+              className="split-market"
+              style={{ width: `${marketSplitPct}%` }}
+            />
+            <span
+              className="split-waste"
+              style={{ width: `${wasteSplitPct}%` }}
+            />
+          </div>
+        </article>
+
+        <article className="kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label-group">
+              <span className="kpi-label">Tu plan Zeia</span>
+              <InfoTip
+                label="Cómo funciona tu plan Zeia"
+                text="Suma al instante las medidas que incluyes abajo y actualiza tu cierre proyectado a 30 días."
+              />
+            </span>
+            <span className="kpi-delta is-good">
+              {approvedItems.length}/{available.length}
+            </span>
+          </div>
+          <strong className="kpi-value kpi-value--green">
+            {formatPEN(approvedMonthly)}
+            <small>/mes</small>
+          </strong>
+          <p className="kpi-sub">
+            {approvedMonthly > 0
+              ? `${formatPEN(approvedAnnual)}/año en curso`
+              : "Incluye medidas abajo para empezar"}
+          </p>
+          <div
+            className="plan-progress"
+            role="img"
+            aria-label={`Avance del plan: ${number(planProgressPct, 0)} por ciento`}
+          >
+            <span style={{ width: `${planProgressPct}%` }} />
+          </div>
+        </article>
+      </section>
+
+      {/* 2. FACTURA VS CONSUMO/TARIFA (+30 %) Y ANTICÍPATE A TU FACTURA */}
+      <section
+        className="report-grid"
+        aria-label="Historial de facturación y proyección de cierre"
+        data-tour="bill-panel"
+      >
+        <div className="exec-panel">
+          <BillVsUsageChart
+            months={months}
+            selectedYm={current.ym}
+            onSelectMonth={onMonth}
           />
         </div>
-        {data.has_invoice === false ? <p className="mt-3 text-lg font-semibold">{data.iot_status?.source === "historical_replay"
-          && !data.iot_status.replay_finished && data.selected_month === "2026-09"
-          ? "Septiembre en curso · Recibo disponible al cierre" : "Aún no hay recibo para este período."}</p> :
-          <div className="bill-amount">{formatPEN(current.total_bill_pen)}</div>}
-        {change !== null && previous && <p className="comparison"><strong>{change > 0 ? "+" : ""}{number(change)} %</strong> frente a {previous.label}</p>}
-        {previous && <p className="bill-note">{current.total_bill_pen === previous.total_bill_pen
-          ? "La factura mantuvo el mismo importe que el período anterior."
-          : `La factura ${current.total_bill_pen > previous.total_bill_pen ? "subió" : "bajó"} ${formatPEN(Math.abs(current.total_bill_pen - previous.total_bill_pen))}. El precio de la energía en hora punta ${current.pu_efectivo_hp_usd_mwh === previous.pu_efectivo_hp_usd_mwh ? "se mantuvo" : current.pu_efectivo_hp_usd_mwh > previous.pu_efectivo_hp_usd_mwh ? "aumentó" : "disminuyó"} respecto al mes anterior.`}</p>}
-        {data.has_invoice !== false && <details className="bill-conversion">
-          <summary>Cómo se calcula el total en soles</summary>
-          <p>Los cargos en dólares se convirtieron a S/ {number(data.exchange_rate, 4)} por US$ 1 y se sumaron a los cargos en soles.</p>
-        </details>}
-      </div>
-      <div className="bill-history">
-        <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} />
-      </div>
-    </section>
-    {identifiedKwh != null && <section className="evidence-panel" aria-label="Conciliación del consumo">
-      <h2 className="font-semibold">Consumo del período</h2>
-      <dl className="mt-3 grid gap-3 sm:grid-cols-3">
-        <div><dt>Consumo facturado</dt><dd className="font-semibold">{billedKwh == null ? "Recibo pendiente" : `${number(billedKwh, 0)} kWh`}</dd></div>
-        <div><dt>Consumo identificado en las lecturas</dt><dd className="font-semibold">{number(identifiedKwh, 0)} kWh</dd></div>
-        <div><dt>Diferencia por conciliar</dt><dd className="font-semibold">{billedKwh == null ? "Pendiente de recibo" : `${number(billedKwh - identifiedKwh, 0)} kWh`}</dd></div>
-      </dl>
-    </section>}
-    <SpendCompositionChart
-      areas={data.business_areas}
-      wastePen={current.desperdicio_total_pen}
-      coveredPct={current.covered_pct}
-      unmeteredPct={current.unmetered_pct}
-      onInspect={onInspect}
-    />
-    <section className="opportunities" data-tour="opportunities">
-      <div className="section-intro"><div><h2>Oportunidades de ahorro</h2><p>Estimación mensual por área, ordenada por impacto.</p></div></div>
-      {approvalError && <p role="alert" className="status-note">{approvalError}</p>}
-      {available.map(item => {
-        const action = opportunities[item.area_id as keyof typeof opportunities];
-        const Icon = action.icon;
-        return <article className="opportunity" key={item.action_id}>
-          <span className="area-icon"><Icon size={22}/></span>
-          <span className="action-text"><strong>{action.title}</strong><span>{item.area_id === "iluminacion" && measured && highestFloor
-            ? `${highestFloor.floor_label} concentra el mayor gasto de iluminación de madrugada: ${formatPEN(highestFloor.est_night_pen)} en el mes. Revisar qué luces deben seguir encendidas.` : action.detail}</span></span>
-          <span className="op-amount"><strong>{formatPEN(item.monthly_savings_pen)}</strong><small>{areaTitles[item.area_id]} · al mes</small></span>
-          <div className="op-controls">
-            <button className="op-arrow" type="button" onClick={() => onInspect(item.area_id)}>Ver por qué <ArrowUpRight size={15} aria-hidden="true"/></button>
-            <button className="approval-button" type="button" aria-pressed={item.approved}
-              aria-label={`${item.approved ? "Aprobada" : "Aprobar medida"} · ${item.area_name}`}
-              disabled={saving !== null} onClick={() => void toggle(item)}>
-              {item.approved ? "Aprobada" : "Aprobar medida"}
-            </button>
+
+        <div className="exec-panel forecast-card">
+          <div className="panel-header">
+            <div className="panel-title-row">
+              <h2>Anticípate a tu factura</h2>
+              <InfoTip
+                label="Cómo se proyecta el cierre"
+                text="Cierre estimado a 30 días: tu tendencia actual comparada con lo que pagarías aplicando tu plan Zeia."
+              />
+            </div>
+            <span className="forecast-tag">
+              <TrendingUp size={14} aria-hidden="true" />
+              30 días
+            </span>
           </div>
-        </article>;
-      })}
-      {!available.length && <p>Este período todavía no tiene oportunidades cuantificadas.</p>}
-    </section>
-  </>;
+
+          <div className="forecast-compare">
+            <div className="forecast-row">
+              <div className="forecast-row-head">
+                <span>Sin cambios</span>
+                <strong>{formatPEN(projectedBaseline30d)}</strong>
+              </div>
+              <div className="forecast-bar-track">
+                <span
+                  className="forecast-bar-baseline"
+                  style={{ width: "100%" }}
+                />
+              </div>
+            </div>
+
+            <div className="forecast-row">
+              <div className="forecast-row-head">
+                <span>
+                  {usingActivePlan
+                    ? `Con tu plan (${approvedItems.length} ${approvedItems.length === 1 ? "medida" : "medidas"})`
+                    : "Con todas las medidas"}
+                </span>
+                <strong className="text-green">
+                  {formatPEN(projectedWithPlan30d)}
+                </strong>
+              </div>
+              <div className="forecast-bar-track">
+                <span
+                  className="forecast-bar-optimized"
+                  style={{ width: `${barWidth(projectedWithPlan30d)}%` }}
+                />
+              </div>
+            </div>
+
+            {showFullPlanRow && (
+              <div className="forecast-row forecast-row--potential">
+                <div className="forecast-row-head">
+                  <span>Con las {available.length} medidas</span>
+                  <strong>{formatPEN(projectedFull30d)}</strong>
+                </div>
+                <div className="forecast-bar-track">
+                  <span
+                    className="forecast-bar-potential"
+                    style={{ width: `${barWidth(projectedFull30d)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="forecast-callout">
+            <small>
+              {usingActivePlan
+                ? "Ahorro proyectado a 30 días"
+                : "Potencial en los próximos 30 días"}
+            </small>
+            <strong>
+              {formatPEN(projectedDelta30d)}
+              {projectedReductionPct > 0 && (
+                <span> ({number(projectedReductionPct)} % menos)</span>
+              )}
+            </strong>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. DÓNDE SE VA EL GASTO Y CONSUMO CON LA TIENDA CERRADA */}
+      <section
+        className="patterns-grid"
+        aria-label="Distribución del gasto y consumo con la tienda cerrada"
+      >
+        <div className="composition-stack">
+          <SpendCompositionChart
+            areas={data.business_areas}
+            wastePen={recoverableMonthly}
+            coveredPct={coveredShown}
+            unmeteredPct={unmeteredShown}
+            totalBillPen={current.total_bill_pen}
+            isProjected={!hasMeters}
+            onInspect={onInspect}
+          />
+
+          <aside
+            className="coverage-strip"
+            aria-label="Por qué el detalle por áreas no es el 100 % medido"
+          >
+            <div className="coverage-strip-text">
+              {showCoverageBar ? (
+                <p>
+                  Medido por áreas: <strong>{number(coveredShown)} %</strong>
+                  <span aria-hidden="true"> · </span>
+                  Otras cargas y pérdidas de transformación:{" "}
+                  <strong>{number(unmeteredShown)} %</strong>
+                </p>
+              ) : (
+                <p>
+                  <strong>Otras cargas</strong> reúne equipos sin medidor
+                  propio y pérdidas de transformación.
+                </p>
+              )}
+              <InfoTip
+                label="Por qué una parte del gasto no se asigna a un área"
+                text={`El recibo mide la energía a la entrada, antes de los transformadores, y tus medidores están después. La diferencia${unmeteredShown > 0 ? ` (cerca del ${number(unmeteredShown, 0)} %)` : ""} son pérdidas de transformación y cargas sin medidor propio. Se paga igual en tu recibo, por eso se muestra completa.`}
+              />
+            </div>
+            {showCoverageBar && (
+              <div className="coverage-strip-bar" aria-hidden="true">
+                <span
+                  className="coverage-measured"
+                  style={{ width: `${coveredShown}%` }}
+                />
+                <span
+                  className="coverage-gap"
+                  style={{ width: `${unmeteredShown}%` }}
+                />
+              </div>
+            )}
+          </aside>
+        </div>
+
+        <div className="exec-panel night-panel">
+          <div className="panel-header">
+            <div>
+              <div className="panel-title-row">
+                <h2>Tu tienda sigue gastando cerrada</h2>
+                <InfoTip
+                  label="Consumo de madrugada"
+                  text="Consumo por hora del día. La franja rosada es la madrugada (00:00 a 07:00), cuando la tienda está cerrada al público."
+                />
+              </div>
+              <p>Madrugada, de 00:00 a 07:00.</p>
+            </div>
+          </div>
+
+          {hasNightStats ? (
+            <div className="night-stats">
+              <div>
+                <small>De tu energía</small>
+                <strong>
+                  {nightSharePct !== null
+                    ? `${number(nightSharePct, 1)} %`
+                    : "—"}
+                </strong>
+              </div>
+              <div>
+                <small>Evitable al mes</small>
+                <strong className="text-waste">
+                  {current.desperdicio_nocturno_pen > 0
+                    ? formatPEN(current.desperdicio_nocturno_pen)
+                    : "—"}
+                </strong>
+              </div>
+            </div>
+          ) : (
+            <p className="panel-footnote">
+              Sube el histórico horario para medir el gasto de madrugada.
+            </p>
+          )}
+
+          <div className="night-chart-box">
+            <svg
+              viewBox="0 0 600 220"
+              className="night-chart-svg"
+              role="img"
+              aria-label="Consumo por hora del día con la franja de madrugada de 00h a 07h resaltada"
+            >
+              <rect
+                x="0"
+                y="0"
+                width={nightBandWidth}
+                height={NIGHT_CHART.bottom}
+                rx="6"
+                fill="#f6dccd"
+              />
+              <path d={hourlySvg.areaPath} fill="#a9cbb5" fillOpacity="0.88" />
+              <path
+                d={hourlySvg.linePath}
+                fill="none"
+                stroke="#185640"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <text
+                x="10"
+                y="22"
+                fontSize="12"
+                fontWeight="700"
+                fill="#8a3f19"
+              >
+                Tienda cerrada, aún consume
+              </text>
+              <line
+                x1="0"
+                y1={NIGHT_CHART.bottom}
+                x2="600"
+                y2={NIGHT_CHART.bottom}
+                stroke="#d6ded5"
+                strokeWidth="1"
+              />
+              <g fontSize="11.5" fill="#52675d">
+                {HOUR_TICKS.map((hour, idx) => (
+                  <text
+                    key={hour}
+                    x={hourToX(hour)}
+                    y="208"
+                    textAnchor={
+                      idx === 0
+                        ? "start"
+                        : idx === HOUR_TICKS.length - 1
+                          ? "end"
+                          : "middle"
+                    }
+                  >
+                    {String(hour).padStart(2, "0")}h
+                  </text>
+                ))}
+              </g>
+            </svg>
+            {hourlySvg.isFallback && (
+              <small className="night-chart-caption">
+                Curva referencial · sube el histórico CSV para ver tu perfil
+                medido.
+              </small>
+            )}
+          </div>
+
+          {sortedFloors.length > 0 && (
+            <div className="floors-compact">
+              <div className="floors-compact-head">
+                <strong>Pisos con mayor gasto nocturno</strong>
+                {highestFloor && (
+                  <span>
+                    Lidera {highestFloor.floor_label} (
+                    {formatPEN(highestFloor.est_night_pen)}/mes)
+                  </span>
+                )}
+              </div>
+              <ul className="floor-bars">
+                {sortedFloors.slice(0, 4).map((floor) => {
+                  const spend =
+                    floor.est_night_pen > 0
+                      ? floor.est_night_pen
+                      : floor.est_total_pen;
+                  const widthPct = Math.max(6, (100 * spend) / maxFloorSpend);
+                  const isTop = highestFloor?.circuit_id === floor.circuit_id;
+                  return (
+                    <li
+                      key={floor.circuit_id}
+                      className={isTop ? "is-top" : undefined}
+                    >
+                      <div className="floor-bar-label">
+                        <span>
+                          <strong>{floor.floor_label}</strong>
+                        </span>
+                        <strong>{formatPEN(spend)}</strong>
+                      </div>
+                      <div className="floor-bar-track">
+                        <span style={{ width: `${widthPct}%` }} />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. QUÉ HACER PRIMERO: oportunidades ordenadas por soles */}
+      <section
+        className="opportunities opportunities--exec"
+        aria-label="Oportunidades de ahorro accionables"
+        data-tour="opportunities"
+      >
+        <div className="section-intro section-intro--exec">
+          <div>
+            <h2>Qué hacer primero</h2>
+            <p>De mayor a menor ahorro mensual en soles.</p>
+          </div>
+          <button
+            type="button"
+            className="print-button no-print"
+            onClick={() => window.print()}
+          >
+            <Download size={16} aria-hidden="true" />
+            Descargar informe ejecutivo
+          </button>
+        </div>
+
+        {approvalError && (
+          <p role="alert" className="status-note">
+            {approvalError}
+          </p>
+        )}
+
+        <div className="opp-list">
+          {available.map((item, idx) => {
+            const action = getAreaMeta(item);
+            const Icon = action.icon;
+            const areaCard = areaById.get(item.area_id);
+            const isExpanded = Boolean(expandedIds[item.action_id]);
+            const annualSavings =
+              item.annual_savings_pen > 0
+                ? item.annual_savings_pen
+                : item.monthly_savings_pen * 12;
+
+            const summaryLine =
+              item.area_id === "iluminacion" && measured && highestFloor
+                ? `${highestFloor.floor_label} concentra ${formatPEN(highestFloor.est_night_pen)}/mes de madrugada.`
+                : action.detail;
+
+            const detectedPattern =
+              areaCard?.plain_diagnosis ||
+              item.event_impact_text ||
+              summaryLine;
+            const reviewAction = areaCard?.plain_strategy || action.reviewStep;
+
+            const billSharePct =
+              current.total_bill_pen > 0
+                ? (100 * item.monthly_savings_pen) / current.total_bill_pen
+                : 0;
+            const savingsSharePct =
+              recoverableMonthly > 0
+                ? (100 * item.monthly_savings_pen) / recoverableMonthly
+                : 0;
+
+            return (
+              <article
+                className={`opp-card ${item.approved ? "is-in-plan" : ""}`}
+                key={item.action_id}
+              >
+                <div className="opp-main">
+                  <span className="area-icon">
+                    <Icon size={20} aria-hidden="true" />
+                  </span>
+
+                  <div className="action-text">
+                    <strong>
+                      {idx + 1}. {action.title}
+                    </strong>
+                    <span>{summaryLine}</span>
+                    <div className="opp-pills">
+                      <span className="opp-pill">{action.effort}</span>
+                      <span className="opp-pill">{action.timeframe}</span>
+                      <span className="opp-pill">Lo hace: {action.owner}</span>
+                    </div>
+                  </div>
+
+                  <div className="op-amount">
+                    <strong>{formatPEN(item.monthly_savings_pen)}</strong>
+                    <small>al mes · {formatPEN(annualSavings)}/año</small>
+                  </div>
+
+                  <div className="op-controls no-print">
+                    <button
+                      type="button"
+                      className="opp-expand-btn"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleExpand(item.action_id)}
+                    >
+                      Ver patrón y por qué
+                      {isExpanded ? (
+                        <ChevronUp size={15} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown size={15} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    <button
+                      className="op-arrow"
+                      type="button"
+                      onClick={() => onInspect(item.area_id)}
+                    >
+                      Ver en mapa <ArrowUpRight size={15} aria-hidden="true" />
+                    </button>
+
+                    <button
+                      className="approval-button"
+                      type="button"
+                      aria-pressed={item.approved}
+                      aria-label={`${item.approved ? "En plan de ahorro" : "Incluir en plan"} · ${item.area_name}`}
+                      disabled={saving !== null}
+                      onClick={() => void toggle(item)}
+                    >
+                      {item.approved ? (
+                        <span className="approval-check">
+                          <Check size={14} aria-hidden="true" /> En plan de
+                          ahorro
+                        </span>
+                      ) : (
+                        "Incluir en plan"
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="opp-details">
+                    <div>
+                      <small>Qué detectamos</small>
+                      <p>{detectedPattern}</p>
+                    </div>
+                    <div>
+                      <small>Qué hacer</small>
+                      <p>{reviewAction}</p>
+                    </div>
+                    <div>
+                      <small>Qué pesa</small>
+                      <p>
+                        {billSharePct > 0 ? (
+                          <>
+                            <strong>{number(billSharePct)} %</strong> de tu
+                            recibo y {number(savingsSharePct, 0)} % de tu
+                            ahorro recuperable.
+                          </>
+                        ) : (
+                          <>
+                            {number(savingsSharePct, 0)} % de tu ahorro
+                            recuperable.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+
+          {!available.length && (
+            <p className="panel-footnote">
+              Este período todavía no tiene oportunidades cuantificadas.
+            </p>
+          )}
+        </div>
+      </section>
+    </>
+  );
 }
