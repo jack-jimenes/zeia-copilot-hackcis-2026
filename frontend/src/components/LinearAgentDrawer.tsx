@@ -31,7 +31,7 @@ function FormattedAnswer({ text }: { text: string }) {
 export function LinearAgentDrawer({ onClose, onGuide, tc, siteId, siteName, selectedMonth, monthLabel, guiding }: Props) {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [suggestionAttempt, setSuggestionAttempt] = useState(0);
-  const [suggestionsUnavailable, setSuggestionsUnavailable] = useState(false);
+  const [suggestionStatus, setSuggestionStatus] = useState<"loading" | "ready" | "budget" | "unavailable">("loading");
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
@@ -54,9 +54,9 @@ export function LinearAgentDrawer({ onClose, onGuide, tc, siteId, siteName, sele
         .then(result => {
           if (controller.signal.aborted) return;
           setSuggestions(result.questions);
-          setSuggestionsUnavailable(!result.questions.length);
+          setSuggestionStatus(result.questions.length ? "ready" : result.status === "budget" ? "budget" : "unavailable");
         })
-        .catch(() => { if (!controller.signal.aborted) setSuggestionsUnavailable(true); });
+        .catch(() => { if (!controller.signal.aborted) setSuggestionStatus("unavailable"); });
     }, 180);
     return () => {
       window.clearTimeout(timer);
@@ -162,11 +162,20 @@ export function LinearAgentDrawer({ onClose, onGuide, tc, siteId, siteName, sele
             {suggestions.map(item => <button type="button" key={item} disabled={loading} onClick={() => void ask(item)}>{item}</button>)}
           </div>
         )}
-        {!inVoice && !messages.length && suggestionsUnavailable && (
-          <button type="button" className="simple-link" onClick={() => {
-            setSuggestionsUnavailable(false);
-            setSuggestionAttempt(attempt => attempt + 1);
-          }}>Volver a generar preguntas</button>
+        {!inVoice && !messages.length && suggestionStatus === "loading" && (
+          <p className="mb-2 text-sm" role="status">Preparando preguntas para este periodo…</p>
+        )}
+        {!inVoice && !messages.length && suggestionStatus === "budget" && (
+          <p className="mb-2 text-sm" role="status">Se alcanzó el límite diario de IA. Puedes consultar datos de la sede por escrito.</p>
+        )}
+        {!inVoice && !messages.length && suggestionStatus === "unavailable" && (
+          <div className="mb-2 text-sm">
+            <p role="status">Las sugerencias no están disponibles. Puedes escribir tu consulta.</p>
+            <button type="button" className="simple-link" onClick={() => {
+              setSuggestionStatus("loading");
+              setSuggestionAttempt(attempt => attempt + 1);
+            }}>Volver a generar preguntas</button>
+          </div>
         )}
         <form onSubmit={event => { event.preventDefault(); void ask(question); }}>
           <input ref={input} aria-label="Pregunta para Zeia" value={question} maxLength={500}

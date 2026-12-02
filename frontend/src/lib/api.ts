@@ -167,7 +167,7 @@ type AgentRequest = {
 };
 
 export function fetchAgentSuggestions(body: Pick<AgentRequest, "tc" | "month" | "site_id">, signal: AbortSignal) {
-  return request<{ questions: string[] }>("/api/agent/suggestions", {
+  return request<{ questions: string[]; status?: "ready" | "budget" | "unavailable" }>("/api/agent/suggestions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

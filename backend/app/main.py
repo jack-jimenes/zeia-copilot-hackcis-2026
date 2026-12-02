@@ -431,7 +431,7 @@ def api_agent_chat_stream(req: ChatRequest, user: CurrentUser) -> StreamingRespo
 
 @app.post("/api/agent/suggestions")
 def api_agent_suggestions(req: SiteRequest, user: CurrentUser) -> dict:
-    return {"questions": model_agent.suggest(_chat_dashboard(req, user))}
+    return model_agent.suggest(_chat_dashboard(req, user))
 
 
 @app.get("/api/admin/ai")
@@ -443,6 +443,11 @@ def admin_ai(admin: Admin) -> dict:
 def admin_ai_model(req: AgentModelRequest, admin: Admin) -> dict:
     model_agent.set_model(req.model)
     return model_agent.usage_status()
+
+
+@app.post("/api/admin/ai/check")
+def admin_ai_check(admin: Admin) -> dict:
+    return model_agent.check_connection()
 
 
 @app.get("/api/admin/ai/sol")
