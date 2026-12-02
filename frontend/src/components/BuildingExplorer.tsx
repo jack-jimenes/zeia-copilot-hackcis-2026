@@ -28,12 +28,13 @@ function Consumption({ metrics, rate }: { metrics?: HistoryMetrics | null; rate:
   </dl>;
 }
 
-function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog }: Omit<ExplorerProps, "onArea"> & {
+function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog, focusCircuit }: Omit<ExplorerProps, "onArea"> & {
   catalog: SiteCatalog;
 }) {
-  const [selectedFloor, setSelectedFloor] = useState(data.floors[0].floor_number);
+  const focus = catalog.circuits.find(item => item.normalized_code === focusCircuit);
+  const [selectedFloor, setSelectedFloor] = useState(focus?.floor_number ?? data.floors[0].floor_number);
   const floor = data.floors.find(item => item.floor_number === selectedFloor) ?? data.floors[0];
-  const [selection, setSelection] = useState<string>();
+  const [selection, setSelection] = useState(focus?.normalized_code);
   const [image, setImage] = useState<{ floor: number; revision: number; source: string | null }>();
   const [zoomOpen, setZoomOpen] = useState(false);
   const { floor_number: floorNumber, image_url: floorImage } = floor;
@@ -144,6 +145,7 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog }: Omit<
             ? "No se detectaron equipos para este piso. Usa una copia con rótulos legibles o el unifilar DWG/DXF."
             : "Esta sede aún no tiene equipos identificados para este piso."}</p> :
           <div className="system-list">{circuits.map(item => <button key={item.normalized_code} type="button"
+            data-agent-equipment={item.normalized_code}
             aria-pressed={selected?.normalized_code === item.normalized_code} onClick={() => setSelection(item.normalized_code)}>
             <span>{item.friendly_name}<small>{equipmentLabels[item.equipment_type] ?? "Equipo de la sede"}</small></span>
             <ChevronRight size={16} aria-hidden="true"/>
@@ -181,14 +183,15 @@ function FloorSection({ floors, selected, onSelect }: {
 type ExplorerProps = {
   data: DashboardPayload; areaId: string; onArea: (id: string) => void; onPlan: () => void;
   catalogRevision: number;
+  focusCircuit?: string;
 };
 
 export function BuildingExplorer(props: ExplorerProps) {
   const expectsCad = props.data.plan_type === "application/acad" || props.data.plan_type === "application/dxf"
     || Boolean(props.data.plan_asset_url && props.data.floors?.some(floor => floor.label === "Unifilar de la sede"));
-  return expectsCad || props.data.floors?.length
+  return <div data-tour="agent-infrastructure">{expectsCad || props.data.floors?.length
     ? <CatalogExplorer key={props.data.site_id} {...props} expectsCad={expectsCad}/>
-    : <LegacyBuildingExplorer key={`${props.data.site_id}/${props.data.selected_month}/${props.areaId}`} {...props}/>;
+    : <LegacyBuildingExplorer key={`${props.data.site_id}/${props.data.selected_month}/${props.areaId}`} {...props}/>}</div>;
 }
 
 function CatalogExplorer({ data, catalogRevision, expectsCad, ...props }: ExplorerProps & { expectsCad: boolean }) {
@@ -209,14 +212,14 @@ function CatalogExplorer({ data, catalogRevision, expectsCad, ...props }: Explor
   if (!current) return <ZeiaLoading title={expectsCad ? "Cargando el plano de la sede…" : "Cargando la infraestructura…"}
     detail={expectsCad ? "La primera lectura de un plano CAD puede tardar unos segundos." : undefined}/>;
   const catalog = current.catalog;
-  if (catalog?.unifilar) return <CadInfrastructure topology={catalog.unifilar} data={data}/>;
+  if (catalog?.unifilar) return <CadInfrastructure key={props.focusCircuit} topology={catalog.unifilar} data={data} focusCircuit={props.focusCircuit}/>;
   if (!catalog || expectsCad) return <section className="evidence-panel">
     <h2>Infraestructura</h2>
     <p role="alert">{current.failed ? "No pudimos cargar la infraestructura de esta sede." : "El catálogo todavía no incluye el plano de esta sede."}</p>
     <button type="button" className="approval-button mt-3" onClick={() => setAttempt(value => value + 1)}>Reintentar</button>
   </section>;
 
-  return <FloorExplorer {...props} data={data} catalogRevision={catalogRevision} catalog={catalog}/>;
+  return <FloorExplorer key={props.focusCircuit} {...props} data={data} catalogRevision={catalogRevision} catalog={catalog}/>;
 }
 
 function LegacyBuildingExplorer({ data, areaId, onArea, onPlan }: ExplorerProps) {

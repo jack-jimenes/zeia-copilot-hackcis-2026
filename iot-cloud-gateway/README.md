@@ -16,6 +16,14 @@ En **Altas y Permisos**, la tabla reúne las empresas, los gerentes y sus locale
 
 En **Operación de Sedes**, elige la empresa y el local. El gerente responsable aparece automáticamente según la empresa, también al asignar un local. La ficha muestra el horario, el plano, los recibos, el histórico y la última lectura. Salaverry queda vinculada automáticamente. En otro local, pulsa **Vincular flujo de telemetría (Dataset base)**. El consumo estimado usa el 60 %, 80 % o 120 % del perfil base para los tamaños compacto, mediano o grande. El costo por hora usa la tarifa efectiva del último recibo del local o S/ 0.55 por kWh si falta esa información.
 
+## Recibos Kallpa
+
+En **Control mensual de recibos eléctricos**, selecciona uno o varios PDF. El sistema devuelve el resultado de cada archivo y usa el punto de suministro registrado para asignarlo a una sede de la gerencia. Para registrar un suministro nuevo, selecciona la sede y confirma la asignación en el formulario. Una coincidencia ambigua queda pendiente de revisión y un recibo existente para la sede y el mes conserva su importe.
+
+## Reproducción de septiembre
+
+Para la demo, el histórico de Salaverry se precarga con `pipelines/seed_local_demo.py --history <archivo.csv>` antes de abrir el portal. En la ficha de la sede puedes iniciar, pausar, reanudar y avanzar cortes del 1 al 30 de septiembre. **Exposición** publica un cuarto de hora cada tres segundos. **Avance rápido** permite recorrer tramos largos. El panel y el agente usan el mismo reloj y el recibo de septiembre queda pendiente.
+
 ## Publicación automática desde el servidor
 
 En Supabase, aplica los campos requeridos de `backend/sql/supabase_schema.sql` antes de desplegar. Registra Salaverry y adjunta su plano. Si hay varias sedes con «Salaverry» en el nombre, configura `IOT_BASE_SITE_ID` con el UUID de la sede autorizada.

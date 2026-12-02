@@ -17,7 +17,8 @@ from app.services.storage import storage
 
 MONTH = "2026-09"
 MONTH_START = datetime(2026, 9, 1)
-START = datetime(2026, 9, 16)
+START = MONTH_START
+LEGACY_START = datetime(2026, 9, 16)
 END = datetime(2026, 10, 1)
 QUARTER = timedelta(minutes=15)
 BLOCKS = (END - START) // QUARTER
@@ -30,7 +31,11 @@ def _prefix(owner: str, site: str) -> str:
 
 
 def _config(owner: str, site: str) -> dict | None:
-    return json.loads(storage.get_asset(f"{_prefix(owner, site)}/replay.json", fresh=True) or "null")
+    config = json.loads(storage.get_asset(f"{_prefix(owner, site)}/replay.json", fresh=True) or "null")
+    if config and "speed" not in config:
+        config["position"] = config.get("position", 0) + (LEGACY_START - START) // QUARTER
+        config["speed"] = 1
+    return config
 
 
 def configured(owner: str, site: str) -> bool:
@@ -62,25 +67,25 @@ def _prepare(owner: str, site: str, *, paused: bool, previous: dict | None = Non
         with TemporaryDirectory() as folder, duckdb.connect() as con:
             file = Path(folder) / "silver.parquet"
             file.write_bytes(parquet)
-            before, after = con.execute("""
-                SELECT count_if(ts15 < ?), count_if(ts15 >= ?)
+            first_day, last_day = con.execute("""
+                SELECT CAST(min(ts15) AS DATE), CAST(max(ts15) AS DATE)
                 FROM read_parquet(?) WHERE ts15 >= ? AND ts15 < ?
-            """, [START, START, str(file), MONTH_START, END]).fetchone()
-            if not before or not after:
-                raise ValueError("El histórico debe tener cortes de septiembre antes y después del día 15.")
+            """, [str(file), START, END]).fetchone()
+            if first_day != START.date() or last_day != (END - QUARTER).date():
+                raise ValueError("El histórico debe incluir lecturas del 1 y del 30 de septiembre.")
         key = f"{_prefix(owner, site)}/replay-{uuid4().hex}.parquet"
         storage.put_asset(key, parquet, "application/octet-stream")
     now = _clock().isoformat()
     return {"started_at": now, "anchor_at": None if paused else now, "position": 0,
-            "updated_at": now, "digest": digest, "parquet_key": key}
+            "updated_at": now, "digest": digest, "parquet_key": key, "speed": 1}
 
 
-def start(owner: str, site: str) -> dict:
+def start(owner: str, site: str, *, paused: bool = False) -> dict:
     with _lock:
         storage.get_site(owner, site)
         if _config(owner, site):
             raise ValueError("Este local ya tiene una reproducción programada.")
-        config = _prepare(owner, site, paused=False)
+        config = _prepare(owner, site, paused=paused)
         _persist(owner, site, config, overwrite=False)
         return {"started_at": config["started_at"]}
 
@@ -91,12 +96,13 @@ def _progress(config: dict, now: datetime) -> tuple[int, bool, str | None]:
     if anchor is None:
         return position, True, config.get("updated_at") if position else None
     uptime = now - datetime.fromisoformat(anchor)
-    advanced = min(BLOCKS - position, max(0, int(uptime.total_seconds() // SECONDS_PER_BLOCK)))
-    received = (datetime.fromisoformat(anchor) + timedelta(seconds=advanced * SECONDS_PER_BLOCK)).isoformat() if advanced else config.get("updated_at")
+    interval = SECONDS_PER_BLOCK / config["speed"]
+    advanced = min(BLOCKS - position, max(0, int(uptime.total_seconds() // interval)))
+    received = (datetime.fromisoformat(anchor) + timedelta(seconds=advanced * interval)).isoformat() if advanced else config.get("updated_at")
     return position + advanced, False, received if position + advanced else None
 
 
-def control(owner: str, site: str, action: str) -> None:
+def control(owner: str, site: str, action: str, speed: int | None = None) -> None:
     with _lock:
         storage.get_site(owner, site)
         config = _config(owner, site)
@@ -109,7 +115,14 @@ def control(owner: str, site: str, action: str) -> None:
             _persist(owner, site, next_config, overwrite=True)
             return
         if position >= BLOCKS:
-            raise ValueError("Septiembre ya cerró. Usa Reiniciar al 15 sep para empezar de nuevo.")
+            raise ValueError("Septiembre ya cerró. Usa Reiniciar septiembre para empezar de nuevo.")
+        if action == "speed":
+            if speed not in (1, 300, 3600):
+                raise ValueError("Selecciona una velocidad de reproducción.")
+            config.update(speed=speed, position=position, updated_at=now.isoformat(),
+                          anchor_at=None if paused else now.isoformat())
+            _persist(owner, site, config, overwrite=True)
+            return
         if (action == "pause" and paused) or (action == "resume" and not paused):
             return
         config.update(position=position + int(action == "step"), updated_at=now.isoformat(),
@@ -121,7 +134,7 @@ def state(owner: str, site: str) -> dict | None:
     config = _config(owner, site)
     if not config:
         return None
-    return _status_for(site, *_progress(config, _clock()))
+    return {**_status_for(site, *_progress(config, _clock())), "replay_speed": config["speed"]}
 
 
 def _status_for(site: str, published: int, paused: bool, received: str | None) -> dict:

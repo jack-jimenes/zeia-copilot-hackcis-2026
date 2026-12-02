@@ -31,6 +31,8 @@ export interface MonthOption {
 }
 
 export interface ForensicBreakdown {
+  reactive_billed_kvarh?: number | null;
+  reactive_billed_pen?: number | null;
   ym: string;
   label: string;
   total_usd: number;
@@ -43,6 +45,7 @@ export interface ForensicBreakdown {
   efecto_volumen_y_otros_pen: number;
   desperdicio_total_pen: number;
   desperdicio_nocturno_pen: number;
+  desperdicio_nocturno_usd?: number;
   desperdicio_picos_hp_pen: number;
   desperdicio_reactiva_pen: number;
   evitable_night_kwh: number;
@@ -248,6 +251,77 @@ export interface PortfolioPayload {
   sites: PortfolioSite[];
 }
 
+export interface CircuitAnomaly30Pct {
+  circuit_id: string;
+  circuit_code: string;
+  friendly_name: string;
+  area_id: string;
+  ym: string;
+  previous_ym: string;
+  consumo_actual: number;
+  promedio_mes_anterior: number;
+  umbral_30_pct: number;
+  variacion_pct: number;
+  unit: string;
+  severity: string;
+  message: string;
+}
+
+export interface ClosedDoorsCircuit {
+  circuit_id: string;
+  circuit_code: string;
+  friendly_name: string;
+  area_id: string;
+  area_label: string;
+  night_kwh: number;
+  night_avg_kw: number;
+  night_share_pct: number;
+  est_night_pen: number;
+  est_night_usd: number;
+  is_high: boolean;
+}
+
+export interface ClosedDoorsAnalysis {
+  window: string;
+  window_label: string;
+  night_kwh: number;
+  evitable_night_kwh: number;
+  cost_pen: number;
+  cost_usd: number;
+  total_night_energy_pen: number;
+  total_night_energy_usd: number;
+  lighting_high_night: boolean;
+  hvac_high_night: boolean;
+  high_consumption_circuits: ClosedDoorsCircuit[];
+  summary_text: string;
+}
+
+export interface PeakDeviceItem {
+  circuit_id: string;
+  circuit_code: string;
+  friendly_name: string;
+  area_id: string;
+  kw: number;
+  share_pct: number;
+}
+
+export interface PeakDemandHPAnalysis {
+  window: string;
+  window_label: string;
+  peak_kw: number;
+  peak_timestamp: string | null;
+  contracted_kw: number;
+  kw_hp_pen: number;
+  kw_hp_usd: number;
+  est_peak_billing_pen: number;
+  est_peak_billing_usd: number;
+  recoverable_peak_kw: number;
+  recoverable_peak_pen: number;
+  recoverable_peak_usd: number;
+  devices: PeakDeviceItem[];
+  impact_explanation: string;
+}
+
 export interface DashboardPayload {
   empty_state: boolean;
   site_id: string;
@@ -286,6 +360,9 @@ export interface DashboardPayload {
   };
   iot_status?: IotStatus;
   managed_onboarding?: boolean;
+  circuit_anomalies_30pct?: CircuitAnomaly30Pct[];
+  closed_doors_analysis?: ClosedDoorsAnalysis;
+  peak_demand_hp?: PeakDemandHPAnalysis;
 }
 
 export interface HistoryMetrics {
@@ -552,7 +629,33 @@ export interface ToolTraceStep {
   source: string;
 }
 
-export interface ChatResponse {
+export type AgentTopic = "reactive" | "bill" | "consumption" | "equipment" | "equipment_peak" | "shutdown" |
+  "peak" | "night" | "anomalies" | "savings" | "simulation" | "help" | "general" | "clarify";
+export type AgentScope = "month" | "all_invoices";
+
+export type AgentTarget = "bill" | "consumption" | "reactive" | "equipment" | "peak" | "night" | "anomalies" |
+  "opportunities" | "infrastructure" | "simulator" | "period";
+
+export type AgentGuide = {
+  month: string;
+  navigate: boolean;
+  change_period?: boolean;
+  kind: AgentTarget;
+  targets?: AgentTarget[];
+  circuit?: string;
+  area?: string;
+  label?: string;
+  floor?: number;
+};
+
+export interface AgentTurn {
+  topic?: AgentTopic | null;
+  period?: string | null;
+  guide?: AgentGuide | null;
+  options?: { label: string; question: string }[];
+}
+
+export interface ChatResponse extends AgentTurn {
   mode: string;
   model: string;
   answer: string;

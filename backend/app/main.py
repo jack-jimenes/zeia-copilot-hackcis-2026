@@ -22,6 +22,7 @@ from postgrest.exceptions import APIError
 from starlette.concurrency import run_in_threadpool
 from storage3.exceptions import StorageApiError
 
+from app.agents import model_agent
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
 from app.services import auth, gateways, historical_replay, telemetry_publisher
@@ -31,7 +32,7 @@ from app.services.cad_extraction import stable_id
 from app.services.custom_sites import onboard_new_site, onboard_site_events
 from app.services.history_ingest import ingest_history_csv
 from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
-from app.services.pdf_ingest import InvalidDocument, ingest_invoice_pdf
+from app.services.pdf_ingest import InvalidDocument, import_kallpa, ingest_invoice_pdf
 from app.services.simulator import run_simulation
 from app.services.unifilar import CAD_ANALYSIS_VERSION, CAD_TYPES, asset_key, evidence_key, import_unifilar
 from app.services.storage import EmailTaken, OlderIotBlock, SiteBusy, SiteNotFound, storage
@@ -107,6 +108,14 @@ class SimulateRequest(SiteRequest):
 
 class ChatRequest(SiteRequest):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
+    scope: Literal["month", "all_invoices"] = "month"
+    previous_topic: model_agent.Topic | None = None
+    previous_month: Period | None = None
+    previous_targets: list[model_agent.Target] = Field(default_factory=list, max_length=4)
+
+
+class AgentModelRequest(BaseModel):
+    model: model_agent.Model
 
 
 class CadAssignment(BaseModel):
@@ -240,7 +249,8 @@ class GatewayBinding(BaseModel):
 
 
 class ReplayControl(BaseModel):
-    action: Literal["pause", "resume", "step", "reset"]
+    action: Literal["pause", "resume", "step", "reset", "speed"]
+    speed: Literal[1, 300, 3600] | None = None
 
 
 SiteTime = Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
@@ -292,6 +302,8 @@ def admin_gateway(owner: UUID, site: UUID, admin: Admin) -> dict:
     config = gateways.get_gateway(owner_id, site_id)
     plan = record.get("plan_key")
     return {**gateways.public_gateway(config), "status": iot_status(owner_id, site_id, verify_owner=False),
+            "replay": historical_replay.state(owner_id, site_id),
+            "replay_available": not record.get("telemetry_linked") and site_id not in telemetry_publisher.configured_sites(),
             "interval_minutes": telemetry_publisher.SECONDS_PER_BLOCK // 60,
             "operating_hours": storage.operating_hours(owner_id, site_id),
             "documents": {
@@ -311,6 +323,9 @@ def admin_telemetry(owner: UUID, site: UUID, admin: Admin) -> dict:
 @app.put("/api/admin/managers/{owner}/sites/{site}/telemetry")
 def admin_link_telemetry(owner: UUID, site: UUID, admin: Admin) -> dict:
     owner_id, site_id = str(owner), str(site)
+    storage.get_site(owner_id, site_id)
+    if historical_replay.configured(owner_id, site_id):
+        raise HTTPException(409, detail="La sede ya tiene una reproducción de septiembre configurada.")
     storage.link_dataset(owner_id, site_id)
     try:
         telemetry_publisher.publish_datasets(datetime.now(timezone.utc), selected=storage.get_site(owner_id, site_id))
@@ -337,6 +352,9 @@ def admin_bind_gateway(owner: UUID, site: UUID, req: GatewayBinding, admin: Admi
 
 @app.post("/api/admin/managers/{owner}/sites/{site}/replay")
 def admin_start_replay(owner: UUID, site: UUID, admin: Admin) -> dict:
+    record = storage.get_site(str(owner), str(site))
+    if record.get("telemetry_linked") or str(site) in telemetry_publisher.configured_sites():
+        raise HTTPException(409, detail="La sede publica cortes históricos por el gateway automático.")
     try:
         return historical_replay.start(str(owner), str(site))
     except ValueError as exc:
@@ -353,7 +371,7 @@ def admin_replay_status(owner: UUID, site: UUID, admin: Admin) -> dict:
 @app.put("/api/admin/managers/{owner}/sites/{site}/replay")
 def admin_control_replay(owner: UUID, site: UUID, req: ReplayControl, admin: Admin) -> dict:
     try:
-        historical_replay.control(str(owner), str(site), req.action)
+        historical_replay.control(str(owner), str(site), req.action, req.speed)
         return admin_replay_status(owner, site, admin)
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
@@ -389,15 +407,47 @@ def api_simulate(req: SimulateRequest, user: CurrentUser) -> dict:
 
 @app.post("/api/agent/chat")
 def api_agent_chat(req: ChatRequest, user: CurrentUser) -> dict:
-    return chat_executive(req.question, _dashboard(user, req.tc, req.month, req.site_id))
+    return chat_executive(req.question, _chat_dashboard(req, user), req.scope, req.previous_topic, req.previous_month,
+                          req.previous_targets, lambda month: _chat_dashboard(req, user, month))
+
+
+def _chat_dashboard(req: SiteRequest, user: dict, month: str | None = None) -> dict:
+    dashboard = get_dashboard_payload(tc=req.tc, month=month or req.month,
+                                      site_id=str(req.site_id) if req.site_id else None,
+                                      owner_id=user["id"], include_agent_data=True)
+    if dashboard["empty_state"]:
+        raise HTTPException(404, detail="Selecciona una sede para consultar sus datos.")
+    return dashboard
 
 
 @app.post("/api/agent/chat/stream")
 def api_agent_chat_stream(req: ChatRequest, user: CurrentUser) -> StreamingResponse:
     return StreamingResponse(
-        stream_chat_executive(req.question, _dashboard(user, req.tc, req.month, req.site_id)),
+        stream_chat_executive(req.question, _chat_dashboard(req, user), req.scope, req.previous_topic, req.previous_month,
+                              req.previous_targets, lambda month: _chat_dashboard(req, user, month)),
         media_type="text/event-stream", headers={"X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/agent/suggestions")
+def api_agent_suggestions(req: SiteRequest, user: CurrentUser) -> dict:
+    return {"questions": model_agent.suggest(_chat_dashboard(req, user))}
+
+
+@app.get("/api/admin/ai")
+def admin_ai(admin: Admin) -> dict:
+    return model_agent.usage_status()
+
+
+@app.put("/api/admin/ai")
+def admin_ai_model(req: AgentModelRequest, admin: Admin) -> dict:
+    model_agent.set_model(req.model)
+    return model_agent.usage_status()
+
+
+@app.get("/api/admin/ai/sol")
+def admin_ai_sol(admin: Admin) -> dict:
+    return model_agent.sol_status()
 
 
 @app.post("/api/voice/briefing")
@@ -424,9 +474,14 @@ async def _read_upload(file: UploadFile, kind: str, limit: int = MAX_UPLOAD_BYTE
 @app.post("/api/invoices/upload")
 async def api_upload_invoice(user: CurrentUser, site_id: Annotated[UUID, Form()],
                              file: UploadFile = File(...), tc: float = Form(default=3.75, gt=0, le=15)) -> dict:
+    _require_self_service()
+    return await _upload_invoice(user["id"], str(site_id), file, tc)
+
+
+async def _upload_invoice(owner: str, site_id: str, file: UploadFile, tc: float) -> dict:
     content = await _read_upload(file, "El recibo")
     try:
-        return await run_in_threadpool(ingest_invoice_pdf, user["id"], str(site_id), content, file.filename or "", tc)
+        return await run_in_threadpool(ingest_invoice_pdf, owner, site_id, content, file.filename or "", tc)
     except InvalidDocument as exc:
         raise HTTPException(400, detail=str(exc)) from exc
     except ValueError as exc:
@@ -467,7 +522,30 @@ async def admin_onboard_site(owner: UUID, admin: Admin, site_name: str = Form(..
 
 @app.post("/api/admin/managers/{owner}/sites/{site}/invoices")
 async def admin_upload_invoice(owner: UUID, site: UUID, admin: Admin, file: UploadFile = File(...)) -> dict:
-    return await api_upload_invoice({"id": str(owner)}, site, file, 3.75)
+    return await _upload_invoice(str(owner), str(site), file, 3.75)
+
+
+@app.post("/api/admin/managers/{owner}/invoices")
+async def admin_import_invoices(owner: UUID, admin: Admin, files: list[UploadFile] = File(...),
+                                selected_site: UUID | None = Form(default=None)) -> dict:
+    if not 1 <= len(files) <= 20:
+        raise HTTPException(422, detail="Envía entre uno y veinte PDF por lote.")
+    owner_id = str(owner)
+    sites = {site["site_id"]: site["name"] for site in await run_in_threadpool(storage.list_sites, owner_id)}
+    selected = str(selected_site) if selected_site else None
+    if selected and selected not in sites:
+        raise SiteNotFound
+    supplies = await run_in_threadpool(storage.invoice_supplies, owner_id)
+    results = []
+    for file in files:
+        filename = Path(file.filename or "recibo.pdf").name
+        try:
+            content = await _read_upload(file, "El recibo")
+            row = await run_in_threadpool(import_kallpa, owner_id, filename, content, sites, supplies, selected)
+        except HTTPException as exc:
+            row = {"filename": filename, "status": "invalid", "message": str(exc.detail)}
+        results.append(row)
+    return {"results": results}
 
 
 @app.post("/api/sites/onboard/stream")
@@ -642,11 +720,7 @@ def _ingest_history(owner: str, site: str, content: BinaryIO, tc: float) -> dict
 @app.post("/api/sites/{site_id}/ingest-history")
 async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile = File(...),
                              tc: float = Form(default=3.75, gt=0, le=15)) -> dict:
-    if (
-        settings.ADMIN_USER_IDS.strip() or settings.use_supabase or settings.RAILWAY_ENVIRONMENT
-        or settings.APP_ENV.lower() not in {"development", "test"}
-    ):
-        raise HTTPException(403, detail="El histórico se prepara desde el servidor de ZEIA.")
+    _require_self_service()
     owner, site = user["id"], str(site_id)
     await run_in_threadpool(storage.get_site, owner, site)
     if await run_in_threadpool(historical_replay.configured, owner, site):

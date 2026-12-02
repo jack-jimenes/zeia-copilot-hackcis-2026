@@ -1187,7 +1187,8 @@ def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monke
     storage.put_asset(telemetry_publisher.BASE_PARQUET_KEY, parquet, "application/octet-stream")
     historical_replay._data.cache_clear()
     monkeypatch.setattr(telemetry_publisher, "source_cut",
-                        lambda stamp: historical_replay.START if stamp < current else historical_replay.START + telemetry_publisher.INTERVAL)
+                        lambda stamp: telemetry_publisher.SOURCE_START if stamp < current
+                        else telemetry_publisher.SOURCE_START + telemetry_publisher.INTERVAL)
     assert not client.get(url, headers=headers).json()["is_live"]
     assert client.put(url, headers=manager[1]).status_code == 403
     linked = client.put(url, headers=headers).json()
@@ -1209,21 +1210,24 @@ def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monke
     historical_replay._data.cache_clear()
 
 
-def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkeypatch):
+def test_replay_closes_full_september_with_receipt_pending(client, manager, monkeypatch):
+    from app.agents import model_agent
     from app.services import historical_replay
     from app.services.history_ingest import ingest_history_csv
 
     admin, _ = register(client, "replay-admin@example.test")
     owner = manager[0]["user"]["id"]
     site = register_plan(client, manager[1]).json()["site"]["site_id"]
+    monkeypatch.setattr(settings, "IOT_BASE_SITE_ID", site)
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
     session = client.post("/api/admin/login", json={"email": "replay-admin@example.test", "password": PASSWORD}).json()
     headers = {"Authorization": f"Bearer {session['token']}"}
     invoice = client.post("/api/invoices/upload", headers=manager[1], data={"site_id": site},
                           files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")})
-    assert invoice.status_code == 200, invoice.text
+    assert invoice.status_code == 403
     data = ("Fecha,Hora,Punto de Medicion,kW\n"
-            "2026-09-15,23:45,TD-A2,20\n2026-09-16,00:00,TD-A2,40\n2026-09-30,23:45,TD-A2,60\n").encode()
+            "2026-09-01,00:00,TD-A2,20\n2026-09-01,00:15,TD-A2,40\n"
+            "2026-09-30,18:00,TD-A2,80\n2026-09-30,23:45,TD-A2,60\n").encode()
     assert client.post(f"/api/sites/{site}/ingest-history", headers=manager[1],
                        files={"file": ("datos.csv", data, "text/csv")}).status_code == 403
     ingest_history_csv(owner, site, data)
@@ -1236,11 +1240,20 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     monkeypatch.setattr(historical_replay, "_clock", lambda: now)
     monkeypatch.setattr(historical_replay, "view", lambda owner, site: get_replay(owner, site, now=now))
     initial = dashboard(client, manager, site)
-    assert initial["has_invoice"] is False and initial["historical_metrics"]["energy_kwh"] == 5
+    assert initial["has_invoice"] is False and "historical_metrics" not in initial
+    monkeypatch.setattr(model_agent, "decide", lambda *_: (
+        model_agent.Decision(topic="reactive", months=["2026-08"]), model_agent.RECOMMENDED,
+    ))
+    reply = client.post("/api/agent/chat", headers=manager[1], json={
+        "question": "¿Qué costo tuvo la reactiva en septiembre?", "site_id": site, "month": "2026-08",
+    }).json()
+    assert reply["period"] == "2026-09" and "Recibo pendiente" in reply["answer"]
+    assert reply["guide"] == {"kind": "period", "month": "2026-09", "navigate": True}
     now = started + timedelta(seconds=historical_replay.SECONDS_PER_BLOCK)
     following = dashboard(client, manager, site)
-    assert following["historical_metrics"]["energy_kwh"] == 15
-    assert following["iot_status"]["last_virtual_ts"] == "2026-09-16T00:00:00-05:00"
+    assert following["historical_metrics"]["energy_kwh"] == 5
+    assert following["peak_demand_hp"]["peak_kw"] == 0
+    assert following["iot_status"]["last_virtual_ts"] == "2026-09-01T00:00:00-05:00"
     pause = client.put(url, headers=headers, json={"action": "pause"}).json()
     assert pause["replay_paused"] and pause["blocks_received"] == 1
     now = started + timedelta(minutes=10)
@@ -1248,20 +1261,21 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     step = client.put(url, headers=headers, json={"action": "step"}).json()
     assert step["replay_paused"] and step["blocks_received"] == 2
     assert client.put(url, headers=headers, json={"action": "resume"}).json()["replay_paused"] is False
-    now += timedelta(days=15)
+    assert client.put(url, headers=headers, json={"action": "speed", "speed": 3600}).json()["replay_speed"] == 3600
+    now += timedelta(minutes=12)
     finished = dashboard(client, manager, site)
-    assert finished["has_invoice"] is True
-    assert finished["historical_metrics"]["energy_kwh"] == 30
+    assert finished["has_invoice"] is False
+    assert finished["historical_metrics"]["energy_kwh"] == 50
+    assert finished["peak_demand_hp"]["peak_kw"] == 80
     assert finished["iot_status"]["replay_finished"] and not finished["iot_status"]["is_live"]
     assert finished["iot_status"]["last_virtual_ts"] == "2026-09-30T23:45:00-05:00"
     assert client.post(url, headers=headers).status_code == 422
-    updated = data.replace(b"23:45,TD-A2,20", b"23:45,TD-A2,32")
-    assert client.post(url.rsplit("/", 1)[0] + "/history", headers=headers,
-                       files={"file": ("nuevo.csv", updated, "text/csv")}).status_code == 404
+    updated = data.replace(b"00:00,TD-A2,20", b"00:00,TD-A2,32")
     ingest_history_csv(owner, site, updated)
     rewind = client.put(url, headers=headers, json={"action": "reset"}).json()
     assert rewind["replay_paused"] and rewind["blocks_received"] == 0
-    assert rewind["replay_as_of"] == "2026-09-16T00:00:00-05:00"
+    assert rewind["replay_as_of"] == "2026-09-01T00:00:00-05:00"
+    assert client.put(url, headers=headers, json={"action": "step"}).json()["blocks_received"] == 1
     restarted = dashboard(client, manager, site)
     assert restarted["has_invoice"] is False and restarted["historical_metrics"]["energy_kwh"] == 8
 
@@ -1276,22 +1290,24 @@ def test_salaverry_publishes_september_from_private_history_without_recounting(c
                        files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")}).status_code == 200
     ingest_history_csv(owner, site, (
         "Fecha,Hora,Punto de Medicion,kW\n"
-        "2026-04-01,00:00,TG-TR1,12\n2026-09-15,23:45,TG-TR1,20\n"
-        "2026-09-16,00:00,TG-TR1,40\n2026-09-16,00:15,TG-TR1,24\n2026-09-30,23:45,TG-TR1,60\n"
+        "2026-04-01,00:00,TG-TR1,12\n2026-09-01,00:00,TG-TR1,20\n"
+        "2026-09-01,00:15,TG-TR1,40\n2026-09-01,00:30,TG-TR1,24\n2026-09-30,23:45,TG-TR1,60\n"
     ).encode())
     initial = dashboard(client, manager, site)
     assert initial["selected_month"] == "2026-09" and not initial["has_invoice"]
-    assert initial["historical_metrics"]["energy_kwh"] == 5
+    assert "historical_metrics" not in initial
     assert {"2026-04", "2026-09"} <= {month["ym"] for month in initial["active_months"]}
 
     now = telemetry_publisher.boundary(datetime.now(timezone.utc))
     telemetry_publisher.publish_datasets(now)
     following = dashboard(client, manager, site)
-    assert following["historical_metrics"]["energy_kwh"] == 15
-    assert following["iot_status"]["demand_kw"] == 40
+    assert following["historical_metrics"]["energy_kwh"] == 5
+    assert following["iot_status"]["demand_kw"] == 20
     telemetry_publisher.publish_datasets(now + timedelta(seconds=899))
-    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 15
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 5
     telemetry_publisher.publish_datasets(now + telemetry_publisher.INTERVAL)
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 15
+    telemetry_publisher.publish_datasets(now + 2 * telemetry_publisher.INTERVAL)
     assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 21
 
     month_close = now + (historical_replay.BLOCKS - 1) * telemetry_publisher.INTERVAL
@@ -1301,7 +1317,7 @@ def test_salaverry_publishes_september_from_private_history_without_recounting(c
     telemetry_publisher.publish_datasets(month_close + telemetry_publisher.INTERVAL)
     repeated = dashboard(client, manager, site)
     assert repeated["historical_metrics"]["energy_kwh"] == 36 and repeated["has_invoice"]
-    assert repeated["iot_status"]["demand_kw"] == 40
+    assert repeated["iot_status"]["demand_kw"] == 20
 
 
 def test_server_publishes_aligned_telemetry_and_cycles_at_month_end(client, manager):
@@ -1482,3 +1498,72 @@ def test_demo_auth_and_curated_cad_executive_upload(client, manager, site, monke
     assert demo_db.json()["is_demo"] is True
     demo_headers = {"Authorization": f"Bearer {demo_db.json()['token']}"}
     assert client.delete(f"/api/sites/{site_id}", headers=demo_headers).status_code == 403
+
+
+def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
+    site_id = register_plan(client, manager[1]).json()["site"]["site_id"]
+    headers = manager[1]
+    # Agregar recibo de setiembre para comparar agosto vs setiembre
+    inv = client.post("/api/invoices/upload", headers=headers, data={"site_id": site_id},
+                      files={"file": ("setiembre.pdf", invoice_pdf("Setiembre 2026", "7500.00"), "application/pdf")})
+    assert inv.status_code == 200, inv.text
+
+    # CSV multi-mes con:
+    # - Regla 1: TD-A1 sube de 10 kW (ago) a 20 kW (set) (+100 % > +30 %), TD-A2 se mantiene igual (10 kW -> 10 kW)
+    # - Regla 2: horario 23:00–07:00 incluye 23:15 y 01:00; TD-A1 (Iluminación) y CHILLER-1 (Aire Acondicionado) consumen alto de madrugada
+    # - Regla 3: Hora Punta 18:00–23:00 tiene pico simultáneo el 2026-09-15 19:30 con CHILLER-1 (120 kW) + TD-A1 (30 kW) + C-003 (15 kW)
+    rows = [
+        "Fecha,Hora,Punto de Medicion,kW",
+        "2026-08-15,12:00,TD-A1,10",
+        "2026-08-15,12:00,TD-A2,10",
+        "2026-08-15,19:00,CHILLER-1,40",
+        "2026-09-15,12:00,TD-A1,20",
+        "2026-09-15,12:00,TD-A2,10",
+        "2026-09-15,23:15,TD-A1,24",
+        "2026-09-15,23:15,CHILLER-1,18",
+        "2026-09-15,19:30,CHILLER-1,120",
+        "2026-09-15,19:30,TD-A1,30",
+        "2026-09-15,19:30,C-003,15",
+    ]
+    upload = client.post(
+        f"/api/sites/{site_id}/ingest-history",
+        headers=headers,
+        files={"file": ("historico.csv", "\n".join(rows) + "\n", "text/csv")},
+    )
+    assert upload.status_code == 200, upload.text
+    dash = dashboard(client, manager, site_id)
+    assert dash["selected_month"] == "2026-09"
+
+    # Regla 1: +30 % por circuito/equipo
+    anoms30 = {row["circuit_id"]: row for row in dash["circuit_anomalies_30pct"]}
+    assert "tda1" in anoms30 and anoms30["tda1"]["variacion_pct"] > 30
+    assert "tda2" not in anoms30
+
+    # Regla 2: Puertas cerradas 23:00 a 07:00 en Iluminación y Aire Acondicionado, en S/ y US$
+    closed = dash["closed_doors_analysis"]
+    assert closed["window"] == "23:00 a 07:00"
+    assert closed["night_kwh"] == pytest.approx((24 + 18) * 0.25)
+    assert closed["lighting_high_night"] is True
+    assert closed["hvac_high_night"] is True
+    assert closed["cost_pen"] > 0 and closed["cost_usd"] > 0
+    assert dash["current_kpis"]["desperdicio_nocturno_usd"] > 0
+
+    # Regla 3: Pico simultáneo en Hora Punta 18:00 a 23:00 y dispositivos responsables
+    peak = dash["peak_demand_hp"]
+    assert peak["window"] == "18:00 a 23:00"
+    assert peak["peak_kw"] == pytest.approx(165.0)
+    assert peak["peak_timestamp"] == "2026-09-15 19:30"
+    assert [d["circuit_id"] for d in peak["devices"][:3]] == ["chiller1", "tda1", "c003"]
+    assert "5 veces" in peak["impact_explanation"]
+
+    # Agente IA expone las 3 reglas
+    chat = client.post(
+        "/api/agent/chat",
+        headers=headers,
+        json={"site_id": site_id, "month": "2026-09", "question": "¿Qué anomalías +30 %, consumo nocturno y pico en hora punta hay?"},
+    )
+    assert chat.status_code == 200, chat.text
+    answer = chat.json()["answer"]
+    assert "23:00" in answer and "US$" in answer and "S/" in answer
+    assert "Iluminación" in answer and "Aire Acondicionado" in answer
+    assert "18:00" in answer and "5 veces" in answer and "165.0" in answer

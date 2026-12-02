@@ -3,7 +3,8 @@
 Implementa:
   - Auditoría Forense "Efecto Mercado vs. Efecto Desperdicio"
   - Cobertura transparente de sub-medición (~83.8% medido / ~16.2% resto de sede)
-  - Perfil 24h (Puertas Cerradas 00-06h vs Hora Punta 18-23h)
+  - Perfil 24h (Puertas Cerradas 23-07h vs Hora Punta 18-23h)
+  - Regla +30% por circuito/equipo, consumo fantasma (S/ y US$) y pico simultáneo en Hora Punta
   - Pareto de circuitos en Soles e incidencias Puntuales vs Sistémicas
   - Forecasting diario de cierre a 30 días
 """
@@ -14,6 +15,8 @@ import json
 import sys
 from calendar import monthrange
 from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import duckdb
@@ -145,9 +148,10 @@ def compute_forensic_breakdown(
     kwh_hfp_pen = marginal_kwh_hfp_pen(inv, tc)
     kw_hp_pen = marginal_kw_hp_pen(inv, tc, include_vad=False)
 
-    # Descontamos ~5 kW de iluminación de seguridad/vigilancia legítima (5 kW * 7h * 30d = 1,050 kWh)
-    evitable_night_kwh = max(tele["night_avoidable_kwh"] - 1050.0, 0.0)
+    # Descontamos ~5 kW de iluminación de seguridad/vigilancia legítima (5 kW * 8h * 30d = 1,200 kWh para 23:00–07:00)
+    evitable_night_kwh = max(tele["night_avoidable_kwh"] - 1200.0, 0.0)
     desperdicio_nocturno_pen = round(evitable_night_kwh * kwh_hfp_pen, 2)
+    desperdicio_nocturno_usd = round(desperdicio_nocturno_pen / tc, 2) if tc > 0 else 0.0
 
     # 2. Exceso de demanda coincidente evitable por escalonamiento de Chillers sobre baseline eficiente (534 kW)
     excess_hp_kw = max(inv["demanda_coincidente_kw"] - 534.0, 0.0)
@@ -183,6 +187,7 @@ def compute_forensic_breakdown(
         "efecto_volumen_y_otros_pen": efecto_volumen_y_otros_pen,
         "desperdicio_total_pen": desperdicio_total_pen,
         "desperdicio_nocturno_pen": desperdicio_nocturno_pen,
+        "desperdicio_nocturno_usd": desperdicio_nocturno_usd,
         "desperdicio_picos_hp_pen": desperdicio_picos_hp_pen,
         "desperdicio_reactiva_pen": desperdicio_reactiva_pen,
         "evitable_night_kwh": round(evitable_night_kwh, 0),
@@ -319,7 +324,7 @@ SIMULATED_SITES_CATALOG: dict[str, dict[str, Any]] = {
         "peak_mult": 1.0,
         "react_mult": 1.0,
         "contracted_kw": 686,
-        "top_issue": "Luces encendidas en Piso 2 (00–07 h) y picos simultáneos de aire central",
+        "top_issue": "Luces encendidas en Piso 2 (23–07 h) y picos simultáneos de aire central",
     },
     "sim_jockey": {
         "site_id": "sim_jockey",
@@ -535,9 +540,9 @@ def _build_business_areas(
             "cost_pen": alum_cost,
             "share_pct": round((alum_cost / total_bill) * 100.0, 1),
             "status": "critical",
-            "plain_headline": "Consumo continuo con tienda cerrada (12:00 a.m. – 7:00 a.m.)",
+            "plain_headline": "Consumo continuo con tienda cerrada (11:00 p.m. – 7:00 a.m.)",
             "plain_diagnosis": "Piso 2 concentra la mayor carga nocturna de luminarias activas fuera de horario comercial, dejando margen inmediato de recorte.",
-            "plain_strategy": "Programar apagado automático desde las 10:15 p.m. dejando solo el circuito mínimo de seguridad y vigilancia.",
+            "plain_strategy": "Programar apagado automático desde las 11:00 p.m. dejando solo el circuito mínimo de seguridad y vigilancia.",
             "monthly_savings_pen": illum_save,
             "annual_savings_pen": round(illum_save * 12, 2),
             "technical_ref": "TG-TR1 / TD-A1..TD-A4",
@@ -704,9 +709,9 @@ def _build_savings_ledger(
             "area_name": "Iluminación de Tienda",
             "title": f"Corte automático nocturno liderado por {floor_label}{sep_suffix}",
             "tariff_axis": "ENERGIA_NOCTURNA",
-            "tariff_badge": "Energía fuera de horario (00–07 h)",
+            "tariff_badge": "Energía fuera de horario (23–07 h)",
             "event_impact_text": f"~S/ {illum_pen / 30:,.0f} por noche desperdiciados · {floor_kw} kW continuos en {floor_label}",
-            "automation_control": "Encendido/apagado programado 10:15 p.m.–7:00 a.m. conservando solo luces de vigilancia",
+            "automation_control": "Encendido/apagado programado 11:00 p.m.–7:00 a.m. conservando solo luces de vigilancia",
             "monthly_savings_pen": illum_pen,
             "annual_savings_pen": round(illum_pen * 12, 2),
             "technical_ref": "TG-TR1 / TD-A2",
@@ -719,7 +724,7 @@ def _build_savings_ledger(
             "area_name": "Cajas y Servicios Generales",
             "title": "Reducir carga residual en zonas operativas y fuerzas con tienda cerrada",
             "tariff_axis": "ENERGIA_NOCTURNA",
-            "tariff_badge": "Energía fuera de horario (00–07 h)",
+            "tariff_badge": "Energía fuera de horario (23–07 h)",
             "event_impact_text": f"~S/ {serv_pen / 30:,.0f} por noche en circuitos operativos fuera de horario",
             "automation_control": "Apagado escalonado de fuerza no esencial al cierre manteniendo TI, cámaras y frío crítico",
             "monthly_savings_pen": serv_pen,
@@ -739,7 +744,7 @@ def _reference_breakdown(invoice: dict, base: dict, tc: float) -> dict:
     total = round(pen + usd * tc, 2)
     base_total = round(base.get("total_pen", 0) + base.get("total_usd", 0) * tc, 2)
     energy = invoice.get("medidor_kwh", 0)
-    night_fraction = sum(FALLBACK_REFERENCE_PROFILE["hourly"][:7])
+    night_fraction = sum(FALLBACK_REFERENCE_PROFILE["hourly"][:7]) + FALLBACK_REFERENCE_PROFILE["hourly"][23]
     night_kwh = energy * night_fraction * FALLBACK_REFERENCE_PROFILE["avoidable_night_share"]
     priced = "brg_factor" in invoice
     energy_price = marginal_kwh_hfp_pen(invoice, tc) if priced else (total / energy if energy else 0)
@@ -761,7 +766,11 @@ def _reference_breakdown(invoice: dict, base: dict, tc: float) -> dict:
         "base_operativa_pen": round(max(total - max(market, 0) - waste, 0), 2),
         "delta_vs_apr_pen": round(total - base_total, 2), "efecto_mercado_pen": round(market, 2),
         "efecto_volumen_y_otros_pen": round(total - base_total - market, 2), "desperdicio_total_pen": waste,
-        "desperdicio_nocturno_pen": night, "desperdicio_picos_hp_pen": peak, "desperdicio_reactiva_pen": reactive,
+        "desperdicio_nocturno_pen": night,
+        "desperdicio_nocturno_usd": round(night / tc, 2) if tc > 0 else 0.0,
+        "desperdicio_picos_hp_pen": peak, "desperdicio_reactiva_pen": reactive,
+        "reactive_billed_kvarh": invoice.get("reactiva_kvarh"),
+        "reactive_billed_pen": invoice.get("reactiva_pen_con_igv"),
         "evitable_night_kwh": round(night / energy_price, 2) if energy_price > 0 else 0,
         "recoverable_peak_kw": round(peak / peak_price, 2) if peak_price > 0 else 0,
         "kwh_hfp_pen": round(energy_price, 4), "kw_hp_pen": peak_price,
@@ -802,7 +811,277 @@ def _available_sites(sites: list[dict]) -> list[dict]:
     ]
 
 
-def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | None) -> dict:
+def _hourly_zone(hour: int) -> str:
+    if hour >= 23 or hour < 7:
+        return "Puertas Cerradas"
+    if 18 <= hour <= 22:
+        return "Hora Punta"
+    return "Operación"
+
+
+def _compute_circuit_anomalies_30pct(
+    current_rows: list[dict[str, Any]],
+    previous_rows: list[dict[str, Any]],
+    ym: str,
+    prev_ym: str,
+    *,
+    unit: str = "kWh/día",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Regla +30 %: compara el consumo de cada circuito/equipo contra el promedio del mes anterior + 30 %."""
+    prev_by_id = {row["circuit_id"]: row for row in previous_rows}
+    alerts: list[dict[str, Any]] = []
+    anomalies: list[dict[str, Any]] = []
+    for row in current_rows:
+        cid = row["circuit_id"]
+        prev = prev_by_id.get(cid)
+        if not prev:
+            continue
+        prev_avg = float(prev.get("consumption") or 0.0)
+        curr_val = float(row.get("consumption") or 0.0)
+        if prev_avg <= 0.0:
+            continue
+        threshold = round(prev_avg * 1.30, 2)
+        if curr_val > prev_avg * 1.30:
+            variacion = round(((curr_val / prev_avg) - 1.0) * 100.0, 1)
+            severity = "CRITICA" if variacion >= 60.0 else "ALTA"
+            name = row["friendly_name"]
+            code = row.get("circuit_code") or cid
+            dwg_code = row.get("dwg_code") or code
+            board = row.get("tablero") or "Tablero General"
+            msg = (
+                f"{name} ({code}) registró {curr_val:,.2f} {unit} frente a "
+                f"{prev_avg:,.2f} {unit} del mes anterior ({prev_ym}), superando el umbral +30 % "
+                f"({threshold:,.2f} {unit}, +{variacion} %)."
+            )
+            alerts.append({
+                "circuit_id": cid,
+                "circuit_code": code,
+                "friendly_name": name,
+                "area_id": row.get("area_id", ""),
+                "ym": ym,
+                "previous_ym": prev_ym,
+                "consumo_actual": round(curr_val, 2),
+                "promedio_mes_anterior": round(prev_avg, 2),
+                "umbral_30_pct": threshold,
+                "variacion_pct": variacion,
+                "unit": unit,
+                "severity": severity,
+                "message": msg,
+            })
+            anomalies.append({
+                "anomaly_id": f"ANOM_30PCT_{ym.replace('-', '')}_{cid}",
+                "ym": ym,
+                "event_date": f"{ym} (vs. {prev_ym})",
+                "category": "SOBRECONSUMO_30",
+                "billing_scope": "MENSUAL",
+                "severity": severity,
+                "circuit_id": cid,
+                "friendly_name": name,
+                "dwg_code": dwg_code,
+                "tablero": board,
+                "time_window": "Mensual vs. mes anterior (+30 %)",
+                "metric_kw": round(curr_val, 2),
+                "wasted_kwh": round(max(float(row.get("energy_kwh") or 0.0) - float(prev.get("energy_kwh") or 0.0), 0.0), 1),
+                "est_impact_pen": round(float(row.get("est_impact_pen") or 0.0), 2),
+                "title": f"{name} superó el umbral +30 % (+{variacion} %)",
+                "business_summary": msg,
+                "action_steps": f"Auditar horario de operación y carga conectada en {name} ({dwg_code}).",
+            })
+    alerts.sort(key=lambda item: -item["variacion_pct"])
+    anomalies.sort(key=lambda item: -item["metric_kw"])
+    return alerts, anomalies
+
+
+def _compute_closed_doors_analysis(
+    circuits_list: list[dict[str, Any]],
+    tc: float,
+    energy_price: float,
+    total_night_kwh: float,
+    evitable_night_kwh: float,
+    avoidable_night_pen: float,
+) -> dict[str, Any]:
+    """Consumo Fantasma / Nocturno (23:00 a 07:00) en Iluminación y Aire Acondicionado, en S/ y US$."""
+    area_labels = {"iluminacion": "Iluminación", "climatizacion": "Aire Acondicionado"}
+    analyzed: list[dict[str, Any]] = []
+    for c in circuits_list:
+        area_id = c.get("area_id", "")
+        if area_id not in area_labels:
+            continue
+        night_kwh = float(c.get("night_kwh") or 0.0)
+        if night_kwh <= 0.0:
+            continue
+        energy_kwh = float(c.get("energy_kwh") or 0.0)
+        night_avg_kw = float(c.get("night_avg_kw") or 0.0)
+        night_share = round(100.0 * night_kwh / energy_kwh, 1) if energy_kwh > 0 else 0.0
+        est_pen = round(night_kwh * energy_price, 2) if energy_price > 0 else 0.0
+        est_usd = round(est_pen / tc, 2) if tc > 0 else 0.0
+        is_high = (night_avg_kw >= 5.0) or (night_share >= 20.0)
+        analyzed.append({
+            "circuit_id": c["circuit_id"],
+            "circuit_code": c.get("circuit_code") or c["circuit_id"],
+            "friendly_name": c["friendly_name"],
+            "area_id": area_id,
+            "area_label": area_labels[area_id],
+            "night_kwh": round(night_kwh, 1),
+            "night_avg_kw": round(night_avg_kw, 2),
+            "night_share_pct": night_share,
+            "est_night_pen": est_pen,
+            "est_night_usd": est_usd,
+            "is_high": is_high,
+        })
+    analyzed.sort(key=lambda item: -item["night_kwh"])
+    high_circuits = [item for item in analyzed if item["is_high"]]
+    lighting_high = any(item["area_id"] == "iluminacion" for item in high_circuits)
+    hvac_high = any(item["area_id"] == "climatizacion" for item in high_circuits)
+
+    total_night_pen = round(total_night_kwh * energy_price, 2) if (total_night_kwh > 0 and energy_price > 0) else round(avoidable_night_pen, 2)
+    total_night_usd = round(total_night_pen / tc, 2) if tc > 0 else 0.0
+    cost_pen = round(avoidable_night_pen, 2) if avoidable_night_pen > 0 else total_night_pen
+    cost_usd = round(cost_pen / tc, 2) if tc > 0 else 0.0
+
+    flagged = []
+    if lighting_high:
+        flagged.append("Iluminación")
+    if hvac_high:
+        flagged.append("Aire Acondicionado")
+    if flagged:
+        summary_text = (
+            f"Con la tienda cerrada (23:00 a 07:00) se queman S/ {cost_pen:,.2f} (US$ {cost_usd:,.2f}) al mes, "
+            f"con consumo alto en {' y '.join(flagged)}."
+        )
+    elif cost_pen > 0:
+        summary_text = (
+            f"Consumo nocturno (23:00 a 07:00) estimado en S/ {cost_pen:,.2f} (US$ {cost_usd:,.2f}) al mes."
+        )
+    else:
+        summary_text = "Sin consumo nocturno alto detectado entre 23:00 y 07:00."
+
+    return {
+        "window": "23:00 a 07:00",
+        "window_label": "11:00 PM a 7:00 AM",
+        "night_kwh": round(total_night_kwh, 1),
+        "evitable_night_kwh": round(evitable_night_kwh, 1),
+        "cost_pen": cost_pen,
+        "cost_usd": cost_usd,
+        "total_night_energy_pen": total_night_pen,
+        "total_night_energy_usd": total_night_usd,
+        "lighting_high_night": lighting_high,
+        "hvac_high_night": hvac_high,
+        "high_consumption_circuits": high_circuits,
+        "summary_text": summary_text,
+    }
+
+
+def _compute_peak_demand_hp(
+    peak_hp_raw: dict[str, Any] | None,
+    circuits_meta: dict[str, dict[str, Any]],
+    current_forensic: dict[str, Any],
+    invoice: dict[str, Any] | None,
+    contracted_kw: float,
+    tc: float,
+    scale: float = 1.0,
+) -> dict[str, Any]:
+    """Picos de Potencia en Hora Punta (18:00 a 23:00) y dispositivos responsables."""
+    if peak_hp_raw and peak_hp_raw.get("peak_kw", 0) > 0:
+        peak_kw = round(float(peak_hp_raw["peak_kw"]) * scale, 2)
+        peak_ts = peak_hp_raw.get("peak_timestamp")
+        devices = []
+        for dev in peak_hp_raw.get("devices", []):
+            code = dev.get("circuit_code") or dev.get("circuit_id") or ""
+            meta = circuits_meta.get(code, {})
+            devices.append({
+                "circuit_id": meta.get("circuit_id", code),
+                "circuit_code": meta.get("raw_code", code),
+                "friendly_name": meta.get("friendly_name", dev.get("friendly_name", code)),
+                "area_id": meta.get("area_id", dev.get("area_id", "")),
+                "kw": round(float(dev["kw"]) * scale, 2),
+                "share_pct": float(dev.get("share_pct") or 0.0),
+            })
+    else:
+        inv = invoice or {}
+        peak_kw = round(float(current_forensic.get("demanda_max_hp_kw") or current_forensic.get("demanda_coincidente_kw") or 0.0), 2)
+        peak_ts = inv.get("demanda_max_hp_ts") or inv.get("demanda_coincidente_ts") or None
+        devices = []
+
+    kw_hp_pen = round(float(current_forensic.get("kw_hp_pen") or 0.0), 2)
+    kw_hp_usd = round(kw_hp_pen / tc, 2) if tc > 0 else 0.0
+    est_billing_pen = round(peak_kw * kw_hp_pen, 2) if kw_hp_pen > 0 else 0.0
+    est_billing_usd = round(est_billing_pen / tc, 2) if tc > 0 else 0.0
+    rec_kw = round(float(current_forensic.get("recoverable_peak_kw") or 0.0), 1)
+    rec_pen = round(float(current_forensic.get("desperdicio_picos_hp_pen") or 0.0), 2)
+    rec_usd = round(rec_pen / tc, 2) if tc > 0 else 0.0
+
+    return {
+        "window": "18:00 a 23:00",
+        "window_label": "6:00 PM a 11:00 PM (Hora Punta Perú)",
+        "peak_kw": peak_kw,
+        "peak_timestamp": peak_ts,
+        "contracted_kw": round(float(contracted_kw or 0.0), 1),
+        "kw_hp_pen": kw_hp_pen,
+        "kw_hp_usd": kw_hp_usd,
+        "est_peak_billing_pen": est_billing_pen,
+        "est_peak_billing_usd": est_billing_usd,
+        "recoverable_peak_kw": rec_kw,
+        "recoverable_peak_pen": rec_pen,
+        "recoverable_peak_usd": rec_usd,
+        "devices": devices,
+        "impact_explanation": (
+            "En Perú, la Hora Punta (18:00 a 23:00) define el cobro mensual de potencia del recibo. "
+            "Cuando varios equipos arrancan simultáneamente en un mismo bloque de 15 minutos, "
+            "ese pico simultáneo infla hasta 5 veces el costo de potencia frente a una operación escalonada."
+        ),
+    }
+
+
+def _peak_hp_from_silver_bytes(parquet_bytes: bytes, ym: str) -> dict[str, Any] | None:
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "silver.parquet"
+        path.write_bytes(parquet_bytes)
+        with duckdb.connect() as con:
+            rows = con.execute("""
+                WITH hp AS (
+                    SELECT ts15, sum(if(included_in_total, avg_kw, 0)) AS site_kw
+                    FROM read_parquet(?)
+                    WHERE strftime(ts15, '%Y-%m') = ? AND date_part('hour', ts15) BETWEEN 18 AND 22
+                    GROUP BY 1
+                ),
+                max_hp AS (
+                    SELECT ts15 AS peak_ts, site_kw AS peak_kw
+                    FROM hp
+                    ORDER BY site_kw DESC, ts15 ASC
+                    LIMIT 1
+                )
+                SELECT strftime(m.peak_ts, '%Y-%m-%d %H:%M'), round(m.peak_kw, 2),
+                       s.circuit_code, s.area_id, round(s.avg_kw, 2),
+                       NOT EXISTS (
+                           SELECT 1 FROM read_parquet(?) c
+                           WHERE c.ts15 = s.ts15 AND c.parent_code = s.circuit_code
+                       ) AS is_leaf
+                FROM max_hp m
+                JOIN read_parquet(?) s ON s.ts15 = m.peak_ts
+                WHERE s.avg_kw > 0
+                  AND s.circuit_code NOT IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia')
+                ORDER BY s.avg_kw DESC
+            """, [str(path), ym, str(path), str(path)]).fetchall()
+    if not rows:
+        return None
+    peak_ts, peak_kw = rows[0][0], float(rows[0][1])
+    leaf = [(r[2], r[3], float(r[4])) for r in rows if r[5]]
+    chosen = leaf or [(r[2], r[3], float(r[4])) for r in rows]
+    return {
+        "peak_kw": round(peak_kw, 2),
+        "peak_timestamp": peak_ts,
+        "window": "18:00 a 23:00",
+        "devices": [
+            {"circuit_code": code, "area_id": area_id, "kw": round(kw, 2),
+             "share_pct": round(100 * kw / peak_kw, 1) if peak_kw > 0 else 0.0}
+            for code, area_id, kw in chosen
+        ],
+    }
+
+
+def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | None,
+                     include_agent_data: bool = False) -> dict:
     sites = storage.list_sites(owner)
     if site_id is not None:
         site = next((row for row in sites if row["site_id"] == site_id), None)
@@ -831,16 +1110,26 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         replay_floors = visible["floors"]
         month = month if month and month < replay_month else replay_month
     periods = set(summary.get("months", {}))
+    if published:
+        periods.add(historical_replay.MONTH)
     invoice_periods = {invoice["ym"] for invoice in invoices}
     if not month and periods:
         month = max(periods | invoice_periods)
     historical_only = month in periods and month not in invoice_periods
     if historical_only:
-        invoices = sorted([*invoices, {"ym": month, "label": month}], key=lambda row: row["ym"])
+        label = "Sep 2026" if month == historical_replay.MONTH else month
+        invoices = sorted([*invoices, {"ym": month, "label": label}], key=lambda row: row["ym"])
     dashboard = _reference_dashboard(site, invoices, storage.approvals(owner, resolved) if site else {},
                                     _available_sites(sites), tc, month)
     if settings.ADMIN_USER_IDS.strip():
         dashboard["managed_onboarding"] = True
+    if include_agent_data:
+        dashboard["agent_data"] = {
+            "invoices": [invoice for invoice in invoices if invoice["ym"] in invoice_periods],
+            "history": summary.get("months", {}),
+            "catalog": storage.circuits(owner, resolved) if site else [],
+            "events": summary.get("events", []),
+        }
     if historical_only:
         dashboard["has_invoice"] = False
         dashboard["monthly_forensic"] = [row for row in dashboard["monthly_forensic"] if row["ym"] in invoice_periods]
@@ -848,16 +1137,18 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
     dashboard["active_months"] = [{"ym": ym, "label": labels.get(ym, ym)} for ym in sorted(periods | labels.keys())]
     if site:
         floors = storage.floors(owner, resolved)
+        circuits = storage.circuits(owner, resolved)
         if published:
             floors = [{**floor, "metrics": {**floor.get("metrics", {}),
                        historical_replay.MONTH: replay_floors.get(str(floor["floor_number"]), {}).get(historical_replay.MONTH)}}
                       for floor in floors]
-        _apply_history(dashboard, site, floors)
+        partial_replay = bool(published and not published["closed"] and dashboard["selected_month"] == historical_replay.MONTH)
+        _apply_history(dashboard, site, floors, circuits=circuits, invoices=invoices, partial_replay=partial_replay)
         live = replay["status"] if replay else iot_status(owner, resolved, verify_owner=False)
         dashboard["iot_status"] = live
         if live["is_live"] and live.get("source") == "base_gateway":
             dashboard["data_status"] = "ESTIMADO · FLUJO BASE"
-        elif live["is_live"]:
+        elif replay or live["is_live"]:
             dashboard["data_status"] = "AUDITADO · REPRODUCCIÓN HISTÓRICA" if replay else LIVE_STATUS
             by_floor = {item["floor_number"]: item for item in live["latest_readings"]}
             for floor in dashboard["floors"]:
@@ -879,9 +1170,18 @@ def public_floor(row: dict, site_id: str, month: str | None = None) -> dict:
             "data_status": AUDITED_HISTORY if stats else PROJECTION_STATUS, "metrics": stats}
 
 
-def _apply_history(dashboard: dict, site: dict, floors: list[dict]) -> None:
+def _apply_history(
+    dashboard: dict,
+    site: dict,
+    floors: list[dict],
+    *,
+    circuits: list[dict] | None = None,
+    invoices: list[dict] | None = None,
+    partial_replay: bool = False,
+) -> None:
     month = dashboard["selected_month"]
-    summary = site.get("history_summary", {}).get("months", {}).get(month)
+    all_months = site.get("history_summary", {}).get("months", {})
+    summary = all_months.get(month)
     dashboard["data_status"] = site.get("data_status", PROJECTION_STATUS)
     dashboard["floors"] = [public_floor(row, site["site_id"], month) for row in floors if row.get("floor_number")]
     if not summary or not summary.get("site"):
@@ -902,13 +1202,165 @@ def _apply_history(dashboard: dict, site: dict, floors: list[dict]) -> None:
     dashboard["hourly_profile"] = [
         {"hr": item["hr"], "hour": f"{item['hr']:02d}:00", "total_kw": item["total_kw"],
          "hvac_kw": 0, "tg_tr1_kw": 0, "tge_tr1_kw": 0,
-         "zone": "Puertas Cerradas" if item["hr"] < 7 else ("Hora Punta" if 18 <= item["hr"] <= 22 else "Operación")}
+         "zone": _hourly_zone(item["hr"])}
         for item in summary["hours"]
     ]
     for area in dashboard["business_areas"]:
         energy = summary["areas"].get(area["area_id"])
         if energy is not None:
             area["historical_metrics"] = energy
+
+    tc = float(dashboard.get("exchange_rate") or settings.DEFAULT_EXCHANGE_RATE_PEN)
+    energy_price = float(kpis.get("kwh_hfp_pen") or 0.0)
+    if energy_price <= 0.0:
+        if kwh > 0 and kpis.get("total_bill_pen", 0) > 0:
+            energy_price = round(float(kpis["total_bill_pen"]) / kwh, 4)
+        else:
+            energy_price = next((float(m["kwh_hfp_pen"]) for m in reversed(dashboard["monthly_forensic"]) if m.get("kwh_hfp_pen", 0) > 0), 0.0)
+    kw_hp_pen = float(kpis.get("kw_hp_pen") or 0.0)
+    if kw_hp_pen <= 0.0:
+        kw_hp_pen = next((float(m["kw_hp_pen"]) for m in reversed(dashboard["monthly_forensic"]) if m.get("kw_hp_pen", 0) > 0), 0.0)
+
+    circuits_meta = {
+        row["normalized_code"]: {
+            "circuit_id": row["normalized_code"],
+            "raw_code": row.get("raw_code", row["normalized_code"]),
+            "friendly_name": row.get("friendly_name", row["normalized_code"]),
+            "area_id": row.get("area_id", ""),
+        }
+        for row in (circuits or [])
+    }
+
+    # Regla 1: Anomalía +30 % por circuito/equipo frente al promedio del mes anterior
+    prev_yms = sorted(ym for ym, val in all_months.items() if ym < month and val.get("circuits"))
+    if prev_yms:
+        prev_ym = prev_yms[-1]
+        prev_summary = all_months[prev_ym]
+        curr_hours = float(stats.get("covered_hours") or 0.0)
+        prev_hours = float((prev_summary.get("site") or {}).get("covered_hours") or 0.0)
+        use_daily = curr_hours > 0.0 and prev_hours > 0.0
+        unit = "kWh/día" if use_daily else "kWh"
+
+        def _circuit_rows(m_summary: dict, site_hrs: float) -> list[dict[str, Any]]:
+            rows = []
+            for code, c_stats in m_summary.get("circuits", {}).items():
+                meta = circuits_meta.get(code, {})
+                c_kwh = float(c_stats.get("energy_kwh") or 0.0)
+                val = (c_kwh / site_hrs) * 24.0 if use_daily else c_kwh
+                rows.append({
+                    "circuit_id": code,
+                    "circuit_code": meta.get("raw_code", code),
+                    "friendly_name": meta.get("friendly_name", code),
+                    "area_id": meta.get("area_id", ""),
+                    "dwg_code": meta.get("raw_code", code),
+                    "consumption": val,
+                    "energy_kwh": c_kwh,
+                    "est_impact_pen": round(c_kwh * energy_price, 2) if energy_price > 0 else 0.0,
+                })
+            return rows
+
+        alerts_30, anom_30 = _compute_circuit_anomalies_30pct(
+            _circuit_rows(summary, curr_hours),
+            _circuit_rows(prev_summary, prev_hours),
+            month,
+            prev_ym,
+            unit=unit,
+        )
+        dashboard["circuit_anomalies_30pct"] = alerts_30
+        dashboard["anomalies"].extend(anom_30)
+
+    # Regla 2: Consumo Fantasma / Nocturno (23:00 a 07:00) en S/ y US$, foco en Iluminación y Aire Acondicionado
+    site_night_hours = float(stats.get("night_hours") or 0.0)
+    night_circuits_input = []
+    for code, c_stats in summary.get("circuits", {}).items():
+        meta = circuits_meta.get(code, {})
+        c_night_kwh = float(c_stats.get("night_kwh") or 0.0)
+        c_night_hours = site_night_hours or float(c_stats.get("night_hours") or 0.0)
+        c_night_avg_kw = (c_night_kwh / c_night_hours) if c_night_hours > 0 else 0.0
+        night_circuits_input.append({
+            "circuit_id": code,
+            "circuit_code": meta.get("raw_code", code),
+            "friendly_name": meta.get("friendly_name", code),
+            "area_id": meta.get("area_id", ""),
+            "energy_kwh": float(c_stats.get("energy_kwh") or 0.0),
+            "night_kwh": c_night_kwh,
+            "night_avg_kw": c_night_avg_kw,
+        })
+    closed_doors = _compute_closed_doors_analysis(
+        night_circuits_input,
+        tc,
+        energy_price,
+        float(stats.get("night_kwh") or 0.0),
+        float(kpis.get("evitable_night_kwh") or 0.0),
+        float(kpis.get("desperdicio_nocturno_pen") or 0.0),
+    )
+    dashboard["closed_doors_analysis"] = closed_doors
+    for hc in closed_doors["high_consumption_circuits"]:
+        dashboard["anomalies"].append({
+            "anomaly_id": f"NOCTURNO_{month.replace('-', '')}_{hc['circuit_id']}",
+            "ym": month,
+            "event_date": month,
+            "category": "NOCTURNO_23_07",
+            "billing_scope": "MENSUAL",
+            "severity": "ALTA" if hc["night_avg_kw"] >= 10.0 else "MEDIA",
+            "circuit_id": hc["circuit_id"],
+            "friendly_name": hc["friendly_name"],
+            "dwg_code": hc["circuit_code"],
+            "tablero": hc["area_label"],
+            "time_window": "23:00 - 07:00 (Puertas Cerradas)",
+            "metric_kw": hc["night_avg_kw"],
+            "wasted_kwh": hc["night_kwh"],
+            "est_impact_pen": hc["est_night_pen"],
+            "title": f"{hc['area_label']} con consumo nocturno alto ({hc['friendly_name']})",
+            "business_summary": (
+                f"Entre 23:00 y 07:00, {hc['friendly_name']} consumió {hc['night_kwh']:,.1f} kWh "
+                f"({hc['night_avg_kw']:,.1f} kW promedio; S/ {hc['est_night_pen']:,.2f} / US$ {hc['est_night_usd']:,.2f})."
+            ),
+            "action_steps": f"Programar corte automático de {hc['area_label'].lower()} entre 23:00 y 07:00.",
+        })
+
+    # Regla 3: Picos de Potencia en Hora Punta (18:00 a 23:00) y dispositivos responsables
+    peak_hp_raw = summary.get("peak_hp")
+    if peak_hp_raw is None and not partial_replay and site.get("silver_parquet_path"):
+        parquet_bytes = storage.get_asset(site["silver_parquet_path"])
+        if parquet_bytes:
+            peak_hp_raw = _peak_hp_from_silver_bytes(parquet_bytes, month)
+    selected_inv = next((inv for inv in (invoices or []) if inv.get("ym") == month), None)
+    contracted_kw = float((selected_inv or {}).get("potencia_contratada_kw") or 0.0)
+    peak_hp = _compute_peak_demand_hp(
+        peak_hp_raw,
+        circuits_meta,
+        {**kpis, "kw_hp_pen": kw_hp_pen},
+        selected_inv,
+        contracted_kw,
+        tc,
+    )
+    dashboard["peak_demand_hp"] = peak_hp
+    if peak_hp["devices"]:
+        top_names = ", ".join(f"{d['friendly_name']} ({d['kw']:,.1f} kW)" for d in peak_hp["devices"][:3])
+        dashboard["anomalies"].append({
+            "anomaly_id": f"PICO_HP_{month.replace('-', '')}",
+            "ym": month,
+            "event_date": peak_hp["peak_timestamp"] or month,
+            "category": "PICO_HORA_PUNTA",
+            "billing_scope": "MENSUAL",
+            "severity": "CRITICA",
+            "circuit_id": peak_hp["devices"][0]["circuit_id"],
+            "friendly_name": top_names,
+            "dwg_code": ", ".join(d["circuit_code"] for d in peak_hp["devices"][:3]),
+            "tablero": "Hora Punta (18:00 a 23:00)",
+            "time_window": "18:00 - 23:00 (Hora Punta)",
+            "metric_kw": peak_hp["peak_kw"],
+            "wasted_kwh": peak_hp["recoverable_peak_kw"],
+            "est_impact_pen": peak_hp["recoverable_peak_pen"],
+            "title": f"Pico simultáneo en Hora Punta: {peak_hp['peak_kw']:,.1f} kW",
+            "business_summary": (
+                f"El pico máximo simultáneo en Hora Punta (18:00–23:00) alcanzó {peak_hp['peak_kw']:,.1f} kW "
+                f"({peak_hp['peak_timestamp'] or month}), impulsado por {top_names}. "
+                "Un pico simultáneo infla hasta 5 veces el costo de potencia del recibo."
+            ),
+            "action_steps": "Escalonar el arranque de los equipos de mayor carga durante 18:00–23:00.",
+        })
 
 
 def _reference_dashboard(site: dict, invoices: list[dict], approvals: dict, sites: list[dict],
@@ -955,9 +1407,10 @@ def _reference_dashboard(site: dict, invoices: list[dict], approvals: dict, site
             hourly.append({
                 "hour": f"{hour:02}:00", "hr": hour, "hvac_kw": round(est_kw * 0.50, 2),
                 "tg_tr1_kw": round(est_kw * 0.17, 2), "tge_tr1_kw": round(est_kw * 0.17, 2),
-                "total_kw": round(est_kw, 2), "zone": "Puertas Cerradas" if hour < 7 else ("Hora Punta" if 18 <= hour <= 22 else "Operación"),
+                "total_kw": round(est_kw, 2), "zone": _hourly_zone(hour),
             })
     site_id = site.get("site_id", "")
+    current_inv = next((row for row in invoices if row.get("ym") == current["ym"]), None)
     return {
         "empty_state": not site, "available_sites": sites, "site_id": site_id, "data_status": PROJECTION_STATUS,
         "is_simulated": False, "plan_asset_url": f"/api/sites/{site_id}/plan" if site.get("plan_key") else None,
@@ -966,7 +1419,7 @@ def _reference_dashboard(site: dict, invoices: list[dict], approvals: dict, site
         "site": {
             "client": "", "branch": site.get("name", ""), "supply_id": "", "utility": "", "brg": "",
             "contracted_power_hp_kw": 0, "contracted_power_hfp_kw": 0, "peak_hours_window": "18–23 h",
-            "operating_hours_window": "", "closed_doors_window": "00–07 h",
+            "operating_hours_window": "", "closed_doors_window": "23–07 h",
             "unmetered_share_note": "Reparto estimado por áreas a partir del recibo.",
         },
         "active_months": [{"ym": row["ym"], "label": row["label"]} for row in history],
@@ -976,6 +1429,14 @@ def _reference_dashboard(site: dict, invoices: list[dict], approvals: dict, site
         "business_areas": areas, "floor_comparison": [], "savings_ledger": ledger,
         "floors": [],
         "has_invoice": bool(history),
+        "circuit_anomalies_30pct": [],
+        "closed_doors_analysis": _compute_closed_doors_analysis(
+            [], tc, current["kwh_hfp_pen"], current["evitable_night_kwh"],
+            current["evitable_night_kwh"], current["desperdicio_nocturno_pen"],
+        ),
+        "peak_demand_hp": _compute_peak_demand_hp(
+            None, {}, current, current_inv, float((current_inv or {}).get("potencia_contratada_kw") or 0.0), tc,
+        ),
     }
 
 
@@ -993,10 +1454,11 @@ def get_dashboard_payload(
     site_id: str | None = None,
     *,
     owner_id: str | None = None,
+    include_agent_data: bool = False,
 ) -> dict[str, Any]:
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
     if owner_id is not None:
-        return _owned_dashboard(owner_id, site_id, tc_val, month)
+        return _owned_dashboard(owner_id, site_id, tc_val, month, include_agent_data)
     site_id = site_id or "salaverry"
     if not _legacy_data_available():
         return _reference_dashboard({}, [], {}, [], tc_val, month)
@@ -1035,7 +1497,7 @@ def get_dashboard_payload(
             "tg_tr1_kw": float(r[2]),
             "tge_tr1_kw": float(r[3]),
             "total_kw": float(r[4]),
-            "zone": "Puertas Cerradas" if int(r[0]) <= 6 else ("Hora Punta" if 18 <= int(r[0]) <= 22 else "Operación"),
+            "zone": _hourly_zone(int(r[0])),
         }
         for r in hourly_rows
     ]
@@ -1093,10 +1555,10 @@ def get_dashboard_payload(
     circ_by_id = {c["circuit_id"]: c for c in pareto_circuits}
     alum_night_kwh = circ_by_id.get("tg_tr1_alum", {}).get("night_kwh", 0.0)
     tge_night_kwh = circ_by_id.get("tge_tr1", {}).get("night_kwh", 0.0)
-    # Descontar ~1,050 kWh de seguridad/TI base y prorratear el desperdicio nocturno real del mes
-    total_evitable_ref = max(alum_night_kwh - 1050.0, 0.0) + max(tge_night_kwh * 0.5, 0.0)
+    # Descontar ~1,200 kWh de seguridad/TI base (23:00–07:00) y prorratear el desperdicio nocturno real del mes
+    total_evitable_ref = max(alum_night_kwh - 1200.0, 0.0) + max(tge_night_kwh * 0.5, 0.0)
     if total_evitable_ref > 0:
-        alum_share = max(alum_night_kwh - 1050.0, 0.0) / total_evitable_ref
+        alum_share = max(alum_night_kwh - 1200.0, 0.0) / total_evitable_ref
     else:
         alum_share = 0.65
 
@@ -1187,6 +1649,7 @@ def get_dashboard_payload(
         supply_label = f"SIMULADO-{profile['site_id'].replace('sim_', '').upper()}"
 
     site_meta = dict(load_topology()["site"])
+    site_meta["closed_doors_window"] = "23–07 h"
     if resolved_site_id != "salaverry":
         site_meta["branch"] = profile_name
         site_meta["supply_id"] = supply_label
@@ -1206,6 +1669,7 @@ def get_dashboard_payload(
             r["base_operativa_pen"] = round(f_row["base_operativa_pen"] * scale, 2)
             r["efecto_mercado_pen"] = round(f_row["efecto_mercado_pen"] * scale, 2)
             r["desperdicio_nocturno_pen"] = round(f_row["desperdicio_nocturno_pen"] * night_mult, 2)
+            r["desperdicio_nocturno_usd"] = round(r["desperdicio_nocturno_pen"] / tc_val, 2) if tc_val > 0 else 0.0
             r["desperdicio_picos_hp_pen"] = round(f_row["desperdicio_picos_hp_pen"] * peak_mult, 2)
             r["desperdicio_total_pen"] = round(
                 r["desperdicio_nocturno_pen"] + r["desperdicio_picos_hp_pen"] + r["desperdicio_reactiva_pen"],
@@ -1318,6 +1782,143 @@ def get_dashboard_payload(
                 {"hr": hour, "kw": kw, "cost_pen": cost_pen}
             )
 
+    def _medallion_area(area_raw: str, cid: str) -> str:
+        text = f"{area_raw} {cid}".lower()
+        if any(tok in text for tok in ("ilumin", "alum", "td_a", "tda")):
+            return "iluminacion"
+        if any(tok in text for tok in ("climat", "hvac", "aire", "chiller", "umas", "bah", "tf_aa", "tfaa")):
+            return "climatizacion"
+        return area_raw.lower()
+
+    # Regla 1 (Medallón): Anomalías +30 % por circuito/equipo frente al promedio del mes anterior
+    circuit_anomalies_30pct: list[dict[str, Any]] = []
+    prev_tele_row = con.execute(
+        f"SELECT MAX(ym) FROM read_parquet('{pareto_p}') WHERE ym < ?", [tele_ym]
+    ).fetchone()
+    if prev_tele_row and prev_tele_row[0]:
+        prev_tele_ym = prev_tele_row[0]
+        prev_rows = con.execute(
+            f"SELECT circuit_id, friendly_name, area_negocio, dwg_code, parent_id, total_kwh, avg_kw "
+            f"FROM read_parquet('{pareto_p}') WHERE ym = ? AND level != 'overlap'",
+            [prev_tele_ym],
+        ).fetchall()
+        curr_30_input = [
+            {
+                "circuit_id": c["circuit_id"],
+                "circuit_code": c["dwg_code"],
+                "friendly_name": c["friendly_name"],
+                "area_id": _medallion_area(c["area_negocio"], c["circuit_id"]),
+                "dwg_code": c["dwg_code"],
+                "tablero": c["parent_id"] or "Tablero General",
+                "consumption": round(c["avg_kw"] * scale, 2),
+                "energy_kwh": round(c["total_kwh"] * scale, 1),
+                "est_impact_pen": round(c["est_cost_pen"] * scale, 2),
+            }
+            for c in pareto_circuits
+        ]
+        prev_30_input = [
+            {
+                "circuit_id": r[0],
+                "circuit_code": r[3],
+                "friendly_name": r[1],
+                "area_id": _medallion_area(r[2], r[0]),
+                "dwg_code": r[3],
+                "tablero": r[4] or "Tablero General",
+                "consumption": round(float(r[6]) * scale, 2),
+                "energy_kwh": round(float(r[5]) * scale, 1),
+            }
+            for r in prev_rows
+        ]
+        circuit_anomalies_30pct, anom_30 = _compute_circuit_anomalies_30pct(
+            curr_30_input, prev_30_input, tele_ym, prev_tele_ym, unit="kW"
+        )
+        seen_ids = {a["anomaly_id"] for a in anomalies}
+        for item in anom_30:
+            if item["anomaly_id"] not in seen_ids:
+                anomalies.append(item)
+
+    # Regla 2 (Medallón): Consumo Fantasma / Nocturno (23:00 a 07:00) en S/ y US$
+    tele_curr = _month_telemetry(selected_ym)
+    night_circuits_med = [
+        {
+            "circuit_id": c["circuit_id"],
+            "circuit_code": c["dwg_code"],
+            "friendly_name": c["friendly_name"],
+            "area_id": _medallion_area(c["area_negocio"], c["circuit_id"]),
+            "energy_kwh": round(c["total_kwh"] * scale, 1),
+            "night_kwh": round(c["night_kwh"] * night_mult, 1),
+            "night_avg_kw": round(c["night_avg_kw"] * night_mult, 2),
+        }
+        for c in pareto_circuits
+    ]
+    closed_doors_analysis = _compute_closed_doors_analysis(
+        night_circuits_med,
+        tc_val,
+        kwh_hfp_pen,
+        float(tele_curr["total_night_kwh"]) * night_mult,
+        float(current_forensic["evitable_night_kwh"]) * night_mult,
+        float(current_forensic["desperdicio_nocturno_pen"]),
+    )
+
+    # Regla 3 (Medallón): Pico simultáneo en Hora Punta (18:00 a 23:00) entre los 18 dispositivos
+    peak_hp_raw = None
+    if readings.is_file():
+        peak_rows = con.execute(
+            """
+            WITH hp AS (
+                SELECT ts15,
+                       SUM(CASE WHEN circuit_id IN ('tg_tr2_hvac', 'tg_tr1_alum', 'tge_tr1') THEN avg_kw ELSE 0 END) AS site_kw
+                FROM read_parquet(?)
+                WHERE ym = ? AND is_hp
+                GROUP BY ts15
+            ),
+            max_hp AS (
+                SELECT ts15 AS peak_ts, site_kw AS peak_kw
+                FROM hp
+                ORDER BY site_kw DESC, ts15 ASC
+                LIMIT 1
+            )
+            SELECT STRFTIME(m.peak_ts, '%Y-%m-%d %H:%M'), ROUND(m.peak_kw, 2),
+                   s.circuit_id, s.friendly_name, s.area_negocio, s.dwg_code, ROUND(s.avg_kw, 2),
+                   s.level
+            FROM max_hp m
+            JOIN read_parquet(?) s ON s.ts15 = m.peak_ts
+            WHERE s.avg_kw > 0 AND s.level != 'overlap' AND s.level != 'main'
+            ORDER BY s.avg_kw DESC
+            """,
+            [str(readings), tele_ym, str(readings)],
+        ).fetchall()
+        if peak_rows:
+            p_ts, p_kw = peak_rows[0][0], float(peak_rows[0][1])
+            subcircuits = [r for r in peak_rows if r[7] == "subcircuit"]
+            chosen = subcircuits or peak_rows
+            peak_hp_raw = {
+                "peak_kw": p_kw,
+                "peak_timestamp": p_ts,
+                "devices": [
+                    {
+                        "circuit_code": r[2],
+                        "friendly_name": r[3],
+                        "area_id": _medallion_area(r[4], r[2]),
+                        "kw": float(r[6]),
+                        "share_pct": round(100.0 * float(r[6]) / p_kw, 1) if p_kw > 0 else 0.0,
+                    }
+                    for r in chosen
+                ],
+            }
+    pareto_meta = {
+        c["circuit_id"]: {
+            "circuit_id": c["circuit_id"],
+            "raw_code": c["dwg_code"],
+            "friendly_name": c["friendly_name"],
+            "area_id": _medallion_area(c["area_negocio"], c["circuit_id"]),
+        }
+        for c in pareto_circuits
+    }
+    peak_demand_hp = _compute_peak_demand_hp(
+        peak_hp_raw, pareto_meta, current_forensic, selected_inv, contracted_kw, tc_val, scale=peak_mult
+    )
+
     available_sites = [
         {
             "site_id": sid,
@@ -1362,6 +1963,9 @@ def get_dashboard_payload(
         "business_areas": business_areas,
         "floor_comparison": floor_comparison,
         "savings_ledger": savings_ledger,
+        "circuit_anomalies_30pct": circuit_anomalies_30pct,
+        "closed_doors_analysis": closed_doors_analysis,
+        "peak_demand_hp": peak_demand_hp,
     }
 
 

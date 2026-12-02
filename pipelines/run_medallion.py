@@ -163,7 +163,7 @@ def run_pipeline() -> None:
                 ROUND(AVG(n.v_avg), 2) AS avg_v,
                 ROUND(AVG(n.i_avg), 2) AS avg_i,
                 CASE WHEN EXTRACT(HOUR FROM n.ts15) BETWEEN 18 AND 22 THEN TRUE ELSE FALSE END AS is_hp,
-                CASE WHEN EXTRACT(HOUR FROM n.ts15) BETWEEN 0 AND 6 THEN TRUE ELSE FALSE END AS is_night,
+                CASE WHEN EXTRACT(HOUR FROM n.ts15) >= 23 OR EXTRACT(HOUR FROM n.ts15) < 7 THEN TRUE ELSE FALSE END AS is_night,
                 CASE WHEN EXTRACT(HOUR FROM n.ts15) BETWEEN 10 AND 20 THEN TRUE ELSE FALSE END AS is_operating
             FROM norm n
             JOIN topo t ON t.punto_csv = n.punto_csv
@@ -339,11 +339,11 @@ def run_pipeline() -> None:
                     friendly_name,
                     dwg_code,
                     tablero,
-                    '00:00 - 06:59 (Puertas Cerradas)' AS time_window,
+                    '23:00 - 06:59 (Puertas Cerradas)' AS time_window,
                     ROUND(AVG(avg_kw), 1) AS metric_kw,
                     ROUND(SUM(kwh_15m_est), 1) AS wasted_kwh,
                     'Iluminación comercial encendida toda la madrugada (' || CAST(COUNT(*)*15/60 AS VARCHAR) || ' h continuas a ' || CAST(ROUND(AVG(avg_kw),1) AS VARCHAR) || ' kW)' AS title,
-                    'Entre 00:00 y 06:59 la tienda estuvo cerrada pero ' || friendly_name || ' mantuvo ' || CAST(ROUND(AVG(avg_kw),1) AS VARCHAR) || ' kW promedio (pico ' || CAST(ROUND(MAX(avg_kw),1) AS VARCHAR) || ' kW). Posible olvido en modo manual tras cierre o limpieza.' AS business_summary,
+                    'Entre 23:00 y 06:59 (11:00 p.m. a 7:00 a.m.) la tienda estuvo cerrada pero ' || friendly_name || ' mantuvo ' || CAST(ROUND(AVG(avg_kw),1) AS VARCHAR) || ' kW promedio (pico ' || CAST(ROUND(MAX(avg_kw),1) AS VARCHAR) || ' kW). Posible olvido en modo manual tras cierre o limpieza.' AS business_summary,
                     'Inspeccionar selector Manual/Automático y reloj horario en tablero ' || dwg_code || ' (' || tablero || '). Verificar cierre de contactores a las 22:00 h.' AS action_steps
                 FROM read_parquet('{silver_sql}')
                 WHERE is_night AND circuit_id = 'tg_tr1_alum' AND avg_kw > 60.0
@@ -402,11 +402,11 @@ def run_pipeline() -> None:
                     'Iluminación Comercial Nocturna (TG-TR1 / TD-A2)' AS friendly_name,
                     'TG-TR1 / TD-A2' AS dwg_code,
                     'Tableros TG-TR1 Iluminación' AS tablero,
-                    '00:00 - 06:59 (Diario)' AS time_window,
+                    '23:00 - 06:59 (Diario)' AS time_window,
                     22.9 AS metric_kw,
                     2073.0 AS wasted_kwh,
                     'Consumo fantasma crónico en Alumbrado de Tienda (puertas cerradas)' AS title,
-                    'En horas sin atención (00:00–06:59), el tablero de iluminación mantiene carga continua (liderado históricamente por Piso 2 TD-A2 y con repunte reciente de Piso 1 TD-A1 en setiembre).' AS business_summary,
+                    'En horas sin atención (23:00–07:00), el tablero de iluminación mantiene carga continua (liderado históricamente por Piso 2 TD-A2 y con repunte reciente de Piso 1 TD-A1 en setiembre).' AS business_summary,
                     'Reprogramar contactores horarios en TG-TR1 (circuitos TD-A2 y TD-A1) para corte estricto 22:00-07:00 h y dejar solo circuito de seguridad/vigilancia.' AS action_steps
                 UNION ALL
                 SELECT
@@ -438,18 +438,54 @@ def run_pipeline() -> None:
                     'Servicios Críticos y Fuerza (TGE-TR1)',
                     'TGE-TR1 / TDF-FZ',
                     'Tableros TGE-TR1',
-                    '00:00 - 06:59 (Diario)',
+                    '23:00 - 06:59 (Diario)',
                     15.4,
                     1616.0,
                     'Carga base nocturna elevada en Tablero de Fuerza y Servicios (9.4 - 19.9 kW)',
-                    'Incluso con la tienda cerrada, TGE-TR1 mantiene carga continua en madrugada por equipos auxiliares y fuerza no esencial sin desconexión horaria (50% estimada recuperable).' AS business_summary,
+                    'Incluso con la tienda cerrada (23:00–07:00), TGE-TR1 mantiene carga continua en madrugada por equipos auxiliares y fuerza no esencial sin desconexión horaria (50% estimada recuperable).' AS business_summary,
                     'Segregar cargas de TI/cajas/vigilancia de equipos de fuerza (TD-FE / TDF-FZ) mediante interruptor horario nocturno en TGE-TR1.' AS action_steps
+            ),
+            circuit_monthly AS (
+                SELECT
+                    ym,
+                    circuit_id,
+                    friendly_name,
+                    dwg_code,
+                    parent_id,
+                    avg_kw,
+                    LAG(avg_kw) OVER (PARTITION BY circuit_id ORDER BY ym) AS prev_avg_kw,
+                    LAG(ym) OVER (PARTITION BY circuit_id ORDER BY ym) AS prev_ym
+                FROM read_parquet('{pareto_sql}')
+                WHERE level != 'overlap'
+            ),
+            anomalies_30pct AS (
+                SELECT
+                    'ANOM_30PCT_' || REPLACE(ym, '-', '') || '_' || circuit_id AS anomaly_id,
+                    ym,
+                    ym || ' (vs. ' || prev_ym || ')' AS event_date,
+                    'SOBRECONSUMO_30' AS category,
+                    'MENSUAL' AS billing_scope,
+                    CASE WHEN avg_kw > prev_avg_kw * 1.60 THEN 'CRITICA' ELSE 'ALTA' END AS severity,
+                    circuit_id,
+                    friendly_name,
+                    dwg_code,
+                    COALESCE(parent_id, 'Tablero General') AS tablero,
+                    'Mensual vs. mes anterior (+30 %)' AS time_window,
+                    ROUND(avg_kw, 2) AS metric_kw,
+                    ROUND(GREATEST((avg_kw - prev_avg_kw) * 720.0, 0.0), 1) AS wasted_kwh,
+                    friendly_name || ' superó el umbral +30 % (+' || CAST(ROUND(((avg_kw / prev_avg_kw) - 1.0) * 100.0, 1) AS VARCHAR) || '%)' AS title,
+                    friendly_name || ' registró ' || CAST(ROUND(avg_kw, 2) AS VARCHAR) || ' kW promedio frente a ' || CAST(ROUND(prev_avg_kw, 2) AS VARCHAR) || ' kW del mes anterior (' || prev_ym || '), superando el umbral de +30 % (' || CAST(ROUND(prev_avg_kw * 1.30, 2) AS VARCHAR) || ' kW).' AS business_summary,
+                    'Auditar horario de operación y carga conectada en ' || friendly_name || ' (' || dwg_code || ').' AS action_steps
+                FROM circuit_monthly
+                WHERE prev_avg_kw > 0 AND avg_kw > prev_avg_kw * 1.30
             )
             SELECT * FROM systemic_all
             UNION ALL
             SELECT * FROM chiller_peaks
             UNION ALL
             SELECT * FROM night_events
+            UNION ALL
+            SELECT * FROM anomalies_30pct
         ) TO '{anomalies_sql}' (FORMAT PARQUET, COMPRESSION ZSTD);
     """)
 

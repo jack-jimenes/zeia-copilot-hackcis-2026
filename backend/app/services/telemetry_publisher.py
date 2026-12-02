@@ -20,6 +20,8 @@ SECONDS_PER_BLOCK = 900
 INTERVAL = timedelta(seconds=SECONDS_PER_BLOCK)
 BASE_PARQUET_KEY = "datasets/telemetry-base.parquet"
 _SIZE_FACTORS = {"compacto": .60, "mediano": .80, "grande": 1.20}
+SOURCE_START = historical_replay.LEGACY_START
+SOURCE_BLOCKS = (historical_replay.END - SOURCE_START) // INTERVAL
 logger = logging.getLogger(__name__)
 
 
@@ -38,8 +40,8 @@ def boundary(now: datetime) -> datetime:
 
 def source_cut(stamp: datetime) -> datetime:
     local = stamp.astimezone(LIMA).replace(tzinfo=None)
-    offset = (local - historical_replay.START) // INTERVAL
-    return historical_replay.START + (offset % historical_replay.BLOCKS) * INTERVAL
+    offset = (local - SOURCE_START) // INTERVAL
+    return SOURCE_START + (offset % SOURCE_BLOCKS) * INTERVAL
 
 
 def _is_salaverry(site: dict) -> bool:
@@ -48,7 +50,9 @@ def _is_salaverry(site: dict) -> bool:
 
 
 def uses_dataset(site: dict) -> bool:
-    return bool(site.get("telemetry_linked") or _is_salaverry(site))
+    return bool(site.get("telemetry_linked") or (
+        _is_salaverry(site) and not historical_replay.configured(site["owner_id"], site["site_id"])
+    ))
 
 
 def _base_asset(base: dict | None) -> tuple[str, str, str, str]:

@@ -4,6 +4,9 @@ import type {
   CadAssignment,
   CadExecutive,
   ChatResponse,
+  AgentScope,
+  AgentTopic,
+  AgentTurn,
   DashboardPayload,
   IotStatus,
   ManagerUser,
@@ -152,44 +155,63 @@ export function postSimulate(body: {
   });
 }
 
-export function postAgentChat(body: {
+type AgentRequest = {
   question: string;
   tc: number;
   month: string;
   site_id?: string;
-}): Promise<ChatResponse> {
+  scope?: AgentScope;
+  previous_topic?: AgentTopic;
+  previous_month?: string;
+  previous_targets?: NonNullable<AgentTurn["guide"]>["targets"];
+};
+
+export function fetchAgentSuggestions(body: Pick<AgentRequest, "tc" | "month" | "site_id">, signal: AbortSignal) {
+  return request<{ questions: string[] }>("/api/agent/suggestions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function postAgentChat(body: AgentRequest, signal?: AbortSignal): Promise<ChatResponse> {
   return request<ChatResponse>("/api/agent/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
 }
 
 export async function streamAgentChat(
-  body: { question: string; tc: number; month: string; site_id?: string },
+  body: AgentRequest,
   handlers: {
     onTrace: (step: ToolTraceStep) => void;
     onDelta: (text: string) => void;
-    onDone: (meta: {
+    onDone: (meta: AgentTurn & {
       mode: string;
       model: string;
       tool_trace: ToolTraceStep[];
       latency_ms: number;
     }) => void;
-  }
+  },
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await apiFetch("/api/agent/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     cache: "no-store",
+    signal,
   });
   if (res.status === 401) throw await responseError(res);
   if (!res.ok || !res.body) {
-    const fallback = await postAgentChat(body);
+    const fallback = await postAgentChat(body, signal);
     fallback.tool_trace.forEach(handlers.onTrace);
     handlers.onDelta(fallback.answer);
     handlers.onDone({
+      ...fallback,
       mode: fallback.mode,
       model: fallback.model,
       tool_trace: fallback.tool_trace,

@@ -152,6 +152,8 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
         raise ValueError("El archivo debe incluir fecha, equipo o medidor y potencia activa.")
     device = _field(headers, "dispositivo", "device")
     energy = _field(headers, "consumodeenergiaactivahaciaadelante", "energiaactivaacumuladakwh", "cumulativeenergykwh")
+    voltage = _field(headers, "voltajeentrers", "voltagev")
+    current = _field(headers, "corrientedelafaser", "currenta")
     real_export = "potenciaactivatotal" == normalize_code(active) and device is not None
     high_capacity = f"contains(coalesce({_identifier(device)}, ''), '4000A')"
     active_default = (f"CASE WHEN {high_capacity} THEN 'mw' ELSE 'kw' END" if real_export else
@@ -180,6 +182,8 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
                    trim({_identifier(feeder)}) AS feeder_hint, {_sql_code(_identifier(board))} AS board_key,
                    {_power(active, active_unit, active_default)} AS kw,
                    try_cast({_identifier(energy)} AS DOUBLE) AS counter_kwh,
+                   try_cast({_identifier(voltage)} AS DOUBLE) AS voltage_v,
+                   try_cast({_identifier(current)} AS DOUBLE) AS current_a,
                    {_power(reactive, reactive_unit, reactive_default, reactive=True)} AS kvar,
                    {_thd(headers, "voltaje")} AS voltage_thd,
                    {_thd(headers, "corriente")} AS current_thd
@@ -187,7 +191,7 @@ def _bronze(con, path: Path, delimiter: str, headers: list[str]) -> None:
         ), normalized AS (
             SELECT *, {_sql_code("point")} AS raw_key FROM source_rows
         )
-        SELECT ts, point, floor_hint, area_hint, feeder_hint, kw, kvar, counter_kwh,
+        SELECT ts, point, floor_hint, area_hint, feeder_hint, kw, kvar, counter_kwh, voltage_v, current_a,
                CASE WHEN board_key = 'ttatr1' AND raw_key = 'rednormal' THEN 'ttatr1normal'
                     WHEN board_key = 'ttatr1' AND raw_key = 'reddeemergencia' THEN 'ttatr1emergencia'
                     ELSE raw_key END AS point_key,
@@ -345,6 +349,57 @@ def _gold(con, *, power_quality: bool = True) -> dict:
             month[group][code] = stats
     for ym, hour, kw, kwh in moments:
         months[ym]["hours"].append({"hr": hour, "total_kw": round(kw, 4), "energy_kwh": round(kwh, 4)})
+    peak_rows = con.execute("""
+        WITH hp AS (
+            SELECT strftime(ts15, '%Y-%m') AS ym, ts15,
+                   sum(if(included_in_total, avg_kw, 0)) AS site_kw
+            FROM silver
+            WHERE date_part('hour', ts15) BETWEEN 18 AND 22
+            GROUP BY 1, 2
+        ),
+        max_hp AS (
+            SELECT ym, ts15 AS peak_ts, site_kw AS peak_kw
+            FROM hp
+            QUALIFY row_number() OVER (PARTITION BY ym ORDER BY site_kw DESC, ts15 ASC) = 1
+        )
+        SELECT m.ym, strftime(m.peak_ts, '%Y-%m-%d %H:%M'), round(m.peak_kw, 2),
+               s.circuit_code, s.area_id, round(s.avg_kw, 2),
+               NOT EXISTS (
+                   SELECT 1 FROM silver c
+                   WHERE c.ts15 = s.ts15 AND c.parent_code = s.circuit_code
+               ) AS is_leaf
+        FROM max_hp m
+        JOIN silver s ON s.ts15 = m.peak_ts
+        WHERE s.avg_kw > 0
+          AND s.circuit_code NOT IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia')
+        ORDER BY m.ym, s.avg_kw DESC
+    """).fetchall()
+    peak_by_ym: dict[str, dict] = {}
+    for ym, peak_ts, peak_kw, code, area_id, kw, is_leaf in peak_rows:
+        bucket = peak_by_ym.setdefault(ym, {"peak_kw": float(peak_kw), "peak_ts": peak_ts, "leaf": [], "all": []})
+        item = (code, area_id, float(kw))
+        bucket["all"].append(item)
+        if is_leaf:
+            bucket["leaf"].append(item)
+    for ym, info in peak_by_ym.items():
+        if ym not in months:
+            continue
+        chosen = info["leaf"] or info["all"]
+        peak_kw = info["peak_kw"]
+        months[ym]["peak_hp"] = {
+            "peak_kw": round(peak_kw, 2),
+            "peak_timestamp": info["peak_ts"],
+            "window": "18:00 a 23:00",
+            "devices": [
+                {
+                    "circuit_code": code,
+                    "area_id": area_id,
+                    "kw": round(kw, 2),
+                    "share_pct": round(100 * kw / peak_kw, 1) if peak_kw > 0 else 0.0,
+                }
+                for code, area_id, kw in chosen
+            ],
+        }
     for ym, number, area, kwh in con.execute("""
         SELECT strftime(ts15, '%Y-%m'), floor_number, area_id, sum(kwh)
         FROM silver WHERE included_in_floor GROUP BY 1, 2, 3
@@ -408,6 +463,32 @@ def _counter_intervals(con) -> None:
     """)
 
 
+def _shutdown_events(con) -> list[dict]:
+    # Umbrales verificados con los chillers medidos de Salaverry. Un hueco corta la racha.
+    rows = con.execute("""
+        WITH samples AS (
+            SELECT date_trunc('minute', ts) AS minute, code, avg(kw) AS kw,
+                   CASE WHEN count(*) = 1 AND min(voltage_v) BETWEEN 400 AND 500 THEN
+                        CASE WHEN min(kw) >= 30 AND min(current_a) >= 10 THEN 'running'
+                             WHEN max(kw) <= 2 AND max(current_a) BETWEEN 0 AND 3 THEN 'idle' END END AS state
+            FROM bronze JOIN point_alias ON alias = point_key
+            WHERE code IN ('chiller1', 'chiller2') GROUP BY 1, 2
+        ), runs AS (
+            SELECT *, epoch(minute) / 60 - row_number() OVER (PARTITION BY code,state ORDER BY minute) AS segment
+            FROM samples WHERE state IS NOT NULL
+        ), grouped AS (
+            SELECT code, state, min(minute) AS started, max(minute) AS ended, count(*) AS minutes,
+                   avg(kw) AS mean_kw
+            FROM runs GROUP BY code,state,segment HAVING count(*) >= 10
+        )
+        SELECT a.code, b.started, b.started + INTERVAL '9 minutes', a.mean_kw
+        FROM grouped a JOIN grouped b ON a.code=b.code AND a.ended + INTERVAL '1 minute'=b.started
+        WHERE a.state='running' AND b.state='idle' ORDER BY b.started, a.code
+    """).fetchall()
+    return [{"code": code, "at": start.isoformat(), "confirmed_at": confirmed.isoformat(),
+             "before_kw": round(before, 2)} for code, start, confirmed, before in rows]
+
+
 def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors: list[dict]) -> tuple[dict, bytes, list[dict], list[dict]]:
     _, aliases = catalogue_measurements(circuits)
     try:
@@ -469,7 +550,8 @@ def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors:
                                 OVER (PARTITION BY ts15) AS split_mains
                         FROM merged
                     )
-                    SELECT i.*, avg_kvar * 0.25 AS kvarh, date_part('hour', ts15) < 7 AS is_night,
+                    SELECT i.*, avg_kvar * 0.25 AS kvarh,
+                           (date_part('hour', ts15) >= 23 OR date_part('hour', ts15) < 7) AS is_night,
                            CASE WHEN i.circuit_code IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia')
                                 THEN feeders = 0 AND (i.circuit_code <> 'ttatr1' OR split_mains = 0)
                                 ELSE NOT EXISTS (SELECT 1 FROM merged p
@@ -489,6 +571,8 @@ def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors:
                 if not con.execute("SELECT EXISTS(SELECT 1 FROM silver)").fetchone()[0]:
                     raise ValueError("No encontramos lecturas válidas que correspondan a los equipos de la sede.")
                 summary = _gold(con)
+                if _field(headers, "voltajeentrers", "voltagev") and _field(headers, "corrientedelafaser", "currenta"):
+                    summary["events"] = _shutdown_events(con)
                 con.execute("COPY (SELECT * EXCLUDE (feeders, split_mains) FROM silver ORDER BY ts15, circuit_code) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
                             [str(target)])
             return summary, target.read_bytes(), new_floors, new_circuits

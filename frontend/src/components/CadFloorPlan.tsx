@@ -111,7 +111,7 @@ function boardCable(source: BoardPort, target: BoardPort, junction: number) {
   ]);
 }
 
-function Diagram({ model, costs, focused, selected, onPreview, onChoose, name }: {
+function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, agentTarget }: {
   model: FloorModel;
   costs: Costs;
   focused: Selection | null;
@@ -119,6 +119,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name }:
   onPreview: (value: Selection | null) => void;
   onChoose: (value: Selection) => void;
   name: string;
+  agentTarget?: { kind: "board" | "equipment"; id: string; code: string };
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(360);
@@ -239,6 +240,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name }:
         const label = `${board.name} (${board.code})`;
         return <g key={board.id} {...interactive({ kind: "board", id: board.id })} aria-label={label}
           className="cad-blueprint-board" data-riser={board.riser} data-unlocated={board.unlocated}
+          data-agent-equipment={agentTarget?.kind === "board" && board.id === agentTarget.id ? agentTarget.code : undefined}
           data-muted={Boolean(active && !active.boardIds.has(board.id))}>
           <title>{label}{board.unlocated ? " · Ubicación por confirmar" : ""}</title>
           <rect x={board.x} y={board.y} width={boardWidth} height="41" rx="5"/>
@@ -254,6 +256,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name }:
         return <g key={area.id} {...interactive({ kind: "equipment", id: area.id })}
           aria-label={`${label}${area.ambiente ? ` en ${area.ambiente}` : ""}`}
           className="cad-blueprint-equipment" data-tone={loadTone(category)}
+          data-agent-equipment={agentTarget?.kind === "equipment" && area.id === agentTarget.id ? agentTarget.code : undefined}
           data-muted={Boolean(active && !active.areaIds.has(area.id))}>
           <title>{label}{priced != null ? ` · ${monthlyMoney(priced)}` : ""}</title>
           <rect className="cad-blueprint-equipment-hit" x={point.x - 11} y={point.y - 15} width={roomWidth - 16} height="31" rx="4"/>
@@ -267,20 +270,23 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name }:
   </div>;
 }
 
-export function CadFloorPlan({ document, floor, costs, technical, initialBoardId, initialLineId, onOpenZoom, referenceRate, onReferenceRate }: {
+export function CadFloorPlan({ document, floor, costs, technical, initialBoardId, initialLineId, initialEquipmentId, focusCircuit, onOpenZoom, referenceRate, onReferenceRate }: {
   document: CadExecutive;
   floor: CadFloor;
   costs: Costs;
   technical: boolean;
   initialBoardId?: string;
   initialLineId?: string;
+  initialEquipmentId?: string;
+  focusCircuit?: string;
   onOpenZoom: () => void;
   referenceRate: number;
   onReferenceRate: (rate: number) => void;
 }) {
   const model = useMemo(() => floorModel(document, floor), [document, floor]);
   const [selected, setSelected] = useState<Selection | null>(() => initialLineId ? { kind: "line", id: initialLineId }
-    : initialBoardId ? { kind: "board", id: initialBoardId } : null);
+    : initialBoardId ? { kind: "board", id: initialBoardId }
+    : initialEquipmentId ? { kind: "equipment", id: initialEquipmentId } : null);
   const [preview, setPreview] = useState<Selection | null>(null);
   const [simulatedLine, setSimulatedLine] = useState<string | null>(null);
   const impactRef = useRef<HTMLElement>(null);
@@ -337,6 +343,8 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
       <figure>
         <figcaption>Plano esquemático del piso <small>Explora un tablero o equipo para ver sus conexiones.</small></figcaption>
         <Diagram model={model} costs={costs} focused={preview ?? selected} selected={selected} onPreview={setPreview}
+          agentTarget={focusCircuit && initialEquipmentId ? { kind: "equipment", id: initialEquipmentId, code: focusCircuit }
+            : focusCircuit && initialBoardId ? { kind: "board", id: initialBoardId, code: focusCircuit } : undefined}
           onChoose={value => select(value, value.kind === "line" || value.kind === "equipment")} name={floor.nombre}/>
       </figure>
       <aside className="cad-blueprint-legend" aria-label="Leyenda interactiva">
