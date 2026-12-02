@@ -619,12 +619,10 @@ form("invoice-form", "Leyendo recibos Kallpa…", async (fields, element) => {
   const list = $("invoice-results");
   list.replaceChildren();
   const owner = $("companies").value;
-  const selectedSite = fields.has("confirm_site") ? $("sites").value : null;
   let saved = 0;
   for (let index = 0; index < files.length; index += 20) {
     const body = new FormData();
     for (const file of files.slice(index, index + 20)) body.append("files", file);
-    if (selectedSite) body.append("selected_site", selectedSite);
     const { results } = await query(`/admin/managers/${encodeURIComponent(owner)}/invoices`, { method: "POST", body });
     for (const result of results) {
       if (result.status === "saved") saved++;

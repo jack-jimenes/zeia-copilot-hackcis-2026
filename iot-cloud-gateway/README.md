@@ -20,7 +20,7 @@ En **Operación de Sedes**, elige la empresa y el local. El gerente responsable 
 
 ## Recibos Kallpa
 
-En **Control mensual de recibos eléctricos**, selecciona uno o varios PDF. El sistema devuelve el resultado de cada archivo y usa el punto de suministro registrado para asignarlo a una sede de la gerencia. Para registrar un suministro nuevo, selecciona la sede y confirma la asignación en el formulario. Una coincidencia ambigua queda pendiente de revisión y un recibo existente para la sede y el mes conserva su importe.
+En **Control mensual de recibos eléctricos**, selecciona uno o varios PDF. El sistema devuelve el resultado de cada archivo y usa el punto de suministro registrado para asignarlo a una sede de la gerencia. Los suministros sin coincidencia o con coincidencias ambiguas quedan pendientes de revisión. Un recibo existente para la sede y el mes conserva su importe.
 
 ## Reproducción de septiembre
 

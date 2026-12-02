@@ -22,6 +22,7 @@ BASE_PARQUET_KEY = "datasets/telemetry-base.parquet"
 _SIZE_FACTORS = {"compacto": .60, "mediano": .80, "grande": 1.20}
 SOURCE_START = historical_replay.LEGACY_START
 SOURCE_BLOCKS = (historical_replay.END - SOURCE_START) // INTERVAL
+BASELINE_BLOCKS = (SOURCE_START - historical_replay.START) // INTERVAL
 logger = logging.getLogger(__name__)
 
 
@@ -65,7 +66,7 @@ def _base_asset(base: dict | None) -> tuple[str, str, str, str]:
 def site_history(site: dict) -> dict | None:
     if not (_is_salaverry(site) and site.get("silver_parquet_path")):
         return None
-    progress = (site.get("telemetry_snapshot") or {}).get("dataset_published", 0)
+    progress = max(BASELINE_BLOCKS, (site.get("telemetry_snapshot") or {}).get("dataset_published", 0))
     return historical_replay.published_history(*_base_asset(site), progress)
 
 
@@ -110,20 +111,28 @@ def publish_datasets(now: datetime, *, selected: dict | None = None) -> None:
     progress = {}
     if base and base.get("silver_parquet_path"):
         previous = base.get("telemetry_snapshot") or {}
-        anchor = datetime.fromisoformat(previous.get("dataset_anchor_at", stamp.isoformat()))
+        if previous.get("dataset_start_offset") == BASELINE_BLOCKS:
+            anchor = datetime.fromisoformat(previous["dataset_anchor_at"])
+        else:
+            # Continue older streams from the last published cut after the baseline.
+            advanced = max(0, previous.get("dataset_published", 0) - BASELINE_BLOCKS)
+            anchor = stamp - advanced * INTERVAL
         elapsed = max(0, (stamp - anchor) // INTERVAL)
-        cut = historical_replay.START + (elapsed % historical_replay.BLOCKS) * INTERVAL
+        cut = SOURCE_START + (elapsed % SOURCE_BLOCKS) * INTERVAL
         progress = {
             "dataset_anchor_at": anchor.isoformat(),
-            "dataset_published": min(elapsed + 1, historical_replay.BLOCKS),
+            "dataset_start_offset": BASELINE_BLOCKS,
+            "dataset_published": min(BASELINE_BLOCKS + elapsed + 1, historical_replay.BLOCKS),
         }
     else:
         cut = source_cut(stamp)
     try:
         floors, demand, count, numbers = historical_replay.dataset_cut(*source, cut)
     except FileNotFoundError:
+        logger.warning("No se encontró el histórico privado del flujo automático de telemetría.")
         return
     if demand is None:
+        logger.warning("El histórico del flujo automático no tiene lecturas para el corte %s.", cut)
         return
     local = stamp.astimezone(LIMA)
     for site in waiting:

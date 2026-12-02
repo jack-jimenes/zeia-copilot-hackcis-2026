@@ -1332,7 +1332,7 @@ def test_replay_closes_full_september_with_receipt_pending(client, manager, monk
 
 
 def test_salaverry_publishes_september_from_private_history_without_recounting(client, manager):
-    from app.services import historical_replay, telemetry_publisher
+    from app.services import telemetry_publisher
     from app.services.history_ingest import ingest_history_csv
 
     owner = manager[0]["user"]["id"]
@@ -1341,33 +1341,34 @@ def test_salaverry_publishes_september_from_private_history_without_recounting(c
                        files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")}).status_code == 200
     ingest_history_csv(owner, site, (
         "Fecha,Hora,Punto de Medicion,kW\n"
-        "2026-04-01,00:00,TG-TR1,12\n2026-09-01,00:00,TG-TR1,20\n"
-        "2026-09-01,00:15,TG-TR1,40\n2026-09-01,00:30,TG-TR1,24\n2026-09-30,23:45,TG-TR1,60\n"
+        "2026-04-01,00:00,TG-TR1,12\n2026-09-01,00:00,TG-TR1,8\n"
+        "2026-09-15,23:45,TG-TR1,12\n2026-09-16,00:00,TG-TR1,20\n"
+        "2026-09-16,00:15,TG-TR1,40\n2026-09-16,00:30,TG-TR1,24\n2026-09-30,23:45,TG-TR1,60\n"
     ).encode())
     initial = dashboard(client, manager, site)
     assert initial["selected_month"] == "2026-09" and not initial["has_invoice"]
-    assert "historical_metrics" not in initial
+    assert initial["historical_metrics"]["energy_kwh"] == 5
     assert {"2026-04", "2026-09"} <= {month["ym"] for month in initial["active_months"]}
 
     now = telemetry_publisher.boundary(datetime.now(timezone.utc))
     telemetry_publisher.publish_datasets(now)
     following = dashboard(client, manager, site)
-    assert following["historical_metrics"]["energy_kwh"] == 5
+    assert following["historical_metrics"]["energy_kwh"] == 10
     assert following["iot_status"]["demand_kw"] == 20
     telemetry_publisher.publish_datasets(now + timedelta(seconds=899))
-    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 5
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 10
     telemetry_publisher.publish_datasets(now + telemetry_publisher.INTERVAL)
-    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 15
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 20
     telemetry_publisher.publish_datasets(now + 2 * telemetry_publisher.INTERVAL)
-    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 21
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 26
 
-    month_close = now + (historical_replay.BLOCKS - 1) * telemetry_publisher.INTERVAL
+    month_close = now + (telemetry_publisher.SOURCE_BLOCKS - 1) * telemetry_publisher.INTERVAL
     telemetry_publisher.publish_datasets(month_close)
     closed = dashboard(client, manager, site)
-    assert closed["has_invoice"] and closed["historical_metrics"]["energy_kwh"] == 36
+    assert closed["has_invoice"] and closed["historical_metrics"]["energy_kwh"] == 41
     telemetry_publisher.publish_datasets(month_close + telemetry_publisher.INTERVAL)
     repeated = dashboard(client, manager, site)
-    assert repeated["historical_metrics"]["energy_kwh"] == 36 and repeated["has_invoice"]
+    assert repeated["historical_metrics"]["energy_kwh"] == 41 and repeated["has_invoice"]
     assert repeated["iot_status"]["demand_kw"] == 20
 
 
