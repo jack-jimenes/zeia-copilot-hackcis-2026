@@ -80,6 +80,25 @@ $("ai-settings").addEventListener("toggle", () => {
 });
 $("ai-refresh").addEventListener("click", () => void run("Buscando consumo de IA…", () => refreshAiUsage()));
 $("ai-model").addEventListener("change", () => void run("Guardando modelo…", () => refreshAiUsage($("ai-model").value)));
+$("ai-check").addEventListener("click", () => void run("Probando la conexión de Gemini…", async () => {
+  const result = await query("/admin/ai/check", { method: "POST" });
+  const messages = {
+    configuration: "La generación de Gemini está desactivada o falta configurar su clave en Railway.",
+    credentials: "Google rechazó la credencial o el acceso del proyecto. Revisa la clave en Railway y sus permisos en Google.",
+    billing: "Google rechazó la solicitud por facturación. Revisa los créditos del proyecto en AI Studio.",
+    provider_quota: "Google alcanzó la cuota del proyecto. Revisa los límites en AI Studio.",
+    budget: "La consulta supera el presupuesto restante de ZEIA para hoy.",
+    unavailable: "Gemini está temporalmente indisponible.",
+    invalid_response: "Gemini respondió con un formato que ZEIA no pudo usar.",
+    storage: "ZEIA no pudo leer o registrar su presupuesto.",
+    request: "Gemini rechazó la solicitud de prueba.",
+  };
+  show("ai-check-result", result.status === "ready"
+    ? "Conexión verificada con " + result.model + "."
+    : (messages[result.status] || "No se pudo verificar Gemini.")
+      + (typeof result.code === "number" ? " Código de Google " + result.code + "." : ""));
+  if (result.status === "ready") await refreshAiUsage();
+}));
 $("ai-sol").addEventListener("click", () => void run("Consultando saldo Sol…", async () => {
   const result = await query("/admin/ai/sol");
   show("ai-sol-balance", result.available && typeof result.characters_remaining === "number"

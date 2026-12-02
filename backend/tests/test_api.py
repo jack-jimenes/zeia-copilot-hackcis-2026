@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from app.agents import orchestrator  # noqa: E402
+from app.agents import model_agent, orchestrator  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import voice  # noqa: E402
@@ -314,6 +314,58 @@ def test_agent_sync_and_sse(client, manager, site):
     stream = client.post("/api/agent/chat/stream", headers=manager[1], json=payload)
     records = [json.loads(line.removeprefix("data: ")) for line in stream.text.splitlines() if line.startswith("data: ")]
     assert [entry["type"] for entry in records] == ["trace", "delta", "done"]
+
+
+def test_agent_suggestions_switch_models_on_service_failure_and_respect_budget(client, manager, site, tmp_path, monkeypatch):
+    calls = []
+    questions = ["¿Cuánto fue el total facturado?", "¿Qué indicadores puedo comparar?"]
+
+    def generate_content(**kwargs):
+        calls.append(kwargs["model"])
+        if len(calls) == 1:
+            raise model_agent.APIError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}})
+        return SimpleNamespace(text=json.dumps({"questions": questions}), usage_metadata=SimpleNamespace(
+            prompt_token_count=100, candidates_token_count=20, thoughts_token_count=0, total_token_count=120,
+        ))
+
+    monkeypatch.setattr(settings, "STORAGE_DIR", tmp_path)
+    monkeypatch.setattr(settings, "GEMINI_DYNAMIC_AGENT", True)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "mock-key")
+    monkeypatch.setattr(model_agent, "_client", lambda _: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    url = "/api/agent/suggestions"
+    body = {"site_id": site["site_id"], "month": "2026-08"}
+    response = client.post(url, headers=manager[1], json=body)
+    assert response.json() == {"questions": questions, "status": "ready"}
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert model_agent.usage_status()["tokens"] == 120
+    monkeypatch.setattr(settings, "GEMINI_AGENT_DAILY_TOKENS", 120)
+    response = client.post(url, headers=manager[1], json=body)
+    assert response.json() == {"questions": [], "status": "budget"}
+    assert len(calls) == 2
+
+
+def test_admin_agent_check_reports_provider_errors_without_retrying(client, manager, tmp_path, monkeypatch):
+    calls = []
+    code = 403
+
+    def generate_content(**kwargs):
+        calls.append(json.loads(kwargs["contents"]))
+        raise model_agent.APIError(code, {"error": {"code": code, "message": "private diagnostic"}})
+
+    monkeypatch.setattr(settings, "STORAGE_DIR", tmp_path)
+    monkeypatch.setattr(settings, "GEMINI_DYNAMIC_AGENT", True)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "mock-key")
+    monkeypatch.setattr(model_agent, "_client", lambda _: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    admin, _ = register(client, "ai-admin@example.test")
+    monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    session = client.post("/api/admin/login", json={"email": "ai-admin@example.test", "password": PASSWORD}).json()
+    headers = {"Authorization": "Bearer " + session["token"]}
+    url = "/api/admin/ai/check"
+    assert client.post(url, headers=manager[1]).status_code == 403
+    assert client.post(url, headers=headers).json() == {"status": "credentials", "code": 403}
+    code = 429
+    assert client.post(url, headers=headers).json() == {"status": "provider_quota", "code": 429}
+    assert len(calls) == 2 and all(call["equipment"] == [] for call in calls)
 
 
 def test_agent_sends_only_aggregate_data(client, manager, site, monkeypatch):
@@ -1211,7 +1263,6 @@ def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monke
 
 
 def test_replay_closes_full_september_with_receipt_pending(client, manager, monkeypatch):
-    from app.agents import model_agent
     from app.services import historical_replay
     from app.services.history_ingest import ingest_history_csv
 
