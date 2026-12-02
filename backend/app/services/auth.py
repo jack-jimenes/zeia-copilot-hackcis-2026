@@ -34,10 +34,10 @@ def public_user(user: dict) -> dict:
     return {key: user[key] for key in ("id", "name", "company", "email")}
 
 
-def _session(user: dict) -> dict:
+def _session(user: dict, *, role: str = "manager") -> dict:
     now = datetime.now(timezone.utc)
     token = jwt.encode({
-        "sub": user["id"], "iss": _ISSUER, "iat": now,
+        "sub": user["id"], "iss": _ISSUER, "iat": now, "role": role,
         "exp": now + timedelta(hours=settings.JWT_EXPIRES_HOURS),
     }, settings.jwt_signing_key, algorithm="HS256")
     return {"token": token, "user": public_user(user)}
@@ -59,7 +59,7 @@ def register(name: str, company: str, email: str, password: str) -> dict:
     return _session(create_manager(name, company, email, password))
 
 
-def login(email: str, password: str) -> dict:
+def login(email: str, password: str, *, admin: bool = False) -> dict:
     user = storage.find_user(email=email)
     if user is None:
         _hash(password, _DUMMY_SALT)
@@ -67,7 +67,10 @@ def login(email: str, password: str) -> dict:
     salt, expected_hash = user["password_hash"].split(":", 1)
     if not hmac.compare_digest(_hash(password, bytes.fromhex(salt)), bytes.fromhex(expected_hash)):
         raise _unauthorized("Correo o contraseña incorrectos.")
-    return _session(user)
+    if is_admin(user["id"]) != admin:
+        message = "Esta cuenta no tiene acceso a administración." if admin else "Usa tu cuenta en Administración ZEIA."
+        raise HTTPException(403, detail=message)
+    return _session(user, role="admin" if admin else "manager")
 
 
 def demo_available() -> bool:
@@ -77,6 +80,8 @@ def demo_available() -> bool:
 def login_demo() -> dict:
     demo_user = storage.find_demo_user()
     if demo_user is not None:
+        if is_admin(demo_user["id"]):
+            raise HTTPException(503, detail="La cuenta demo no está disponible.")
         return {**_session(demo_user), "is_demo": True}
     demo_email = settings.DEMO_EMAIL.strip().lower()
     demo_password = settings.DEMO_PASSWORD
@@ -107,7 +112,7 @@ def get_current_user(credentials: Annotated[HTTPAuthorizationCredentials | None,
     user = storage.find_user(id=user_id)
     if user is None:
         raise _unauthorized()
-    return public_user(user)
+    return {**public_user(user), "session_role": claims.get("role", "manager")}
 
 
 def is_admin(user_id: str) -> bool:
@@ -115,6 +120,12 @@ def is_admin(user_id: str) -> bool:
 
 
 def require_admin(user: Annotated[dict, Depends(get_current_user)]) -> dict:
-    if not is_admin(user["id"]):
+    if user["session_role"] != "admin" or not is_admin(user["id"]):
         raise HTTPException(403, detail="Esta cuenta no tiene acceso a administración.")
-    return user
+    return public_user(user)
+
+
+def require_manager(user: Annotated[dict, Depends(get_current_user)]) -> dict:
+    if user["session_role"] != "manager" or is_admin(user["id"]):
+        raise HTTPException(403, detail="Esta sesión no tiene acceso al portal gerencial.")
+    return public_user(user)

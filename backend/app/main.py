@@ -50,7 +50,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
-CurrentUser = Annotated[dict, Depends(auth.get_current_user)]
+CurrentUser = Annotated[dict, Depends(auth.require_manager)]
 Admin = Annotated[dict, Depends(auth.require_admin)]
 Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
 Period = Annotated[str, StringConstraints(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")]
@@ -151,6 +151,11 @@ def _require_self_service() -> None:
 @app.post("/api/auth/login")
 def api_login(req: LoginRequest) -> dict:
     return auth.login(req.email, req.password)
+
+
+@app.post("/api/admin/login")
+def api_admin_login(req: LoginRequest) -> dict:
+    return auth.login(req.email, req.password, admin=True)
 
 
 @app.get("/api/auth/demo-status")

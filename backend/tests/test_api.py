@@ -64,6 +64,7 @@ def text_pdf(text: str) -> bytes:
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "root", tmp_path)
     monkeypatch.setattr(storage, "client", None)
+    monkeypatch.setattr(settings, "ADMIN_USER_IDS", "")
     monkeypatch.setattr(settings, "FLOORPLAN_IMAGE_MODE", "auto")
     for key in ("GEMINI_API_KEY", "SOL_API_KEY", "SOL_AI_API_KEY"):
         monkeypatch.setattr(settings, key, "")
@@ -1095,8 +1096,21 @@ def test_iot_normalizes_codes_units_and_isolates_owners(client, manager):
 
 
 def test_admin_gateway_registers_then_binds_with_site_scoped_credential(client, manager, monkeypatch):
-    admin, headers = register(client, "admin@example.test")
+    admin, old_headers = register(client, "admin@example.test")
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    credentials = {"email": "admin@example.test", "password": PASSWORD}
+    assert client.post("/api/auth/login", json=credentials).status_code == 403
+    assert client.post("/api/admin/login", json={
+        "email": manager[0]["user"]["email"], "password": PASSWORD,
+    }).status_code == 403
+    assert client.get("/api/admin/managers", headers=old_headers).status_code == 403
+    assert client.get("/api/dashboard", headers=old_headers).status_code == 403
+    session = client.post("/api/admin/login", json=credentials)
+    assert session.status_code == 200
+    headers = {"Authorization": f"Bearer {session.json()['token']}"}
+    assert client.get("/api/dashboard", headers=headers).status_code == 403
+    assert client.get("/api/auth/me", headers=headers).status_code == 403
+    assert client.get("/api/admin/managers", headers=headers).status_code == 200
     assert client.get("/api/admin/managers", headers=manager[1]).status_code == 403
     response = client.post("/api/admin/managers", headers=headers, json=registration("nuevo@example.test"))
     assert response.status_code == 200
@@ -1134,10 +1148,12 @@ def test_admin_gateway_registers_then_binds_with_site_scoped_credential(client, 
 def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkeypatch):
     from app.services import historical_replay
 
-    admin, headers = register(client, "replay-admin@example.test")
+    admin, _ = register(client, "replay-admin@example.test")
     owner = manager[0]["user"]["id"]
     site = register_plan(client, manager[1]).json()["site"]["site_id"]
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    session = client.post("/api/admin/login", json={"email": "replay-admin@example.test", "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {session['token']}"}
     invoice = client.post("/api/invoices/upload", headers=manager[1], data={"site_id": site},
                           files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")})
     assert invoice.status_code == 200, invoice.text

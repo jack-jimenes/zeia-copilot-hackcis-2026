@@ -175,7 +175,7 @@ async function siteEvents(response) {
 
 form("login", "Validando acceso…", async fields => {
   token = "";
-  const session = await query("/auth/login", json({email: fields.get("email"), password: fields.get("password")}));
+  const session = await query("/admin/login", json({email: fields.get("email"), password: fields.get("password")}));
   token = session.token;
   try {
     await managers();
