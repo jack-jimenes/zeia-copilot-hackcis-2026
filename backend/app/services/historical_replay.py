@@ -5,6 +5,8 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import RLock
+from uuid import uuid4
+import hashlib
 import json
 
 import duckdb
@@ -28,7 +30,7 @@ def _prefix(owner: str, site: str) -> str:
 
 
 def _config(owner: str, site: str) -> dict | None:
-    return json.loads(storage.get_asset(f"{_prefix(owner, site)}/replay.json") or "null")
+    return json.loads(storage.get_asset(f"{_prefix(owner, site)}/replay.json", fresh=True) or "null")
 
 
 def configured(owner: str, site: str) -> bool:
@@ -39,15 +41,24 @@ def visible_invoices(invoices: list[dict], closed: bool) -> list[dict]:
     return [row for row in invoices if row["ym"] < MONTH or (closed and row["ym"] == MONTH)]
 
 
-def start(owner: str, site: str) -> dict:
-    with _lock:
-        record = storage.get_site(owner, site)
-        if _config(owner, site):
-            raise ValueError("Este local ya tiene una reproducción programada.")
-        source = record.get("silver_parquet_path")
-        parquet = storage.get_asset(source) if source else None
-        if not parquet:
-            raise ValueError("Carga el histórico del local antes de iniciar la reproducción.")
+def _clock() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _persist(owner: str, site: str, config: dict, *, overwrite: bool) -> None:
+    storage.put_asset(f"{_prefix(owner, site)}/replay.json", json.dumps(config).encode(), "application/json", overwrite=overwrite)
+
+
+def _prepare(owner: str, site: str, *, paused: bool, previous: dict | None = None) -> dict:
+    record = storage.get_site(owner, site)
+    source = record.get("silver_parquet_path")
+    parquet = storage.get_asset(source, fresh=True) if source else None
+    if not parquet:
+        raise ValueError("Carga el histórico del local antes de iniciar la reproducción.")
+    digest = hashlib.sha256(parquet).hexdigest()
+    if previous and previous.get("digest") == digest:
+        key = previous["parquet_key"]
+    else:
         with TemporaryDirectory() as folder, duckdb.connect() as con:
             file = Path(folder) / "silver.parquet"
             file.write_bytes(parquet)
@@ -57,18 +68,78 @@ def start(owner: str, site: str) -> dict:
             """, [START, START, str(file), MONTH_START, END]).fetchone()
             if not before or not after:
                 raise ValueError("El histórico debe tener cortes de septiembre antes y después del día 15.")
-        prefix = _prefix(owner, site)
-        storage.put_asset(f"{prefix}/replay.parquet", parquet, "application/octet-stream", overwrite=True)
-        config = {"started_at": datetime.now(timezone.utc).isoformat()}
-        storage.put_asset(f"{prefix}/replay.json", json.dumps(config).encode(), "application/json")
-        return config
+        key = f"{_prefix(owner, site)}/replay-{uuid4().hex}.parquet"
+        storage.put_asset(key, parquet, "application/octet-stream")
+    now = _clock().isoformat()
+    return {"started_at": now, "anchor_at": None if paused else now, "position": 0,
+            "updated_at": now, "digest": digest, "parquet_key": key}
+
+
+def start(owner: str, site: str) -> dict:
+    with _lock:
+        storage.get_site(owner, site)
+        if _config(owner, site):
+            raise ValueError("Este local ya tiene una reproducción programada.")
+        config = _prepare(owner, site, paused=False)
+        _persist(owner, site, config, overwrite=False)
+        return {"started_at": config["started_at"]}
+
+
+def _progress(config: dict, now: datetime) -> tuple[int, bool, str | None]:
+    anchor = config.get("anchor_at", config["started_at"])
+    position = config.get("position", 0)
+    if anchor is None:
+        return position, True, config.get("updated_at") if position else None
+    uptime = now - datetime.fromisoformat(anchor)
+    advanced = min(BLOCKS - position, max(0, int(uptime.total_seconds() // SECONDS_PER_BLOCK)))
+    received = (datetime.fromisoformat(anchor) + timedelta(seconds=advanced * SECONDS_PER_BLOCK)).isoformat() if advanced else config.get("updated_at")
+    return position + advanced, False, received if position + advanced else None
+
+
+def control(owner: str, site: str, action: str) -> None:
+    with _lock:
+        storage.get_site(owner, site)
+        config = _config(owner, site)
+        if not config:
+            raise ValueError("Inicia la reproducción del local primero.")
+        now = _clock()
+        position, paused, _ = _progress(config, now)
+        if action == "reset":
+            next_config = _prepare(owner, site, paused=True, previous=config)
+            _persist(owner, site, next_config, overwrite=True)
+            return
+        if position >= BLOCKS:
+            raise ValueError("Septiembre ya cerró. Usa Reiniciar al 15 sep para empezar de nuevo.")
+        if (action == "pause" and paused) or (action == "resume" and not paused):
+            return
+        config.update(position=position + int(action == "step"), updated_at=now.isoformat(),
+                      anchor_at=now.isoformat() if action == "resume" else None)
+        _persist(owner, site, config, overwrite=True)
+
+
+def state(owner: str, site: str) -> dict | None:
+    config = _config(owner, site)
+    if not config:
+        return None
+    return _status_for(site, *_progress(config, _clock()))
+
+
+def _status_for(site: str, published: int, paused: bool, received: str | None) -> dict:
+    closed = published == BLOCKS
+    cutoff = START + QUARTER * published
+    return {
+        **_status(site, None), "source": "historical_replay", "replay_finished": closed, "replay_paused": paused and not closed,
+        "replay_as_of": cutoff.replace(tzinfo=LIMA).isoformat(), "is_live": published > 0 and not paused and not closed,
+        "last_virtual_ts": (cutoff - QUARTER).replace(tzinfo=LIMA).isoformat() if published else None,
+        "received_at": received, "blocks_received": published,
+    }
 
 
 @lru_cache(maxsize=6)
-def _data(owner: str, site: str, started_at: str):
+def _data(owner: str, site: str, parquet_key: str):
     with TemporaryDirectory() as folder:
         file = Path(folder) / "replay.parquet"
-        file.write_bytes(storage.get_asset(f"{_prefix(owner, site)}/replay.parquet") or b"")
+        file.write_bytes(storage.get_asset(parquet_key) or b"")
         con = duckdb.connect(config={"threads": "1"})
         con.execute("CREATE TABLE readings AS SELECT * FROM read_parquet(?) WHERE ts15 >= ? AND ts15 < ?",
                     [str(file), MONTH_START, END])
@@ -76,8 +147,8 @@ def _data(owner: str, site: str, started_at: str):
 
 
 @lru_cache(maxsize=16)
-def _frame(owner: str, site: str, started_at: str, published: int) -> tuple[dict, list, float | None, int]:
-    con, catalogue = _data(owner, site, started_at)
+def _frame(owner: str, site: str, parquet_key: str, published: int) -> tuple[dict, list, float | None, int]:
+    con, catalogue = _data(owner, site, parquet_key)
     cutoff = START + QUARTER * published
     virtual = cutoff - QUARTER
     con.execute("CREATE OR REPLACE TEMP TABLE silver AS SELECT * FROM readings WHERE ts15 < ?", [cutoff])
@@ -103,25 +174,19 @@ def _frame(owner: str, site: str, started_at: str, published: int) -> tuple[dict
 
 
 def view(owner: str, site: str, *, now: datetime | None = None) -> dict | None:
-    config = _config(owner, site)
-    if not config:
-        return None
-    started = datetime.fromisoformat(config["started_at"])
-    elapsed = (now or datetime.now(timezone.utc)) - started
-    published = max(0, min(BLOCKS, int(elapsed.total_seconds() // SECONDS_PER_BLOCK)))
     with _lock:
-        summary, floors, demand, records = _frame(owner, site, config["started_at"], published)
-    closed = published == BLOCKS
+        config = _config(owner, site)
+        if not config:
+            return None
+        published, paused, received = _progress(config, now or _clock())
+        parquet_key = config.get("parquet_key", f"{_prefix(owner, site)}/replay.parquet")
+        summary, floors, demand, records = _frame(owner, site, parquet_key, published)
     cutoff = START + QUARTER * published
-    snapshot = _status(site, None)
+    snapshot = _status_for(site, published, paused, received)
     snapshot.update({
-        "source": "historical_replay", "replay_finished": closed, "replay_as_of": cutoff.replace(tzinfo=LIMA).isoformat(),
-        "is_live": published > 0 and not closed,
-        "last_virtual_ts": (cutoff - QUARTER).replace(tzinfo=LIMA).isoformat() if published else None,
-        "received_at": (started + timedelta(seconds=published * SECONDS_PER_BLOCK)).isoformat() if published else None,
-        "blocks_received": published, "records_processed": records, "matched_circuits": records,
+        "records_processed": records, "matched_circuits": records,
         "demand_kw": demand, "latest_readings": floors,
         "active_alerts": _alerts({"history_summary": summary}, cutoff - QUARTER, demand, 0)
-                        if demand is not None and not closed else [],
+                        if demand is not None and snapshot["is_live"] else [],
     })
-    return {"summary": summary, "status": snapshot, "closed": closed}
+    return {"summary": summary, "status": snapshot, "closed": snapshot["replay_finished"]}

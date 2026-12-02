@@ -1167,6 +1167,7 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     started = datetime.fromisoformat(response.json()["started_at"])
     get_replay = historical_replay.view
     now = started
+    monkeypatch.setattr(historical_replay, "_clock", lambda: now)
     monkeypatch.setattr(historical_replay, "view", lambda owner, site: get_replay(owner, site, now=now))
     initial = dashboard(client, manager, site)
     assert initial["has_invoice"] is False and initial["historical_metrics"]["energy_kwh"] == 5
@@ -1174,13 +1175,64 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     following = dashboard(client, manager, site)
     assert following["historical_metrics"]["energy_kwh"] == 15
     assert following["iot_status"]["last_virtual_ts"] == "2026-09-16T00:00:00-05:00"
-    now = started + timedelta(days=3)
+    pause = client.put(url, headers=headers, json={"action": "pause"}).json()
+    assert pause["replay_paused"] and pause["blocks_received"] == 1
+    now = started + timedelta(minutes=10)
+    assert client.get(url, headers=headers).json()["blocks_received"] == 1
+    step = client.put(url, headers=headers, json={"action": "step"}).json()
+    assert step["replay_paused"] and step["blocks_received"] == 2
+    assert client.put(url, headers=headers, json={"action": "resume"}).json()["replay_paused"] is False
+    now += timedelta(days=3)
     finished = dashboard(client, manager, site)
     assert finished["has_invoice"] is True
     assert finished["historical_metrics"]["energy_kwh"] == 30
     assert finished["iot_status"]["replay_finished"] and not finished["iot_status"]["is_live"]
     assert finished["iot_status"]["last_virtual_ts"] == "2026-09-30T23:45:00-05:00"
     assert client.post(url, headers=headers).status_code == 422
+    updated = data.replace(b"23:45,TD-A2,20", b"23:45,TD-A2,32")
+    history = client.post(url.rsplit("/", 1)[0] + "/history", headers=headers,
+                          files={"file": ("nuevo.csv", updated, "text/csv")})
+    assert history.status_code == 200, history.text
+    rewind = client.put(url, headers=headers, json={"action": "reset"}).json()
+    assert rewind["replay_paused"] and rewind["blocks_received"] == 0
+    assert rewind["replay_as_of"] == "2026-09-16T00:00:00-05:00"
+    restarted = dashboard(client, manager, site)
+    assert restarted["has_invoice"] is False and restarted["historical_metrics"]["energy_kwh"] == 8
+
+
+def test_admin_file_status_and_cad_replacement_are_scoped_to_local(client, manager, monkeypatch):
+    admin, _ = register(client, "archivos-admin@example.test")
+    site = register_plan(client, manager[1]).json()["site"]["site_id"]
+    other = register_plan(client, manager[1]).json()["site"]["site_id"]
+    owner = manager[0]["user"]["id"]
+    monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
+    session = client.post("/api/admin/login", json={"email": "archivos-admin@example.test", "password": PASSWORD}).json()
+    headers = {"Authorization": f"Bearer {session['token']}"}
+    url = f"/api/admin/managers/{owner}/sites/{site}"
+    before = client.get(url + "/gateway", headers=headers).json()["documents"]
+    assert before == {"history_months": [], "invoice_months": ["2026-08"], "plan_extension": ".pdf"}
+    assert client.get(url + "/gateway", headers=headers).json()["operating_hours"] is None
+    hours = {"opens_at": "18:00", "closes_at": "02:00"}
+    assert client.put(url + "/operating-hours", headers=manager[1], json=hours).status_code == 403
+    assert client.put(url + "/operating-hours", headers=headers,
+                      json={**hours, "closes_at": "24:01"}).status_code == 422
+    assert client.put(url + "/operating-hours", headers=headers,
+                      json={**hours, "closes_at": "18:00"}).status_code == 422
+    expected = {**hours, "timezone": "America/Lima"}
+    assert client.put(url + "/operating-hours", headers=headers, json=hours).json() == {"operating_hours": expected}
+    assert client.get(url + "/gateway", headers=headers).json()["operating_hours"] == expected
+    assert client.get(f"/api/admin/managers/{owner}/sites/{other}/gateway", headers=headers).json()["operating_hours"] is None
+    assert client.post(url + "/plan", headers=manager[1],
+                       files={"file": ("plano.dxf", unifilar_dxf())}).status_code == 403
+    assert client.post(url + "/plan", headers=headers, files={"file": ("invalido.dxf", b"invalid")}).status_code == 422
+    new_plan = unifilar_dxf()
+    result = client.post(url + "/plan", headers=headers, files={"file": ("plano.dxf", new_plan)})
+    assert result.status_code == 200, result.text
+    assert client.get(url + "/gateway", headers=headers).json()["documents"]["plan_extension"] == ".dxf"
+    assert client.get(f"/api/sites/{site}/plan", headers=manager[1]).content == new_plan
+    assert client.get(f"/api/sites/{site}/circuits", headers=manager[1]).json()["unifilar"]["format"] == "dxf"
+    assert client.get(f"/api/sites/{site}/cad/evidence", headers=manager[1]).status_code == 200
+    assert client.get(f"/api/sites/{other}/plan", headers=manager[1]).content == project_plan()
 
 
 def test_historical_counter_recovers_gaps_only_for_validated_meters():

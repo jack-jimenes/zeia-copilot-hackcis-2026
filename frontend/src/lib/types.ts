@@ -330,6 +330,7 @@ export interface IotStatus {
   source?: "historical_replay" | "simulated_gateway" | "gateway";
   replay_as_of?: string;
   replay_finished?: boolean;
+  replay_paused?: boolean;
   site_id: string;
   is_live: boolean;
   last_virtual_ts: string | null;

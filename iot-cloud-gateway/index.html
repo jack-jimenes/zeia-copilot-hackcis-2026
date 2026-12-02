@@ -32,69 +32,117 @@
     <p id="status" class="status" role="status" hidden></p>
     <div id="console" hidden>
       <h1>Clientes y locales</h1>
-      <div class="workspace">
-        <section class="panel">
-          <h2>Gerentes</h2>
-          <label>Cliente y gerente<select id="managers"></select></label>
-          <details>
-            <summary>Agregar gerente</summary>
-            <form id="new-manager">
-              <label>Cliente o empresa<input name="company" minlength="2" maxlength="120" required></label>
-              <label>Nombre del gerente<input name="name" minlength="2" maxlength="120" required></label>
-              <label>Correo<input name="email" type="email" required></label>
-              <label>Contraseña inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-              <button class="primary">Crear cuenta</button>
-            </form>
-          </details>
-        </section>
-        <section class="panel">
-          <h2>Locales</h2>
-          <p id="no-manager">Agrega un gerente para asignarle un local.</p>
-          <div id="site-tools" hidden>
-            <label>Local asignado<select id="sites"></select></label>
-            <details>
-              <summary>Agregar local</summary>
-              <form id="new-site">
-                <label>Nombre del local<input name="site_name" minlength="2" maxlength="80" required></label>
-                <label>Recibo eléctrico<input name="bill_file" type="file" accept=".pdf,.json" required></label>
-                <label>Plano del local<input name="plan_file" type="file" accept=".dwg,.dxf,.pdf,.png,.jpg,.jpeg,.webp"></label>
-                <button class="primary">Crear local</button>
-              </form>
-            </details>
-          </div>
-        </section>
-      </div>
-      <section id="connection" class="panel" hidden>
-        <div class="section-heading"><div><h2>Dispositivos IoT</h2><p id="gateway-state"></p></div>
-          <button id="refresh" type="button">Actualizar lecturas</button></div>
-        <form id="issue" class="inline">
-          <label>Tipo de gateway<select name="mode"><option value="gateway">Gateway del local</option><option value="simulated">Gateway simulado</option></select></label>
-          <button class="primary">Generar credencial</button>
-        </form>
-        <div id="connection-data" hidden>
-          <label>Dirección de ingesta<input id="endpoint" readonly></label>
-          <label>ID del local<input id="site-id" readonly></label>
-          <label>Credencial del gateway<input id="credential" readonly></label>
-          <p>Guarda esta credencial. Al generar otra se revoca la anterior.</p>
+      <section class="context-bar" aria-label="Contexto activo">
+        <label>1. Cliente y Gerente<select id="managers"></select></label>
+        <span class="context-arrow" aria-hidden="true">→</span>
+        <label>2. Local asignado<select id="sites"></select></label>
+        <div class="context-actions">
+          <button id="open-manager" type="button" class="secondary">Agregar gerente</button>
+          <button id="open-site" type="button" class="secondary">Agregar local</button>
         </div>
-        <div id="device-list" class="devices"></div>
       </section>
-      <section id="history" class="panel" hidden>
-        <h2>Recibos e histórico</h2>
-        <form id="invoice-form" class="inline">
-          <label>Recibo adicional<input name="file" type="file" accept=".pdf,.json" required></label>
-          <button>Guardar recibo</button>
-        </form>
-        <details>
-          <summary>Preparar reproducción histórica</summary>
-          <form id="history-form" class="inline">
-            <label>Histórico privado del local<input name="file" type="file" accept=".csv" required></label>
-            <button>Procesar histórico</button>
+      <p id="context-empty" class="context-empty" hidden></p>
+      <section id="site-record" class="site-record" aria-labelledby="site-title" hidden>
+        <div class="record-heading">
+          <h2 id="site-title"></h2>
+          <p id="site-responsible"></p>
+        </div>
+        <section class="record-schedule" aria-labelledby="schedule-heading">
+          <div>
+            <h3 id="schedule-heading">Horario del local</h3>
+            <p id="schedule-state" class="helper" role="status"></p>
+          </div>
+          <form id="schedule-form">
+            <label>Apertura<input name="opens_at" type="time" required></label>
+            <label>Cierre<input name="closes_at" type="time" required></label>
+            <button class="secondary">Guardar horario</button>
           </form>
-          <p id="replay-help">Los datos hasta el 15 de septiembre se precargan. Los cortes del 16 al 30 se publican cada 3 segundos y la reproducción termina al cierre del mes.</p>
-          <button id="replay" type="button" class="primary">Iniciar reproducción de septiembre</button>
-        </details>
+        </section>
+        <div class="record-grid">
+          <section class="record-block" aria-labelledby="files-heading">
+            <h3 id="files-heading">Plano CAD, histórico y recibos</h3>
+            <div class="document-list">
+              <form id="plan-form" class="document-form">
+                <label for="plan-upload">Plano CAD</label>
+                <p id="plan-state"></p>
+                <div class="document-actions">
+                  <input id="plan-upload" aria-label="Archivo de plano CAD" name="file" type="file" accept=".dwg,.dxf" required>
+                  <button>Subir plano</button>
+                </div>
+              </form>
+              <form id="history-form" class="document-form">
+                <label for="history-upload">Histórico de consumo</label>
+                <p id="history-state"></p>
+                <div class="document-actions">
+                  <input id="history-upload" aria-label="Archivo de histórico CSV" name="file" type="file" accept=".csv" required>
+                  <button>Procesar CSV</button>
+                </div>
+              </form>
+              <form id="invoice-form" class="document-form">
+                <label for="invoice-upload">Recibos eléctricos</label>
+                <p id="invoice-state"></p>
+                <div class="document-actions">
+                  <input id="invoice-upload" aria-label="Archivo del recibo PDF" name="file" type="file" accept=".pdf,.json" required>
+                  <button>Guardar recibo</button>
+                </div>
+              </form>
+            </div>
+          </section>
+          <section class="record-block" aria-labelledby="replay-heading">
+            <h3 id="replay-heading">Emulador Gateway IoT <span>(Telemetría en Vivo)</span></h3>
+            <div class="replay-readout">
+              <span id="replay-state" class="state-chip"></span>
+              <div id="replay-cut"></div>
+            </div>
+            <div class="replay-controls" role="group" aria-label="Controles de reproducción">
+              <button id="replay" type="button" class="primary">Iniciar reproducción</button>
+              <button id="replay-toggle" type="button" class="primary">Pausar</button>
+              <button id="replay-step" type="button">Avanzar corte</button>
+              <button id="replay-reset" type="button">Reiniciar al 15 sep</button>
+            </div>
+            <p id="replay-help" class="helper">Publica cortes de 15 minutos cada 3 segundos, del 16 al 30 de septiembre. Al cierre, conserva el último corte.</p>
+            <form id="issue" class="credential-form">
+              <label>Tipo de gateway<select name="mode"><option value="gateway">Gateway del local</option><option value="simulated">Gateway simulado</option></select></label>
+              <button class="secondary">Generar credencial IoT</button>
+            </form>
+            <div id="connection-data" hidden>
+              <label>Dirección de ingesta<input id="endpoint" readonly></label>
+              <label>ID del local<input id="site-id" readonly></label>
+              <label>Credencial del gateway<input id="credential" readonly></label>
+              <p class="helper">Guarda esta credencial. Al generar otra se revoca la anterior.</p>
+            </div>
+          </section>
+          <section class="record-block device-block" aria-labelledby="devices-heading">
+            <div class="section-heading">
+              <h3 id="devices-heading">Dispositivos y vinculación</h3>
+              <button id="refresh" type="button">Actualizar lecturas</button>
+            </div>
+            <div id="device-list" class="devices"></div>
+          </section>
+        </div>
       </section>
+      <dialog id="manager-dialog" aria-labelledby="manager-dialog-title">
+        <h2 id="manager-dialog-title">Agregar gerente</h2>
+        <form id="new-manager">
+          <label>Cliente o empresa<input name="company" minlength="2" maxlength="120" required autofocus></label>
+          <label>Nombre del gerente<input name="name" minlength="2" maxlength="100" required></label>
+          <label>Correo<input name="email" type="email" required></label>
+          <label>Contraseña inicial<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+          <p class="dialog-feedback" role="status" hidden></p>
+          <div class="dialog-actions"><button type="button" data-close>Cancelar</button><button class="primary">Crear cuenta</button></div>
+        </form>
+      </dialog>
+      <dialog id="site-dialog" aria-labelledby="site-dialog-title">
+        <h2 id="site-dialog-title">Agregar local</h2>
+        <p id="new-site-owner" class="helper"></p>
+        <form id="new-site">
+          <label>Nombre del local<input name="site_name" minlength="2" maxlength="80" required autofocus></label>
+          <label>Recibo eléctrico<input name="bill_file" type="file" accept=".pdf,.json" required></label>
+          <label>Plano del local<input name="plan_file" type="file" accept=".dwg,.dxf,.pdf,.png,.jpg,.jpeg,.webp"></label>
+          <p class="dialog-feedback" role="status" hidden></p>
+          <div class="dialog-actions"><button type="button" data-close>Cancelar</button><button class="primary">Crear local</button></div>
+        </form>
+      </dialog>
     </div>
   </main>
 </body>

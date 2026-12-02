@@ -6,8 +6,8 @@ import json
 import logging
 from pathlib import Path
 from threading import Lock
-from typing import Annotated, BinaryIO
-from uuid import UUID
+from typing import Annotated, BinaryIO, Literal
+from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
@@ -218,6 +218,17 @@ class GatewayBinding(BaseModel):
     circuit: str = Field(min_length=1, max_length=160)
 
 
+class ReplayControl(BaseModel):
+    action: Literal["pause", "resume", "step", "reset"]
+
+
+SiteTime = Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+
+
+class OperatingHours(BaseModel):
+    opens_at: SiteTime
+    closes_at: SiteTime
+
 @app.get("/api/admin/managers")
 def admin_managers(admin: Admin) -> dict:
     managers = [auth.public_user(user) for user in storage.list_managers() if not auth.is_admin(user["id"])]
@@ -237,11 +248,28 @@ def admin_sites(owner: UUID, admin: Admin) -> dict:
 
 @app.get("/api/admin/managers/{owner}/sites/{site}/gateway")
 def admin_gateway(owner: UUID, site: UUID, admin: Admin) -> dict:
-    config = gateways.get_gateway(str(owner), str(site))
-    return {**gateways.public_gateway(config), "status": api_iot_status(site, {"id": str(owner)}),
+    owner_id, site_id = str(owner), str(site)
+    record = storage.get_site(owner_id, site_id)
+    config = gateways.get_gateway(owner_id, site_id)
+    plan = record.get("plan_key")
+    return {**gateways.public_gateway(config), "status": admin_replay_status(owner, site, admin),
+            "operating_hours": storage.operating_hours(owner_id, site_id),
+            "documents": {
+                "plan_extension": Path(plan).suffix.lower() if plan else None,
+                "history_months": sorted((record.get("history_summary") or {}).get("months", {})),
+                "invoice_months": sorted(row["ym"] for row in storage.invoices(owner_id, site_id)),
+            },
             "circuits": [{key: row[key] for key in ("normalized_code", "friendly_name")}
-                         for row in storage.circuits(str(owner), str(site))]}
+                         for row in storage.circuits(owner_id, site_id)]}
 
+
+@app.put("/api/admin/managers/{owner}/sites/{site}/operating-hours")
+def admin_operating_hours(owner: UUID, site: UUID, req: OperatingHours, admin: Admin) -> dict:
+    if req.opens_at == req.closes_at:
+        raise HTTPException(422, detail="La hora de apertura y la de cierre deben ser distintas.")
+    hours = {**req.model_dump(), "timezone": "America/Lima"}
+    storage.set_operating_hours(str(owner), str(site), hours)
+    return {"operating_hours": hours}
 
 @app.post("/api/admin/managers/{owner}/sites/{site}/gateway")
 def admin_issue_gateway(owner: UUID, site: UUID, req: GatewayRequest, admin: Admin) -> dict:
@@ -260,6 +288,22 @@ def admin_bind_gateway(owner: UUID, site: UUID, req: GatewayBinding, admin: Admi
 def admin_start_replay(owner: UUID, site: UUID, admin: Admin) -> dict:
     try:
         return historical_replay.start(str(owner), str(site))
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@app.get("/api/admin/managers/{owner}/sites/{site}/replay")
+def admin_replay_status(owner: UUID, site: UUID, admin: Admin) -> dict:
+    owner_id, site_id = str(owner), str(site)
+    storage.get_site(owner_id, site_id)
+    return historical_replay.state(owner_id, site_id) or iot_status(owner_id, site_id, verify_owner=False)
+
+
+@app.put("/api/admin/managers/{owner}/sites/{site}/replay")
+def admin_control_replay(owner: UUID, site: UUID, req: ReplayControl, admin: Admin) -> dict:
+    try:
+        historical_replay.control(str(owner), str(site), req.action)
+        return admin_replay_status(owner, site, admin)
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
 
@@ -410,7 +454,8 @@ def _cad_needs_refresh(topology: dict, record: dict) -> bool:
 
 
 def _cad_topology(owner: str, site: str, record: dict) -> dict:
-    key = asset_key(owner, site)
+    key = asset_key(owner, site, record.get("plan_key"))
+    evidence = evidence_key(owner, site, record.get("plan_key"))
     topology = _load_cad_topology(key)
     if not _cad_needs_refresh(topology, record):
         return topology
@@ -425,7 +470,7 @@ def _cad_topology(owner: str, site: str, record: dict) -> dict:
             if plan:
                 archives = []
                 refreshed, _ = import_unifilar(plan, Path(record["plan_key"]).suffix, save_evidence=archives.append)
-                storage.put_asset(evidence_key(owner, site), archives[0], "application/gzip", overwrite=True)
+                storage.put_asset(evidence, archives[0], "application/gzip", overwrite=True)
                 storage.put_asset(key, json.dumps(refreshed, ensure_ascii=False).encode("utf-8"),
                                   "application/json", overwrite=True)
                 topology = refreshed
@@ -433,7 +478,7 @@ def _cad_topology(owner: str, site: str, record: dict) -> dict:
                     storage.get_site(owner, site)
                 except SiteNotFound:
                     storage.discard_replaced_asset(key)
-                    storage.discard_replaced_asset(evidence_key(owner, site))
+                    storage.discard_replaced_asset(evidence)
                     raise
         except (ValueError, OSError, StorageApiError):
             logger.warning("No se pudo actualizar el análisis de un plano existente.")
@@ -459,7 +504,7 @@ def api_site_circuits(site_id: UUID, user: CurrentUser) -> dict:
 def api_put_cad_executive(site_id: UUID, req: CuratedCadExecutivePayload, user: CurrentUser) -> dict:
     owner, site = user["id"], str(site_id)
     record = storage.get_site(owner, site)
-    key = asset_key(owner, site)
+    key = asset_key(owner, site, record.get("plan_key"))
     existing = storage.get_asset(key)
     topology = json.loads(existing) if existing else {"format": "dxf", "boards": [], "outlets": []}
     topology["analysis_version"] = CAD_ANALYSIS_VERSION
@@ -513,7 +558,7 @@ def api_cad_evidence(site_id: UUID, user: CurrentUser) -> Response:
     owner, site = user["id"], str(site_id)
     record = storage.get_site(owner, site)
     _cad_topology(owner, site, record)
-    evidence = storage.get_asset(evidence_key(owner, site))
+    evidence = storage.get_asset(evidence_key(owner, site, record.get("plan_key")))
     if evidence is None:
         raise HTTPException(404, detail="El archivo de auditoría CAD no está disponible.")
     return Response(evidence, media_type="application/gzip",
@@ -549,6 +594,10 @@ async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile 
     await run_in_threadpool(storage.get_site, owner, site)
     if await run_in_threadpool(historical_replay.configured, owner, site):
         raise HTTPException(409, detail="El histórico está reservado para la reproducción programada de este local.")
+    return await _upload_history(owner, site, file, tc)
+
+
+async def _upload_history(owner: str, site: str, file: UploadFile, tc: float) -> dict:
     if Path(file.filename or "").suffix.lower() != ".csv":
         raise HTTPException(400, detail="Selecciona un archivo CSV con las lecturas de la sede.")
     if file.size is not None and file.size > MAX_HISTORY_BYTES:
@@ -561,8 +610,44 @@ async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile 
 
 @app.post("/api/admin/managers/{owner}/sites/{site}/history")
 async def admin_upload_history(owner: UUID, site: UUID, admin: Admin, file: UploadFile = File(...)) -> dict:
-    result = await api_ingest_history(site, {"id": str(owner)}, file, 3.75)
+    await run_in_threadpool(storage.get_site, str(owner), str(site))
+    result = await _upload_history(str(owner), str(site), file, 3.75)
     return {"ok": result["ok"], "message": result["message"]}
+
+
+def _replace_cad(owner: str, site: str, content: bytes, extension: str) -> None:
+    record = storage.get_site(owner, site)
+    archives = []
+    topology, _ = import_unifilar(content, extension, save_evidence=archives.append)
+    key = f"{owner}/{site}/plan-{uuid4().hex}{extension}"
+    assets = [(key, content, CAD_TYPES[extension]),
+              (asset_key(owner, site, key), json.dumps(topology, ensure_ascii=False).encode(), "application/json")]
+    if archives:
+        assets.append((evidence_key(owner, site, key), archives[0], "application/gzip"))
+    written = []
+    try:
+        for path, data, mime_type in assets:
+            storage.put_asset(path, data, mime_type)
+            written.append(path)
+        storage.set_cad_plan(owner, site, record.get("plan_key"), key, CAD_TYPES[extension])
+    except (SiteNotFound, SiteBusy, OSError, StorageApiError, APIError):
+        for path in written:
+            storage.discard_replaced_asset(path)
+        raise
+
+
+@app.post("/api/admin/managers/{owner}/sites/{site}/plan")
+async def admin_upload_plan(owner: UUID, site: UUID, admin: Admin, file: UploadFile = File(...)) -> dict:
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in CAD_TYPES:
+        raise HTTPException(422, detail="Selecciona un plano DWG o DXF.")
+    await run_in_threadpool(storage.get_site, str(owner), str(site))
+    content = await _read_upload(file, "El plano CAD", MAX_CAD_BYTES)
+    try:
+        await run_in_threadpool(_replace_cad, str(owner), str(site), content, extension)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    return {"ok": True, "message": "Plano CAD actualizado."}
 
 
 @app.get("/api/sites/{site_id}/plan")

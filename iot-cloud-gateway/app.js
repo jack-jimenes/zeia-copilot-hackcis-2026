@@ -7,6 +7,11 @@ let token = "";
 let selectedGateway = 0;
 let busy = false;
 let sites = [];
+let managerRows = [];
+let replayPaused = false;
+let replayEligible = false;
+let replayRequest = false;
+let gatewayMode = "";
 
 function show(id, message = "") {
   $(id).textContent = message;
@@ -43,32 +48,77 @@ function options(select, entries, placeholder, preferred = select.value) {
 
 async function managers(preferred) {
   const { managers } = await query("/admin/managers");
+  managerRows = managers;
   options($("managers"), managers.map(row => [row.id, row.company + " · " + row.name]), "Sin gerentes", preferred);
   await listSites();
 }
 
 async function listSites(preferred) {
   const owner = $("managers").value;
-  $("site-tools").hidden = !owner;
-  $("no-manager").hidden = Boolean(owner);
+  $("site-record").hidden = true;
+  $("open-site").disabled = !owner;
+  show("context-empty", owner ? "Cargando locales…" : "Agrega un gerente para asignarle un local.");
+  ++selectedGateway;
   sites = owner ? (await query(ownerPath())).sites : [];
   options($("sites"), sites.map(site => [site.site_id, site.name]), "Sin locales asignados", preferred);
   await selectSite();
 }
 
-const localTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", dateStyle: "short", timeStyle: "short" });
-async function refreshConnection() {
+const localTime = new Intl.DateTimeFormat("es-PE", {
+  timeZone: "America/Lima", dateStyle: "short", timeStyle: "short", hourCycle: "h23",
+});
+const localMonth = new Intl.DateTimeFormat("es-PE", { timeZone: "UTC", month: "short", year: "numeric" });
+const monthList = months => months.map(month => localMonth.format(new Date(month + "-01T00:00:00Z"))).join(" · ");
+
+function renderDocuments(documents) {
+  const { plan_extension: extension, history_months: months, invoice_months: invoices } = documents;
+  $("plan-state").textContent = extension ? "Plano cargado (" + extension.toUpperCase() + ")" : "Pendiente de carga · DWG o DXF";
+  $("history-state").textContent = months.length ? monthList(months) : "Pendiente de carga · CSV";
+  $("invoice-state").textContent = invoices.length ? monthList(invoices) : "Pendiente de carga · PDF";
+  replayEligible = months.includes("2026-09");
+}
+
+function renderReplay(status) {
+  const configured = status.source === "historical_replay";
+  replayPaused = Boolean(status.replay_paused);
+  const closed = Boolean(status.replay_finished);
+  const active = configured && !closed && !replayPaused;
+  const statusElement = $("replay-state");
+  statusElement.dataset.state = active || (!configured && status.is_live) ? "running" : replayPaused ? "paused" : "idle";
+  const mode = { simulated_gateway: "Gateway simulado", gateway: "Gateway del local" };
+  statusElement.textContent = configured
+    ? closed ? "Septiembre cerrado" : replayPaused ? "Reproducción en pausa" : "Reproduciendo histórico"
+    : mode[status.source || gatewayMode] || "Reproducción sin iniciar";
+  const stamp = status.last_virtual_ts ? localTime.format(new Date(status.last_virtual_ts)) : "";
+  $("replay-cut").textContent = stamp ? "Último corte · " + stamp
+    : configured ? "Histórico al 15 de septiembre incluido. Próximo corte · 16 sep, 00:00."
+    : replayEligible ? "Listo para iniciar el corte del 16 de septiembre." : "Carga un histórico con datos de septiembre para iniciar.";
+  $("replay").hidden = configured;
+  $("replay").disabled = !replayEligible;
+  $("replay-toggle").textContent = replayPaused ? "Reanudar" : "Pausar";
+  $("replay-toggle").disabled = !configured || closed;
+  $("replay-step").disabled = !configured || closed;
+  $("replay-reset").disabled = !configured;
+}
+
+function renderSchedule(hours) {
+  const { opens_at: opens, closes_at: closes } = hours ?? {};
+  $("schedule-form").elements.opens_at.value = opens ?? "";
+  $("schedule-form").elements.closes_at.value = closes ?? "";
+  $("schedule-state").textContent = opens && closes
+    ? `${opens}–${closes}${closes < opens ? " del día siguiente" : ""} · Hora de Lima`
+    : "Horario sin definir · Hora de Lima";
+}
+
+async function refreshConnection({ includeSchedule = false } = {}) {
   const refresh = ++selectedGateway;
   if (!$("sites").value) return;
   const gateway = await query(sitePath() + "/gateway");
   if (refresh !== selectedGateway) return;
-  const status = gateway.status;
-  const mode = { simulated_gateway: "Gateway simulado", gateway: "Gateway del local", historical_replay: "Reproducción histórica" };
-  const gatewayLabel = mode[status.source || gateway.mode] || "Pendiente de conexión";
-  $("gateway-state").textContent = status.replay_finished ? "Reproducción finalizada · Septiembre cerrado" :
-    gatewayLabel + (status.last_virtual_ts ? " · Último corte: " + localTime.format(new Date(status.last_virtual_ts)) : "");
-  const site = sites.find(item => item.site_id === $("sites").value);
-  $("replay").disabled = !site?.has_history || status.source === "historical_replay";
+  gatewayMode = gateway.mode ?? "";
+  renderDocuments(gateway.documents);
+  renderReplay(gateway.status);
+  if (includeSchedule) renderSchedule(gateway.operating_hours);
   const entries = Object.entries(gateway.devices || {});
   const list = $("device-list");
   list.replaceChildren();
@@ -113,9 +163,45 @@ async function selectSite() {
   ++selectedGateway;
   $("credential").value = "";
   $("connection-data").hidden = true;
-  $("connection").hidden = !$("sites").value;
-  $("history").hidden = !$("sites").value;
-  await refreshConnection();
+  $("site-record").hidden = true;
+  const site = sites.find(item => item.site_id === $("sites").value);
+  const manager = managerRows.find(item => item.id === $("managers").value);
+  $("sites").disabled = !sites.length;
+  if (!site || !manager) {
+    show("context-empty", manager ? "Este gerente aún no tiene locales asignados." : "Agrega un gerente para asignarle un local.");
+    return;
+  }
+  show("context-empty", "Cargando ficha del local…");
+  for (const id of ["plan-form", "history-form", "invoice-form"]) $(id).reset();
+  await refreshConnection({ includeSchedule: true });
+  $("site-title").textContent = "Ficha operativa: " + site.name;
+  $("site-responsible").textContent = "Responsable: " + manager.name + " (" + manager.company + ")";
+  show("context-empty");
+  $("site-record").hidden = false;
+}
+
+async function pollReplay() {
+  if (busy || replayRequest || document.hidden || !token || $("site-record").hidden) return;
+  const current = selectedGateway;
+  replayRequest = true;
+  try {
+    const status = await query(sitePath() + "/replay");
+    if (!busy && token && selectedGateway === current) renderReplay(status);
+  } catch {
+    if (!busy && token && selectedGateway === current) $("replay-cut").textContent = "Esperando actualización del corte.";
+  } finally {
+    replayRequest = false;
+  }
+}
+setInterval(() => void pollReplay(), 3000);
+
+function feedback(message, error = false) {
+  const target = document.querySelector("dialog[open] .dialog-feedback");
+  if (!target) return false;
+  target.textContent = message;
+  target.hidden = !message;
+  target.classList.toggle("is-error", error);
+  return true;
 }
 
 async function run(message, action) {
@@ -129,14 +215,19 @@ async function run(message, action) {
   if (signingIn) {
     $("login-submit").disabled = true;
     $("login-submit").textContent = message;
-  } else show("status", message);
+  } else if (!feedback(message)) show("status", message);
   try {
     show("status", await action() ?? "");
   } catch (error) {
     show("status");
-    show(errorId, error.message || "Ocurrió un error.");
+    const message = error.message || "Ocurrió un error.";
+    if (!feedback(message, true)) show(errorId, message);
+    if (!signingIn && $("site-record").hidden && $("sites").value) {
+      show("context-empty", "No pudimos abrir la ficha del local. Vuelve a seleccionarlo.");
+    }
   } finally {
-    $("managers").disabled = $("sites").disabled = false;
+    $("managers").disabled = !managerRows.length;
+    $("sites").disabled = !sites.length;
     if (signingIn) {
       $("login-submit").disabled = false;
       $("login-submit").textContent = "Iniciar sesión";
@@ -167,7 +258,7 @@ async function siteEvents(response) {
       const event = JSON.parse(frame.slice(6));
       if (event.type === "error") throw new Error(event.message);
       if (event.type === "done") return event.result;
-      show("status", event.message);
+      if (!feedback(event.message)) show("status", event.message);
     }
   }
   throw new Error("Se interrumpió el alta. Vuelve a consultar los locales antes de repetirla.");
@@ -202,19 +293,44 @@ $("logout").addEventListener("click", () => {
 form("new-manager", "Creando cuenta…", async (fields, element) => {
   const manager = await query("/admin/managers", json(Object.fromEntries(fields)));
   element.reset();
+  $("manager-dialog").close();
   await managers(manager.id);
   return "Cuenta creada. Comparte la contraseña inicial por un canal privado.";
 });
 $("managers").addEventListener("change", () => void run("Buscando locales…", () => listSites()));
 $("sites").addEventListener("change", () => void run("Abriendo local…", selectSite));
 $("refresh").addEventListener("click", () => void run("Buscando lecturas…", refreshConnection));
+form("schedule-form", "Guardando horario…", async fields => {
+  const opens_at = fields.get("opens_at");
+  const closes_at = fields.get("closes_at");
+  if (opens_at === closes_at) throw new Error("La hora de apertura y la de cierre deben ser distintas.");
+  const result = await query(sitePath() + "/operating-hours", json({ opens_at, closes_at }, "PUT"));
+  renderSchedule(result.operating_hours);
+  return "Horario del local actualizado.";
+});
 form("new-site", "Leyendo recibo y plano…", async (fields, element) => {
   if (!fields.get("plan_file").size) fields.delete("plan_file");
   const result = await siteEvents(await request(ownerPath(), { method: "POST", body: fields }));
   element.reset();
+  $("site-dialog").close();
   await listSites(result.site.site_id);
   return "Local creado y asignado al gerente.";
 });
+for (const [button, dialog] of [["open-manager", "manager-dialog"], ["open-site", "site-dialog"]]) {
+  const modal = $(dialog);
+  $(button).addEventListener("click", () => {
+    if (busy) return;
+    if (dialog === "site-dialog") {
+      const manager = managerRows.find(item => item.id === $("managers").value);
+      if (!manager) return;
+      $("new-site-owner").textContent = "Asignado a " + manager.name + " (" + manager.company + ")";
+    }
+    modal.showModal();
+    feedback("");
+  });
+  modal.querySelector("[data-close]").addEventListener("click", () => { if (!busy) modal.close(); });
+  modal.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+}
 form("issue", "Generando credencial…", async fields => {
   const gateway = await query(sitePath() + "/gateway", json({ simulated: fields.get("mode") === "simulated" }));
   $("credential").value = gateway.credential;
@@ -224,20 +340,32 @@ form("issue", "Generando credencial…", async fields => {
   await refreshConnection();
   $("credential").select();
 });
-form("invoice-form", "Leyendo recibo…", async (fields, element) => {
-  await query(sitePath() + "/invoices", { method: "POST", body: fields });
-  element.reset();
-  return "Recibo guardado.";
-});
-form("history-form", "Procesando el histórico del local…", async (fields, element) => {
-  await query(sitePath() + "/history", { method: "POST", body: fields });
-  const selected = $("sites").value;
-  element.reset();
-  await listSites(selected);
-  return "Histórico procesado.";
-});
+for (const [id, endpoint, message, result] of [
+  ["invoice-form", "/invoices", "Leyendo recibo…", "Recibo guardado."],
+  ["history-form", "/history", "Procesando el histórico del local…", "Histórico procesado."],
+  ["plan-form", "/plan", "Leyendo el plano CAD…", "Plano CAD actualizado."],
+]) {
+  form(id, message, async (fields, element) => {
+    await query(sitePath() + endpoint, { method: "POST", body: fields });
+    element.reset();
+    await refreshConnection();
+    return result;
+  });
+}
 $("replay").addEventListener("click", () => void run("Preparando reproducción…", async () => {
   await query(sitePath() + "/replay", json({}));
   await refreshConnection();
   return "Reproducción iniciada. Se detendrá al cierre de septiembre.";
 }));
+for (const [id, action] of [
+  ["replay-toggle", () => replayPaused ? "resume" : "pause"],
+  ["replay-step", () => "step"],
+  ["replay-reset", () => "reset"],
+]) {
+  $(id).addEventListener("click", () => void run("Actualizando reproducción…", async () => {
+    const control = action();
+    ++selectedGateway;
+    renderReplay(await query(sitePath() + "/replay", json({ action: control }, "PUT")));
+    if (control === "reset") return "Histórico al 15 de septiembre restaurado. La reproducción quedó en pausa.";
+  }));
+}

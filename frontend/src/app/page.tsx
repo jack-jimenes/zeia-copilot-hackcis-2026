@@ -40,7 +40,7 @@ const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", h
 const replayTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 function liveVersion(status?: IotStatus): string {
-  return status ? [status.last_virtual_ts, status.received_at, status.blocks_received, status.is_live, status.source, status.replay_finished].join("|") : "";
+  return status ? [status.last_virtual_ts, status.received_at, status.blocks_received, status.is_live, status.source, status.replay_finished, status.replay_paused].join("|") : "";
 }
 
 function monitorLabel(status?: IotStatus) {
@@ -50,7 +50,7 @@ function monitorLabel(status?: IotStatus) {
       : "Reproducción finalizada · Septiembre cerrado";
   }
   if (status?.source === "historical_replay" && status.replay_as_of) {
-    return `Reproducción histórica · Datos hasta ${replayTime.format(new Date(status.replay_as_of))}`;
+    return `${status.replay_paused ? "Reproducción en pausa" : "Reproducción histórica"} · Datos hasta ${replayTime.format(new Date(status.replay_as_of))}`;
   }
   if (status?.is_live && status.last_virtual_ts) {
     const source = status.source === "simulated_gateway" ? "Gateway simulado" : "Monitoreo en vivo";

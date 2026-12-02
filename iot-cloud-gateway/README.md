@@ -26,6 +26,8 @@ python pipelines/send_gateway_demo.py --api http://127.0.0.1:8001 --site UUID_DE
 
 ## Salaverry
 
-Selecciona el local de Salaverry que corresponda, carga su histórico completo y sus recibos en **Recibos e histórico**, y pulsa **Iniciar reproducción de septiembre** cuando debas empezar la demo. ZEIA muestra primero el acumulado al 15 de septiembre. Publica un corte de 15 minutos cada tres segundos reales a partir del 16 de septiembre de 2026. El último corte empieza el día 30 a las 23:45, hora de Lima. Al cumplirse los 72 minutos de reproducción, habilita el recibo de septiembre cargado y conserva el último corte.
+Selecciona el gerente y el local de Salaverry. En su ficha, carga el histórico completo y los recibos en **Plano CAD, histórico y recibos**. En **Emulador Gateway IoT**, pulsa **Iniciar reproducción** al comenzar la demo. ZEIA muestra primero el acumulado al 15 de septiembre. Publica un corte de 15 minutos cada tres segundos reales a partir del 16 de septiembre de 2026. El último corte empieza el día 30 a las 23:45, hora de Lima. Al cumplirse los 72 minutos de reproducción, habilita el recibo de septiembre cargado y conserva el último corte.
+
+**Pausar** congela el corte actual, **Reanudar** continúa desde allí y **Avanzar corte** publica un intervalo y deja el emulador en pausa. **Reiniciar al 15 sep** usa el histórico más reciente del local y deja el emulador en pausa al final del día 15. Si subes un CSV durante la reproducción, ese CSV se aplica al emulador al reiniciar.
 
 FastAPI guarda el momento de inicio y el Parquet en el almacenamiento privado de ese local. El servidor calcula la posición de la reproducción a partir del tiempo transcurrido, incluso después de reiniciar el servicio. Durante la preparación se puede procesar el histórico sin iniciar aún el reloj.

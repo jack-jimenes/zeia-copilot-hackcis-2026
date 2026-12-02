@@ -112,6 +112,16 @@ class Storage:
             self._write(state)
             return user
 
+    def operating_hours(self, owner: str, site_id: str) -> dict | None:
+        key = f"{owner}/{site_id}/operating-hours.json"
+        content = self.get_asset(key, fresh=True)
+        return json.loads(content) if content else None
+
+    def set_operating_hours(self, owner: str, site_id: str, hours: dict) -> None:
+        self.get_site(owner, site_id)
+        key = f"{owner}/{site_id}/operating-hours.json"
+        self.put_asset(key, json.dumps(hours).encode(), "application/json", overwrite=True)
+
     def list_sites(self, owner: str) -> list[dict]:
         if self.client:
             rows = []
@@ -183,6 +193,26 @@ class Storage:
             if site is None:
                 raise SiteNotFound
             site.setdefault("cad_review_assignments", {})[element] = assignment
+            self._write(state)
+
+    def set_cad_plan(self, owner: str, site_id: str, previous: str | None, key: str, kind: str) -> None:
+        changes = {"plan_key": key, "plan_type": kind}
+        if self.client:
+            query = (self.client.table("sites").update(changes).eq("owner_id", owner)
+                     .eq("site_id", site_id).eq("deleting", False))
+            query = query.eq("plan_key", previous) if previous else query.is_("plan_key", "null")
+            if not query.execute().data:
+                self.get_site(owner, site_id)
+                raise SiteBusy
+            return
+        with self.lock:
+            state = self._read()
+            site = next((row for row in state["sites"] if self._matches(row, owner, site_id) and not row["deleting"]), None)
+            if site is None:
+                raise SiteNotFound
+            if site.get("plan_key") != previous:
+                raise SiteBusy
+            site.update(changes)
             self._write(state)
 
     def floors(self, owner: str, site_id: str) -> list[dict]:

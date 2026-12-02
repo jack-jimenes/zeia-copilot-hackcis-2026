@@ -68,12 +68,18 @@ class Label:
                 "text": self.text, "x": self.position.x, "y": self.position.y}
 
 
-def asset_key(owner: str, site: str) -> str:
-    return f"{owner}/{site}/unifilar.json"
+def _plan_revision(plan_key: str | None) -> str:
+    name = (plan_key or "").rsplit("/", 1)[-1]
+    revision = re.fullmatch(r"plan(-[a-f0-9]{32})\.(?:dwg|dxf)", name)
+    return revision[1] if revision else ""
 
 
-def evidence_key(owner: str, site: str) -> str:
-    return f"{owner}/{site}/cad-evidence.json.gz"
+def asset_key(owner: str, site: str, plan_key: str | None = None) -> str:
+    return f"{owner}/{site}/unifilar{_plan_revision(plan_key)}.json"
+
+
+def evidence_key(owner: str, site: str, plan_key: str | None = None) -> str:
+    return f"{owner}/{site}/cad-evidence{_plan_revision(plan_key)}.json.gz"
 
 
 def _main_board(label: Label) -> bool:
