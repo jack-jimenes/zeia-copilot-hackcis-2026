@@ -16,6 +16,7 @@ import {
   PointElement,
   Tooltip,
   type ChartData,
+  type ChartDataset,
   type ChartOptions,
 } from "chart.js";
 import { Chart, Doughnut } from "react-chartjs-2";
@@ -46,6 +47,9 @@ const AREA_COLORS: Record<string, string> = {
   no_medido: "#c0c7bd",
 };
 
+const formatPct = (value: number, digits = 1) =>
+  value.toLocaleString("es-PE", { maximumFractionDigits: digits });
+
 export function BillVsUsageChart({
   months,
   selectedYm,
@@ -59,36 +63,97 @@ export function BillVsUsageChart({
   const labels = months.map((m) => m.label);
   const bills = months.map((m) => Math.round(m.total_bill_pen));
   const seriesLine = months.map((m) =>
-    lineMetric === "mwh" ? Number((m.medidor_kwh / 1000).toFixed(1)) : Number(m.pu_efectivo_hp_usd_mwh.toFixed(1)),
+    lineMetric === "mwh"
+      ? Number((m.medidor_kwh / 1000).toFixed(1))
+      : Number(m.pu_efectivo_hp_usd_mwh.toFixed(1)),
   );
+
+  // Regla oficial Zeia: umbral de referencia +30 % sobre el período anterior
+  const selectedIndex = months.findIndex((m) => m.ym === selectedYm);
+  const current =
+    selectedIndex >= 0 ? months[selectedIndex] : months[months.length - 1];
+  const previous = selectedIndex > 0 ? months[selectedIndex - 1] : undefined;
+
+  const billChangePct =
+    previous && current && previous.total_bill_pen > 0
+      ? 100 * (current.total_bill_pen / previous.total_bill_pen - 1)
+      : null;
+
+  const energyChangePct =
+    previous && current && previous.medidor_kwh > 0 && current.medidor_kwh > 0
+      ? 100 * (current.medidor_kwh / previous.medidor_kwh - 1)
+      : null;
+
+  const exceedsEnergy30 = energyChangePct !== null && energyChangePct >= 30;
+  const exceedsBill30 = billChangePct !== null && billChangePct >= 30;
+  const thresholdActive =
+    exceedsEnergy30 || (energyChangePct === null && exceedsBill30);
+
+  const useMwhThreshold = Boolean(
+    lineMetric === "mwh" && previous && previous.medidor_kwh > 0,
+  );
+  const thresholdValue =
+    useMwhThreshold && previous
+      ? Number(((previous.medidor_kwh * 1.3) / 1000).toFixed(1))
+      : previous && previous.total_bill_pen > 0
+        ? Math.round(previous.total_bill_pen * 1.3)
+        : null;
+  const thresholdAxis: "y" | "y1" = useMwhThreshold ? "y1" : "y";
+
+  const datasets: ChartDataset<"bar" | "line", number[]>[] = [
+    {
+      type: "bar",
+      label: "Factura (S/)",
+      data: bills,
+      yAxisID: "y",
+      backgroundColor: months.map((m) =>
+        m.ym === selectedYm ? "#185640" : "#a7c8b1",
+      ),
+      hoverBackgroundColor: "#103c2d",
+      borderRadius: 6,
+      barPercentage: 0.62,
+    },
+    {
+      type: "line",
+      label:
+        lineMetric === "mwh"
+          ? "Consumo medidor (MWh)"
+          : "Tarifa Hora Punta (US$/MWh)",
+      data: seriesLine,
+      yAxisID: "y1",
+      borderColor: lineMetric === "mwh" ? "#b45309" : "#dc2626",
+      backgroundColor:
+        lineMetric === "mwh"
+          ? "rgba(180, 83, 9, 0.14)"
+          : "rgba(220, 38, 38, 0.12)",
+      pointBackgroundColor: lineMetric === "mwh" ? "#b45309" : "#dc2626",
+      pointRadius: 4,
+      pointHoverRadius: 6,
+      borderWidth: 2.5,
+      tension: 0.28,
+    },
+  ];
+
+  if (thresholdValue !== null && months.length > 0) {
+    datasets.push({
+      type: "line",
+      label: useMwhThreshold
+        ? "Umbral +30 % consumo (MWh)"
+        : "Referencia +30 % factura (S/)",
+      data: months.map(() => thresholdValue),
+      yAxisID: thresholdAxis,
+      borderColor: "#b45309",
+      borderDash: [6, 4],
+      borderWidth: 1.6,
+      pointRadius: 0,
+      pointHoverRadius: 0,
+      fill: false,
+    });
+  }
 
   const chartData: ChartData<"bar" | "line", number[], string> = {
     labels,
-    datasets: [
-      {
-        type: "bar",
-        label: "Factura (S/)",
-        data: bills,
-        yAxisID: "y",
-        backgroundColor: months.map((m) => (m.ym === selectedYm ? "#185640" : "#a7c8b1")),
-        hoverBackgroundColor: "#103c2d",
-        borderRadius: 6,
-        barPercentage: 0.62,
-      },
-      {
-        type: "line",
-        label: lineMetric === "mwh" ? "Consumo medidor (MWh)" : "Tarifa Hora Punta (US$/MWh)",
-        data: seriesLine,
-        yAxisID: "y1",
-        borderColor: lineMetric === "mwh" ? "#b45309" : "#dc2626",
-        backgroundColor: lineMetric === "mwh" ? "rgba(180, 83, 9, 0.14)" : "rgba(220, 38, 38, 0.12)",
-        pointBackgroundColor: lineMetric === "mwh" ? "#b45309" : "#dc2626",
-        pointRadius: 4,
-        pointHoverRadius: 6,
-        borderWidth: 2.5,
-        tension: 0.28,
-      },
-    ],
+    datasets,
   };
 
   const options: ChartOptions<"bar" | "line"> = {
@@ -117,9 +182,14 @@ export function BillVsUsageChart({
           label: (ctx) => {
             const val = ctx.parsed.y ?? 0;
             if (ctx.datasetIndex === 0) return ` Factura: ${formatPEN(val)}`;
-            return lineMetric === "mwh"
-              ? ` Consumo: ${val.toLocaleString("es-PE")} MWh`
-              : ` Tarifa HP: US$ ${val.toLocaleString("es-PE")}/MWh`;
+            if (ctx.datasetIndex === 1) {
+              return lineMetric === "mwh"
+                ? ` Consumo: ${val.toLocaleString("es-PE")} MWh`
+                : ` Tarifa HP: US$ ${val.toLocaleString("es-PE")}/MWh`;
+            }
+            return useMwhThreshold
+              ? ` Umbral +30 %: ${val.toLocaleString("es-PE")} MWh`
+              : ` Ref. +30 %: ${formatPEN(val)}`;
           },
         },
       },
@@ -144,7 +214,8 @@ export function BillVsUsageChart({
         ticks: {
           color: lineMetric === "mwh" ? "#b45309" : "#dc2626",
           font: { size: 11 },
-          callback: (value) => (lineMetric === "mwh" ? `${value} MWh` : `$${value}`),
+          callback: (value) =>
+            lineMetric === "mwh" ? `${value} MWh` : `$${value}`,
         },
       },
     },
@@ -152,41 +223,133 @@ export function BillVsUsageChart({
 
   return (
     <div className="bill-chart-shell">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3>Factura vs. {lineMetric === "mwh" ? "Consumo (MWh)" : "Tarifa Hora Punta"}</h3>
-          <span className="muted">Haz clic en un mes para auditar ese período</span>
+          <div className="panel-title-row">
+            <h2>
+              Factura vs.{" "}
+              {lineMetric === "mwh" ? "Consumo (MWh)" : "Tarifa Hora Punta"}
+            </h2>
+            <InfoTip
+              label="Cómo leer el umbral +30 %"
+              text="Siguiendo el criterio Zeia, se alerta sobreconsumo cuando la energía del mes supera en +30 % al promedio del mes anterior. Cambia entre Consumo MWh y Tarifa HP para ver si el aumento fue por uso interno o por precio."
+            />
+          </div>
+          <span className="muted block">
+            Haz clic en un mes para auditar ese período
+          </span>
         </div>
-        <div className="unifilar-filter" role="group" aria-label="Indicador superpuesto">
-          <button type="button" aria-pressed={lineMetric === "mwh"} onClick={() => setLineMetric("mwh")}>
+        <div
+          className="unifilar-filter no-print"
+          role="group"
+          aria-label="Indicador superpuesto"
+        >
+          <button
+            type="button"
+            aria-pressed={lineMetric === "mwh"}
+            onClick={() => setLineMetric("mwh")}
+          >
             Consumo MWh
           </button>
-          <button type="button" aria-pressed={lineMetric === "tariff"} onClick={() => setLineMetric("tariff")}>
+          <button
+            type="button"
+            aria-pressed={lineMetric === "tariff"}
+            onClick={() => setLineMetric("tariff")}
+          >
             Tarifa HP
           </button>
         </div>
       </div>
 
-      <div className="mt-3 h-48 w-full">
+      <div className="chart-threshold-row">
+        <span
+          className={`threshold-pill ${
+            !previous
+              ? "is-neutral"
+              : thresholdActive
+                ? "is-alert"
+                : exceedsBill30
+                  ? "is-warn"
+                  : "is-ok"
+          }`}
+        >
+          {!previous
+            ? "Regla +30 %: requiere mes anterior"
+            : exceedsEnergy30
+              ? `Sobreconsumo +${formatPct(energyChangePct ?? 0, 0)} % (supera +30 %)`
+              : exceedsBill30
+                ? `Factura +${formatPct(billChangePct ?? 0, 0)} % (alza tarifaria)`
+                : "Consumo dentro del umbral +30 %"}
+        </span>
+        {thresholdValue !== null && (
+          <small className="chart-threshold-ref">
+            Línea punteada +30 %:{" "}
+            <strong>
+              {useMwhThreshold
+                ? `${formatPct(thresholdValue, 1)} MWh`
+                : formatPEN(thresholdValue)}
+            </strong>
+          </small>
+        )}
+      </div>
+
+      <div className="mt-3 h-52 w-full">
         <Chart type="bar" data={chartData} options={options} />
       </div>
 
-      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Elegir mes por factura">
-        {months.map((row) => (
-          <button
-            key={row.ym}
-            type="button"
-            onClick={() => onSelectMonth(row.ym)}
-            aria-pressed={row.ym === selectedYm}
-            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-              row.ym === selectedYm
-                ? "border-[#185640] bg-[#185640] text-white"
-                : "border-[#d6ded5] bg-[#f8faf6] text-[#1c342c] hover:bg-[#e8f0e6]"
-            }`}
-          >
-            {row.label}
-          </button>
-        ))}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex flex-wrap gap-1.5 no-print"
+          role="group"
+          aria-label="Elegir mes por factura"
+        >
+          {months.map((row) => (
+            <button
+              key={row.ym}
+              type="button"
+              onClick={() => onSelectMonth(row.ym)}
+              aria-pressed={row.ym === selectedYm}
+              className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                row.ym === selectedYm
+                  ? "border-[#185640] bg-[#185640] text-white"
+                  : "border-[#d6ded5] bg-[#f8faf6] text-[#1c342c] hover:bg-[#e8f0e6]"
+              }`}
+            >
+              {row.label}
+            </button>
+          ))}
+        </div>
+
+        <p className="chart-footnote">
+          {previous ? (
+            energyChangePct !== null ? (
+              <>
+                Frente a {previous.label}: consumo{" "}
+                <strong>
+                  {energyChangePct > 0 ? "+" : ""}
+                  {formatPct(energyChangePct)} %
+                </strong>{" "}
+                · factura{" "}
+                <strong>
+                  {billChangePct !== null && billChangePct > 0 ? "+" : ""}
+                  {billChangePct !== null ? `${formatPct(billChangePct)} %` : "—"}
+                </strong>
+                .
+              </>
+            ) : (
+              <>
+                Frente a {previous.label}: factura{" "}
+                <strong>
+                  {billChangePct !== null && billChangePct > 0 ? "+" : ""}
+                  {billChangePct !== null ? `${formatPct(billChangePct)} %` : "—"}
+                </strong>
+                .
+              </>
+            )
+          ) : (
+            "Carga un mes previo desde Herramientas para activar la alerta +30 %."
+          )}
+        </p>
       </div>
     </div>
   );
@@ -197,23 +360,56 @@ export function SpendCompositionChart({
   wastePen,
   coveredPct,
   unmeteredPct,
+  totalBillPen,
+  isProjected = false,
   onInspect,
 }: {
   areas: BusinessAreaCard[];
   wastePen: number;
   coveredPct: number;
   unmeteredPct: number;
+  totalBillPen?: number;
+  isProjected?: boolean;
   onInspect: (areaId: string) => void;
 }) {
-  const visible = areas.filter((a) => a.cost_pen > 0 || a.share_pct > 0);
-  if (!visible.length) return null;
+  const visible = [...areas]
+    .filter((a) => a.cost_pen > 0 || a.share_pct > 0)
+    .sort((a, b) => {
+      if (a.area_id === "no_medido") return 1;
+      if (b.area_id === "no_medido") return -1;
+      return b.cost_pen - a.cost_pen;
+    });
+
+  if (!visible.length) {
+    return (
+      <section className="exec-panel" aria-label="Composición de gasto por área">
+        <div className="panel-header">
+          <div>
+            <h2>Distribución del gasto mensual</h2>
+            <p>Aún no hay desglose por áreas para esta sede.</p>
+          </div>
+        </div>
+        <p className="panel-footnote">
+          Carga un recibo o histórico de consumo desde Herramientas para
+          visualizar dónde se concentra el presupuesto.
+        </p>
+      </section>
+    );
+  }
+
+  const hasMeasuredCoverage = coveredPct > 0 && !isProjected;
+  const fallbackTotal = visible.reduce((sum, area) => sum + area.cost_pen, 0);
+  const centerTotalPen =
+    totalBillPen && totalBillPen > 0 ? totalBillPen : fallbackTotal;
 
   const data: ChartData<"doughnut", number[], string> = {
     labels: visible.map((a) => a.name),
     datasets: [
       {
         data: visible.map((a) => Math.round(a.cost_pen)),
-        backgroundColor: visible.map((a) => AREA_COLORS[a.area_id] ?? "#64748b"),
+        backgroundColor: visible.map(
+          (a) => AREA_COLORS[a.area_id] ?? "#64748b",
+        ),
         borderColor: "#ffffff",
         borderWidth: 2,
         hoverOffset: 6,
@@ -238,6 +434,7 @@ export function SpendCompositionChart({
         callbacks: {
           label: (ctx) => {
             const area = visible[ctx.dataIndex];
+            if (!area) return "";
             return ` ${formatPEN(area.cost_pen)} (${area.share_pct.toFixed(1)}%)`;
           },
         },
@@ -246,39 +443,70 @@ export function SpendCompositionChart({
   };
 
   return (
-    <section className="composition-card" aria-label="Composición de gasto por área">
+    <section
+      className="exec-panel composition-card--exec"
+      aria-label="Composición de gasto por área"
+    >
       <div className="composition-copy">
-        <div className="flex items-center gap-2">
+        <div className="panel-title-row">
           <h2>Distribución del gasto mensual</h2>
           <InfoTip
             label="Sobre la cobertura de medición"
-            text={`Los tableros principales cubren ${coveredPct.toFixed(1)}% del medidor principal. El ${unmeteredPct.toFixed(1)}% restante se reporta con transparencia como sin medición propia.`}
+            text={
+              hasMeasuredCoverage
+                ? `Los tableros principales cubren ${coveredPct.toFixed(1)}% del medidor principal. El ${unmeteredPct.toFixed(1)}% restante se reporta con transparencia como sin medición propia.`
+                : "Sin medidores conectados aún: la distribución usa un perfil de referencia estimado sobre la factura mensual. Conecta medidores o sube el histórico para ver cobertura medida."
+            }
           />
         </div>
         <p>
-          Desperdicio recuperable estimado este mes: <strong>{formatPEN(wastePen)}</strong>. Haz clic en un área para inspeccionar sus pisos.
+          Desperdicio recuperable estimado este mes:{" "}
+          <strong>{formatPEN(wastePen)}</strong>. Haz clic en un área para
+          inspeccionar sus pisos.
         </p>
 
-        <ul className="composition-legend">
+        <ul className="composition-legend composition-legend--exec">
           {visible.map((area) => {
             const color = AREA_COLORS[area.area_id] ?? "#64748b";
             const interactive = area.area_id !== "no_medido";
-            const item = <>
-              <span className="composition-dot" style={{ backgroundColor: color }} aria-hidden="true" />
-              <span className="composition-name">
-                {area.name}
-                {!interactive && <InfoTip
-                  label="Qué significa Sin medición propia"
-                  text="Cargas auxiliares o locales sin submedidor conectado al sistema. No se atribuyen a ningún piso para evitar doble conteo."
-                />}
-              </span>
-              <strong>{area.share_pct.toFixed(1)}%</strong>
-            </>;
+            const content = (
+              <>
+                <span
+                  className="composition-dot"
+                  style={{ backgroundColor: color }}
+                  aria-hidden="true"
+                />
+                <span className="composition-name">
+                  {area.name}
+                  {!interactive && (
+                    <InfoTip
+                      label="Qué significa Sin medición propia"
+                      text="Cargas auxiliares o locales sin submedidor conectado al sistema. No se atribuyen a ningún piso para evitar doble conteo."
+                    />
+                  )}
+                </span>
+                <span className="composition-figures">
+                  <strong>{formatPEN(area.cost_pen)}</strong>
+                  <small>{area.share_pct.toFixed(1)}%</small>
+                </span>
+              </>
+            );
+
             return (
               <li key={area.area_id}>
-                {interactive
-                  ? <button type="button" className="composition-item" onClick={() => onInspect(area.area_id)}>{item}</button>
-                  : <div className="composition-item composition-item-static">{item}</div>}
+                {interactive ? (
+                  <button
+                    type="button"
+                    onClick={() => onInspect(area.area_id)}
+                    className="composition-item"
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div className="composition-item composition-item-static is-static">
+                    {content}
+                  </div>
+                )}
               </li>
             );
           })}
@@ -288,8 +516,19 @@ export function SpendCompositionChart({
       <div className="composition-donut-wrap">
         <Doughnut data={data} options={options} />
         <div className="composition-center" aria-hidden="true">
-          <small>Cobertura</small>
-          <strong>{coveredPct.toFixed(0)}%</strong>
+          {hasMeasuredCoverage ? (
+            <>
+              <small>Cobertura</small>
+              <strong>{coveredPct.toFixed(0)}%</strong>
+            </>
+          ) : (
+            <>
+              <small>Perfil ref.</small>
+              <strong className="is-currency">
+                {formatPEN(centerTotalPen)}
+              </strong>
+            </>
+          )}
         </div>
       </div>
     </section>
