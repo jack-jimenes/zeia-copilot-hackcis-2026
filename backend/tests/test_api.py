@@ -1211,6 +1211,7 @@ def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monke
 
 def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkeypatch):
     from app.services import historical_replay
+    from app.services.history_ingest import ingest_history_csv
 
     admin, _ = register(client, "replay-admin@example.test")
     owner = manager[0]["user"]["id"]
@@ -1223,8 +1224,9 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     assert invoice.status_code == 200, invoice.text
     data = ("Fecha,Hora,Punto de Medicion,kW\n"
             "2026-09-15,23:45,TD-A2,20\n2026-09-16,00:00,TD-A2,40\n2026-09-30,23:45,TD-A2,60\n").encode()
-    upload = client.post(f"/api/sites/{site}/ingest-history", headers=manager[1], files={"file": ("datos.csv", data, "text/csv")})
-    assert upload.status_code == 200, upload.text
+    assert client.post(f"/api/sites/{site}/ingest-history", headers=manager[1],
+                       files={"file": ("datos.csv", data, "text/csv")}).status_code == 403
+    ingest_history_csv(owner, site, data)
     url = f"/api/admin/managers/{owner}/sites/{site}/replay"
     response = client.post(url, headers=headers)
     assert response.status_code == 200, response.text
@@ -1254,14 +1256,52 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     assert finished["iot_status"]["last_virtual_ts"] == "2026-09-30T23:45:00-05:00"
     assert client.post(url, headers=headers).status_code == 422
     updated = data.replace(b"23:45,TD-A2,20", b"23:45,TD-A2,32")
-    history = client.post(url.rsplit("/", 1)[0] + "/history", headers=headers,
-                          files={"file": ("nuevo.csv", updated, "text/csv")})
-    assert history.status_code == 200, history.text
+    assert client.post(url.rsplit("/", 1)[0] + "/history", headers=headers,
+                       files={"file": ("nuevo.csv", updated, "text/csv")}).status_code == 404
+    ingest_history_csv(owner, site, updated)
     rewind = client.put(url, headers=headers, json={"action": "reset"}).json()
     assert rewind["replay_paused"] and rewind["blocks_received"] == 0
     assert rewind["replay_as_of"] == "2026-09-16T00:00:00-05:00"
     restarted = dashboard(client, manager, site)
     assert restarted["has_invoice"] is False and restarted["historical_metrics"]["energy_kwh"] == 8
+
+
+def test_salaverry_publishes_september_from_private_history_without_recounting(client, manager):
+    from app.services import historical_replay, telemetry_publisher
+    from app.services.history_ingest import ingest_history_csv
+
+    owner = manager[0]["user"]["id"]
+    site = onboard(client, manager[1], with_plan=False, name="Salaverry")["site_id"]
+    assert client.post("/api/invoices/upload", headers=manager[1], data={"site_id": site},
+                       files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")}).status_code == 200
+    ingest_history_csv(owner, site, (
+        "Fecha,Hora,Punto de Medicion,kW\n"
+        "2026-04-01,00:00,TG-TR1,12\n2026-09-15,23:45,TG-TR1,20\n"
+        "2026-09-16,00:00,TG-TR1,40\n2026-09-16,00:15,TG-TR1,24\n2026-09-30,23:45,TG-TR1,60\n"
+    ).encode())
+    initial = dashboard(client, manager, site)
+    assert initial["selected_month"] == "2026-09" and not initial["has_invoice"]
+    assert initial["historical_metrics"]["energy_kwh"] == 5
+    assert {"2026-04", "2026-09"} <= {month["ym"] for month in initial["active_months"]}
+
+    now = telemetry_publisher.boundary(datetime.now(timezone.utc))
+    telemetry_publisher.publish_datasets(now)
+    following = dashboard(client, manager, site)
+    assert following["historical_metrics"]["energy_kwh"] == 15
+    assert following["iot_status"]["demand_kw"] == 40
+    telemetry_publisher.publish_datasets(now + timedelta(seconds=899))
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 15
+    telemetry_publisher.publish_datasets(now + telemetry_publisher.INTERVAL)
+    assert dashboard(client, manager, site)["historical_metrics"]["energy_kwh"] == 21
+
+    month_close = now + (historical_replay.BLOCKS - 1) * telemetry_publisher.INTERVAL
+    telemetry_publisher.publish_datasets(month_close)
+    closed = dashboard(client, manager, site)
+    assert closed["has_invoice"] and closed["historical_metrics"]["energy_kwh"] == 36
+    telemetry_publisher.publish_datasets(month_close + telemetry_publisher.INTERVAL)
+    repeated = dashboard(client, manager, site)
+    assert repeated["historical_metrics"]["energy_kwh"] == 36 and repeated["has_invoice"]
+    assert repeated["iot_status"]["demand_kw"] == 40
 
 
 def test_server_publishes_aligned_telemetry_and_cycles_at_month_end(client, manager):

@@ -151,14 +151,23 @@ def _data(owner: str, site: str, parquet_key: str, revision: str = ""):
 
 
 @lru_cache(maxsize=16)
-def _frame(owner: str, site: str, parquet_key: str, published: int) -> tuple[dict, list, float | None, int]:
-    con, catalogue = _data(owner, site, parquet_key)
+def _frame(owner: str, site: str, parquet_key: str, published: int, revision: str = "") -> tuple[dict, list, float | None, int]:
+    con, catalogue = _data(owner, site, parquet_key, revision)
     cutoff = START + QUARTER * published
     virtual = cutoff - QUARTER
     con.execute("CREATE OR REPLACE TEMP TABLE silver AS SELECT * FROM readings WHERE ts15 < ?", [cutoff])
     summary = _gold(con, power_quality=False)
     floors, demand, count = _block(con, catalogue, virtual) if published else ([], None, 0)
     return summary, floors, demand, count
+
+
+def published_history(owner: str, site: str, parquet_key: str, revision: str, published: int) -> dict:
+    with _lock:
+        try:
+            summary, _, _, _ = _frame(owner, site, parquet_key, published, revision)
+        except FileNotFoundError:
+            return {"summary": {"months": {}, "floors": {}}, "closed": False}
+    return {"summary": summary, "closed": published == BLOCKS}
 
 
 def history_cut(owner: str, site: str, parquet_key: str, revision: str, timestamp: datetime):

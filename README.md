@@ -21,10 +21,10 @@ Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerg
 ## Arquitectura Objetivo (Vercel + Railway + Supabase + Gateway IoT)
 
 ```text
-Fuentes del Gerente (privadas por cuenta `owner_id`, nunca en Git público)
+Fuentes privadas de ZEIA
   ├── Recibo PDF/Imagen + Plano PDF/PNG (≤ 5 MB)
-  ├── Corte A: CSV histórico ligero (< 5 MB) ──► POST /api/sites/{id}/ingest-history (Medallón en vivo)
-  └── Corte B: Gateway Nube IoT (app separada `iot-cloud-gateway/`) ──► POST /api/iot/ingest (15-min en vivo)
+  ├── CSV base de Salaverry ──► procesamiento privado en Parquet
+  └── Publicador en Railway ──► telemetría en cortes de 15 minutos
          │
          ▼
 Railway · FastAPI + DuckDB (`backend/`)
@@ -107,7 +107,7 @@ Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada med
 
 1. Inicia el backend, el frontend y la consola. Desde administración crea un gerente y asígnale un local con el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf).
 2. En **Operación de Sedes**, abre la ficha del local y pulsa **Vincular flujo de telemetría (Dataset base)**.
-3. Para publicar los datos de Salaverry, carga de forma privada el CSV y los recibos en su local. Consulta la [configuración del publicador de 15 minutos](iot-cloud-gateway/README.md#publicación-automática-desde-el-servidor).
+3. Prepara el histórico de Salaverry una vez desde el servidor y guarda sus recibos en la ficha. Consulta la [configuración del publicador de 15 minutos](iot-cloud-gateway/README.md#publicación-automática-desde-el-servidor).
 
 ### 6. Tests
 

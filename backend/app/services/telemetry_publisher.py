@@ -58,14 +58,20 @@ def _base_asset(base: dict | None) -> tuple[str, str, str, str]:
     return "", "", BASE_PARQUET_KEY, ""
 
 
-def _rate(owner: str, site_id: str) -> float:
-    invoices = storage.invoices(owner, site_id)
-    if invoices:
-        invoice = invoices[-1]["payload"]
-        energy = invoice.get("medidor_kwh", 0) or 0
-        total = (invoice.get("total_pen", 0) or 0) + (invoice.get("total_usd", 0) or 0) * settings.DEFAULT_EXCHANGE_RATE_PEN
-        if energy > 0 and total > 0:
-            return total / energy
+def site_history(site: dict) -> dict | None:
+    if not (_is_salaverry(site) and site.get("silver_parquet_path")):
+        return None
+    progress = (site.get("telemetry_snapshot") or {}).get("dataset_published", 0)
+    return historical_replay.published_history(*_base_asset(site), progress)
+
+
+def _rate(owner: str, site_id: str, *, before: str | None = None) -> float:
+    invoice = next((row["payload"] for row in reversed(storage.invoices(owner, site_id))
+                    if before is None or row["ym"] < before), {})
+    energy = invoice.get("medidor_kwh", 0) or 0
+    total = (invoice.get("total_pen", 0) or 0) + (invoice.get("total_usd", 0) or 0) * settings.DEFAULT_EXCHANGE_RATE_PEN
+    if energy > 0 and total > 0:
+        return total / energy
     return .55
 
 
@@ -97,8 +103,20 @@ def publish_datasets(now: datetime, *, selected: dict | None = None) -> None:
     bases = [row for row in candidates if _is_salaverry(row)]
     base = bases[0] if len(bases) == 1 else None
     source = _base_asset(base)
+    progress = {}
+    if base and base.get("silver_parquet_path"):
+        previous = base.get("telemetry_snapshot") or {}
+        anchor = datetime.fromisoformat(previous.get("dataset_anchor_at", stamp.isoformat()))
+        elapsed = max(0, (stamp - anchor) // INTERVAL)
+        cut = historical_replay.START + (elapsed % historical_replay.BLOCKS) * INTERVAL
+        progress = {
+            "dataset_anchor_at": anchor.isoformat(),
+            "dataset_published": min(elapsed + 1, historical_replay.BLOCKS),
+        }
+    else:
+        cut = source_cut(stamp)
     try:
-        floors, demand, count, numbers = historical_replay.dataset_cut(*source, source_cut(stamp))
+        floors, demand, count, numbers = historical_replay.dataset_cut(*source, cut)
     except FileNotFoundError:
         return
     if demand is None:
@@ -111,14 +129,17 @@ def publish_datasets(now: datetime, *, selected: dict | None = None) -> None:
             factor = 1 if is_base else _SIZE_FACTORS.get(site["archetype"], .80)
             power = round(demand * factor, 4)
             previous = site.get("telemetry_snapshot") or {}
+            before = historical_replay.MONTH if is_base and progress and progress["dataset_published"] < historical_replay.BLOCKS else None
             snapshot = {
                 "source": "historical_gateway" if is_base else "base_gateway",
                 "last_virtual_ts": local.isoformat(), "matched_circuits": count, "demand_kw": power,
                 "blocks_received": previous.get("blocks_received", 0) + 1,
                 "records_processed": previous.get("records_processed", 0) + count,
                 "latest_readings": floors if is_base else _scaled_points(floors, factor, power, numbers),
-                "estimated_hourly_pen": round(power * _rate(owner, site_id), 2), "active_alerts": [],
+                "estimated_hourly_pen": round(power * _rate(owner, site_id, before=before), 2), "active_alerts": [],
             }
+            if is_base:
+                snapshot.update(progress)
             storage.publish_dataset(owner, site_id, local, snapshot)
         except SiteNotFound:
             continue
@@ -156,6 +177,8 @@ def _publish(site: dict, stamp: datetime) -> None:
 def publish_tick(site_ids: frozenset[str], now: datetime) -> None:
     stamp = boundary(now) - INTERVAL
     for site in storage.telemetry_sites(site_ids):
+        if uses_dataset(site):
+            continue
         try:
             _publish(site, stamp)
         except SiteNotFound:

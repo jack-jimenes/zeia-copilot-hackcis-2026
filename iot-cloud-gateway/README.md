@@ -14,12 +14,18 @@ En Vercel, usa `iot-cloud-gateway` como directorio raíz y configura `NEXT_PUBLI
 
 En **Altas y Permisos**, la tabla reúne las empresas, los gerentes y sus locales. Usa **+ Nuevo Gerente / Empresa** para dar de alta una cuenta y **+ Asignar Local** o **+ Sede** para crear un local para ese gerente. Puedes abrir la ficha de cada local haciendo clic en su nombre. **Editar acceso** permite cambiar los datos del gerente o suspender su acceso a todos sus locales.
 
-En **Operación de Sedes**, elige empresa, gerente y local. La ficha muestra el horario, el plano, los recibos, el histórico y la última lectura. Salaverry queda vinculada automáticamente. En otro local, pulsa **Vincular flujo de telemetría (Dataset base)**. El consumo estimado usa el 60 %, 80 % o 120 % del perfil base para los tamaños compacto, mediano o grande. El costo por hora usa la tarifa efectiva del último recibo del local o S/ 0.55 por kWh si falta esa información.
+En **Operación de Sedes**, elige la empresa y el local. El gerente responsable aparece automáticamente según la empresa, también al asignar un local. La ficha muestra el horario, el plano, los recibos, el histórico y la última lectura. Salaverry queda vinculada automáticamente. En otro local, pulsa **Vincular flujo de telemetría (Dataset base)**. El consumo estimado usa el 60 %, 80 % o 120 % del perfil base para los tamaños compacto, mediano o grande. El costo por hora usa la tarifa efectiva del último recibo del local o S/ 0.55 por kWh si falta esa información.
 
 ## Publicación automática desde el servidor
 
-En Supabase, aplica los campos nuevos incluidos en `backend/sql/supabase_schema.sql` antes de desplegar. Carga en Salaverry el CSV con cortes del 16 al 30 de septiembre de 2026. Si hay varias sedes con «Salaverry» en el nombre, configura `IOT_BASE_SITE_ID` con el UUID de la sede base autorizada.
+En Supabase, aplica los campos requeridos de `backend/sql/supabase_schema.sql` antes de desplegar. Registra Salaverry y adjunta su plano. Si hay varias sedes con «Salaverry» en el nombre, configura `IOT_BASE_SITE_ID` con el UUID de la sede autorizada.
 
-Para preparar el flujo base en local, desde la raíz ejecuta `python pipelines/prepare_telemetry_base.py "ruta/al/histórico.csv"`. El archivo procesado queda en el almacenamiento privado.
+Prepara los datos una vez desde un entorno privado con acceso al mismo almacenamiento que FastAPI. El CSV de origen se lee localmente y el Parquet procesado se guarda en el almacenamiento privado. La ficha de la sede muestra los meses disponibles.
 
-El servidor recorre esos cortes en bucle. Publica el último cuarto de hora completado a los minutos :00, :15, :30 y :45. Si falta un corte, espera al siguiente. El estado persistido evita duplicar cortes tras un reinicio.
+```powershell
+python pipelines/prepare_telemetry_base.py "ruta/al/histórico.csv" --salaverry-site UUID_DE_SALAVERRY
+```
+
+El gerente de Salaverry comienza con el histórico hasta el 15 de septiembre de 2026. El servidor publica cortes a los minutos :00, :15, :30 y :45, empezando con el del 16 a las 00:00. El recibo de septiembre aparece en el informe al llegar al cierre si está guardado. Después, el flujo sigue en bucle y el acumulado de septiembre queda cerrado. Las otras sedes vinculadas reciben estimaciones escaladas del flujo.
+
+En local, puedes ejecutar el comando sin `--salaverry-site` para preparar el flujo de referencia antes de registrar Salaverry. El histórico gerencial de Salaverry se prepara al identificar su sede con la opción.

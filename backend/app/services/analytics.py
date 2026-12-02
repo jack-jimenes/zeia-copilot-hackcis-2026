@@ -816,16 +816,17 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
     replay = (historical_replay.view(owner, resolved)
               if site and not telemetry_publisher.uses_dataset(site) and resolved not in telemetry_publisher.configured_sites()
               else None)
+    published = replay or (telemetry_publisher.site_history(site) if site else None)
     replay_floors = {}
-    if replay:
+    if published:
         replay_month = historical_replay.MONTH
-        visible = replay["summary"]
+        visible = published["summary"]
+        power_quality = summary.get("months", {}).get(replay_month, {}).get("power_quality")
         previous = {ym: values for ym, values in summary.get("months", {}).items() if ym < replay_month}
         summary = {**summary, "months": {**previous, **visible["months"]}}
-        invoices = historical_replay.visible_invoices(invoices, replay["closed"])
-        if replay["closed"] and "power_quality" in site.get("history_summary", {}).get("months", {}).get(replay_month, {}):
-            summary["months"][replay_month] = {**summary["months"][replay_month],
-                "power_quality": site["history_summary"]["months"][replay_month]["power_quality"]}
+        invoices = historical_replay.visible_invoices(invoices, published["closed"])
+        if published["closed"] and replay_month in summary["months"] and power_quality is not None:
+            summary["months"][replay_month] = {**summary["months"][replay_month], "power_quality": power_quality}
         site = {**site, "history_summary": summary}
         replay_floors = visible["floors"]
         month = month if month and month < replay_month else replay_month
@@ -847,7 +848,7 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
     dashboard["active_months"] = [{"ym": ym, "label": labels.get(ym, ym)} for ym in sorted(periods | labels.keys())]
     if site:
         floors = storage.floors(owner, resolved)
-        if replay:
+        if published:
             floors = [{**floor, "metrics": {**floor.get("metrics", {}),
                        historical_replay.MONTH: replay_floors.get(str(floor["floor_number"]), {}).get(historical_replay.MONTH)}}
                       for floor in floors]
@@ -1396,8 +1397,9 @@ def get_portfolio_summary(tc: float | None = None, month: str | None = None, *,
             replay = (historical_replay.view(owner_id, site["site_id"])
                       if not telemetry_publisher.uses_dataset(site) and site["site_id"] not in telemetry_publisher.configured_sites()
                       else None)
-            if replay:
-                invoices = historical_replay.visible_invoices(invoices, replay["closed"])
+            published = replay or telemetry_publisher.site_history(site)
+            if published:
+                invoices = historical_replay.visible_invoices(invoices, published["closed"])
             selected = next((row for row in invoices if row["ym"] == month), invoices[-1] if invoices else {})
             current = _reference_breakdown(selected, invoices[0] if invoices else {}, tc_val)
             bill = current["total_bill_pen"]

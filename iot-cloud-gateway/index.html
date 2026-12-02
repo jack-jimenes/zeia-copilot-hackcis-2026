@@ -8,7 +8,31 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <header id="admin-header" hidden><strong>zeia.</strong><span>Administración</span><button id="logout" type="button">Cerrar sesión</button></header>
+  <header id="admin-header" class="admin-header" hidden>
+    <div class="admin-header-inner">
+      <div class="admin-wordmark">
+        <span aria-hidden="true"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 10v3m4-7v11m4-14v18m4-13v7m4-10v13m4-8v3"/></svg></span>
+        zeia
+      </div>
+      <nav class="admin-navigation" aria-label="Navegación principal">
+        <div class="admin-tabs" role="tablist" aria-label="Administración de locales">
+          <button id="operation-tab" type="button" role="tab" aria-controls="operation-panel" aria-selected="true">Operación de Sedes</button>
+          <button id="access-tab" type="button" role="tab" aria-controls="permissions-panel" aria-selected="false" tabindex="-1">Altas y Permisos</button>
+        </div>
+      </nav>
+      <details id="admin-profile" class="admin-profile">
+        <summary id="admin-profile-trigger">
+          <span class="admin-identity"><strong id="admin-name">Administrador</strong><small>Administración</small></span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="admin-profile-options"><button id="logout" type="button">Cerrar sesión</button></div>
+      </details>
+    </div>
+  </header>
+  <div class="toast-stack">
+    <div role="alert"><p id="error" class="error" hidden></p></div>
+    <div role="status"><p id="status" class="status" hidden></p></div>
+  </div>
   <main>
     <section id="access" class="access" aria-labelledby="access-title">
       <div class="access-brand">
@@ -28,19 +52,13 @@
         <img src="zeia-avatar.png" width="320" height="320" alt="">
       </div>
     </section>
-    <p id="error" class="error" role="alert" hidden></p>
-    <p id="status" class="status" role="status" hidden></p>
     <div id="console" hidden>
       <h1>Clientes y locales</h1>
-      <div class="admin-tabs" role="tablist" aria-label="Administración de locales">
-        <button id="operation-tab" type="button" role="tab" aria-controls="operation-panel" aria-selected="true">Operación de Sedes</button>
-        <button id="access-tab" type="button" role="tab" aria-controls="permissions-panel" aria-selected="false" tabindex="-1">Altas y Permisos</button>
-      </div>
       <div id="operation-panel" role="tabpanel" aria-labelledby="operation-tab">
         <section class="context-bar" aria-label="Contexto activo">
           <label><span><b>1</b> Empresa</span><select id="companies"></select></label>
           <span class="context-arrow" aria-hidden="true">→</span>
-          <label><span><b>2</b> Gerente</span><select id="managers"></select></label>
+          <div class="context-manager"><span><b>2</b> Gerente</span><strong id="context-manager-name" aria-live="polite"></strong></div>
           <span class="context-arrow" aria-hidden="true">→</span>
           <label><span><b>3</b> Sede / Local</span><select id="sites"></select></label>
         </section>
@@ -53,20 +71,36 @@
           <div class="record-base">
             <section class="record-block" aria-labelledby="schedule-heading">
               <h3 id="schedule-heading">Horario del local</h3>
-              <p id="schedule-state" class="helper" role="status"></p>
-              <form id="schedule-form" class="inline">
+              <dl id="schedule-hours" class="schedule-hours" hidden>
+                <div><dt>Apertura</dt><dd id="schedule-open"></dd></div>
+                <div>
+                  <dt>Cierre</dt>
+                  <dd>
+                    <span id="schedule-close"></span>
+                    <button id="schedule-edit" type="button" class="secondary" aria-label="Editar horario" title="Editar horario" aria-controls="schedule-form" hidden>
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 7.3a2.8 2.8 0 0 0-4-4L4 16l-1 5 5-1Z"/><path d="m15 5 4 4"/></svg>
+                    </button>
+                    <small id="schedule-next-day" hidden>Día siguiente</small>
+                  </dd>
+                </div>
+              </dl>
+              <form id="schedule-form" class="inline" hidden>
                 <label>Apertura<input name="opens_at" type="time" required></label>
                 <label>Cierre<input name="closes_at" type="time" required></label>
                 <button class="primary">Guardar horario</button>
+                <button id="schedule-cancel" type="button" hidden>Cancelar</button>
               </form>
             </section>
             <section class="record-block" aria-labelledby="plan-heading">
               <h3 id="plan-heading">Plano CAD</h3>
-              <p id="plan-state" class="helper"></p>
-              <form id="plan-form" class="document-actions upload-box">
-                <input id="plan-upload" aria-label="Archivo de plano CAD" name="file" type="file" accept=".dwg,.dxf" required>
-                <button>Subir plano</button>
-              </form>
+              <p id="plan-state" class="helper" role="status"></p>
+              <details id="plan-upload-panel" class="plan-upload-panel">
+                <summary id="plan-replace" class="secondary" hidden>Reemplazar plano</summary>
+                <form id="plan-form" class="document-actions upload-box">
+                  <input id="plan-upload" aria-label="Archivo de plano CAD" name="file" type="file" accept=".dwg,.dxf" required>
+                  <button id="plan-submit">Subir plano</button>
+                </form>
+              </details>
             </section>
           </div>
           <div class="record-grid">
@@ -79,14 +113,10 @@
                   <button>Guardar recibo</button>
                 </div>
               </form>
-              <form id="history-form" class="document-form history-form">
-                <label for="history-upload">Histórico de consumo</label>
-                <p id="history-state"></p>
-                <div class="document-actions">
-                  <input id="history-upload" aria-label="Archivo de histórico CSV" name="file" type="file" accept=".csv" required>
-                  <button>Procesar CSV</button>
-                </div>
-              </form>
+              <section id="history-summary" class="history-summary" aria-labelledby="history-heading" hidden>
+                <h4 id="history-heading">Histórico de consumo</h4>
+                <p id="history-state" class="helper"></p>
+              </section>
             </section>
             <section class="record-block" aria-labelledby="telemetry-heading">
               <h3 id="telemetry-heading">Telemetría IoT en vivo</h3>
@@ -139,7 +169,8 @@
       <dialog id="site-dialog" aria-labelledby="site-dialog-title">
         <h2 id="site-dialog-title">Asignar local</h2>
         <form id="new-site">
-          <label>Gerente responsable<select name="owner_id" required autofocus></select></label>
+          <label>Empresa<select id="site-company" name="owner_id" required autofocus></select></label>
+          <p class="helper">Gerente responsable <strong id="site-manager-name" aria-live="polite"></strong></p>
           <label>Nombre del local<input name="site_name" minlength="2" maxlength="80" required></label>
           <label>Tamaño del local<select name="archetype"><option value="compacto">Compacto</option><option value="mediano" selected>Mediano</option><option value="grande">Grande</option></select></label>
           <label>Recibo eléctrico<input name="bill_file" type="file" accept=".pdf,.json" required></label>

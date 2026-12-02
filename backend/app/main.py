@@ -642,6 +642,11 @@ def _ingest_history(owner: str, site: str, content: BinaryIO, tc: float) -> dict
 @app.post("/api/sites/{site_id}/ingest-history")
 async def api_ingest_history(site_id: UUID, user: CurrentUser, file: UploadFile = File(...),
                              tc: float = Form(default=3.75, gt=0, le=15)) -> dict:
+    if (
+        settings.ADMIN_USER_IDS.strip() or settings.use_supabase or settings.RAILWAY_ENVIRONMENT
+        or settings.APP_ENV.lower() not in {"development", "test"}
+    ):
+        raise HTTPException(403, detail="El histórico se prepara desde el servidor de ZEIA.")
     owner, site = user["id"], str(site_id)
     await run_in_threadpool(storage.get_site, owner, site)
     if await run_in_threadpool(historical_replay.configured, owner, site):
@@ -658,13 +663,6 @@ async def _upload_history(owner: str, site: str, file: UploadFile, tc: float) ->
         return await run_in_threadpool(_ingest_history, owner, site, file.file, tc)
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
-
-
-@app.post("/api/admin/managers/{owner}/sites/{site}/history")
-async def admin_upload_history(owner: UUID, site: UUID, admin: Admin, file: UploadFile = File(...)) -> dict:
-    await run_in_threadpool(storage.get_site, str(owner), str(site))
-    result = await _upload_history(str(owner), str(site), file, 3.75)
-    return {"ok": result["ok"], "message": result["message"]}
 
 
 def _replace_cad(owner: str, site: str, content: bytes, extension: str) -> None:
