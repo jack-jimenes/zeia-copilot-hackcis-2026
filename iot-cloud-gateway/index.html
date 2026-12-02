@@ -130,9 +130,21 @@
             <section class="record-block" aria-labelledby="telemetry-heading">
               <h3 id="telemetry-heading">Telemetría IoT en vivo</h3>
               <div class="telemetry-readout" aria-live="polite">
-                <strong id="telemetry-state"></strong>
-                <p id="telemetry-age"></p>
-                <p id="telemetry-interval">Intervalo de corte: 15 min</p>
+                <div class="telemetry-summary">
+                  <strong id="telemetry-state"></strong>
+                  <span id="telemetry-points" class="telemetry-points" hidden></span>
+                </div>
+                <dl class="telemetry-metrics">
+                  <div>
+                    <dt>Última sincronización</dt>
+                    <dd class="telemetry-value"><strong id="telemetry-time">—</strong></dd>
+                    <dd id="telemetry-age" class="telemetry-age">Pendiente</dd>
+                  </div>
+                  <div>
+                    <dt>Intervalo de corte</dt>
+                    <dd class="telemetry-value"><strong id="telemetry-interval">15 min</strong></dd>
+                  </div>
+                </dl>
                 <p id="telemetry-spend" hidden></p>
               </div>
               <button id="link-telemetry" class="secondary" type="button" hidden>Vincular flujo de telemetría (Dataset base)</button>
@@ -141,21 +153,10 @@
                 <button id="refresh" type="button">Actualizar lecturas</button>
               </div>
               <div id="device-list" class="devices"></div>
-              <h4>Reproducción de septiembre</h4>
-              <p id="replay-state" aria-live="polite"></p>
-              <div class="document-actions" id="replay-controls">
-                <button id="replay-start" type="button">Iniciar</button>
-                <button id="replay-pause" type="button">Pausar</button>
-                <button id="replay-resume" type="button">Reanudar</button>
-                <button id="replay-step" type="button">Avanzar 15 min</button>
-                <button id="replay-reset" type="button">Reiniciar</button>
-                <label for="replay-speed">Velocidad</label>
-                <select id="replay-speed">
-                  <option value="1">Tiempo real</option>
-                  <option value="300">Exposición · 3 s por corte</option>
-                  <option value="3600">Avance rápido</option>
-                </select>
-              </div>
+              <details id="device-overflow" class="device-overflow" hidden>
+                <summary><span id="device-overflow-label"></span><span>Ver menos puntos de medición</span></summary>
+                <div id="device-overflow-list"></div>
+              </details>
             </section>
           </div>
         </section>

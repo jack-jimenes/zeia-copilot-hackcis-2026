@@ -31,24 +31,40 @@ function toast(id, message = "", duration = 0) {
 if (!apiOrigin) {
   $("login-submit").disabled = true;
   show("login-error", "El acceso aún no está habilitado. Comunícate con el administrador de ZEIA.");
-}
-
-if (localHost && !configuredApiOrigin) {
-  import("./demo-admin.local.js").then(({ demoAdmin }) => {
-    if (!demoAdmin?.email || !demoAdmin?.password) return;
-    const button = $("login-demo");
-    button.addEventListener("click", () => {
-      if (busy) return;
+} else {
+  const button = $("login-demo");
+  const localDemo = localHost && !configuredApiOrigin
+    ? import("./demo-admin.local.js").then(({ demoAdmin }) => demoAdmin).catch(() => null)
+    : null;
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    if (busy) return;
+    button.disabled = true;
+    try {
+      const demoAdmin = localDemo ? await localDemo : null;
+      const useLocalDemo = Boolean(demoAdmin?.email && demoAdmin?.password);
+      const saved = !useLocalDemo && "PasswordCredential" in window && navigator.credentials
+        ? await navigator.credentials.get({ password: true, mediation: "required" }).catch(() => null)
+        : null;
+      if (busy || $("access").hidden) return;
       const { email, password } = $("login").elements;
-      email.value = demoAdmin.email;
-      password.value = demoAdmin.password;
-      show("login-error");
-      $("login-submit").focus();
-    });
-    button.disabled = busy;
-    button.hidden = false;
-  }).catch(() => {
-    // The local credential file is optional.
+      if (useLocalDemo) {
+        email.value = demoAdmin.email;
+        password.value = demoAdmin.password;
+      } else if (saved?.type === "password") {
+        email.value = saved.id;
+        password.value = saved.password;
+      }
+      if (email.value && password.value) {
+        show("login-error");
+        $("login-submit").focus();
+      } else {
+        show("login-error", "Selecciona una cuenta guardada en el navegador o ingresa tus credenciales.");
+        (email.value ? password : email).focus();
+      }
+    } finally {
+      button.disabled = busy;
+    }
   });
 }
 
@@ -195,6 +211,9 @@ function renderAssignments() {
 const localTime = new Intl.DateTimeFormat("es-PE", {
   timeZone: "America/Lima", dateStyle: "short", timeStyle: "short", hourCycle: "h23",
 });
+const telemetryClock = new Intl.DateTimeFormat("es-PE", {
+  timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 const localMonth = new Intl.DateTimeFormat("es-PE", { timeZone: "UTC", month: "short", year: "numeric" });
 const soles = new Intl.NumberFormat("es-PE", { style: "currency", currency: "PEN" });
 const monthList = months => months.map(month => localMonth.format(new Date(month + "-01T00:00:00Z"))).join(" · ");
@@ -229,58 +248,55 @@ function renderDocuments({ plan_extension: extension, history_months: months, in
   }
 }
 
+function readingAge(timestamp) {
+  if (!Number.isFinite(timestamp)) return "";
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (minutes >= 1440) return `hace ${Math.floor(minutes / 1440)} d`;
+  if (minutes >= 60) return `hace ${Math.floor(minutes / 60)} h`;
+  return minutes ? `hace ${minutes} min` : "hace menos de 1 min";
+}
+
 function renderTelemetry(status) {
   const timestamp = Date.parse(status.received_at ?? "");
-  const mins = Number.isFinite(timestamp) ? Math.max(0, Math.floor((Date.now() - timestamp) / 60000)) : null;
+  const age = readingAge(timestamp);
   const state = $("telemetry-state");
   state.dataset.connected = String(Boolean(status.is_live));
-  const points = status.is_live ? status.matched_circuits ?? 0 : 0;
-  if (status.is_live) state.textContent = `Telemetría IoT activa · ${points} ${points === 1 ? "punto conectado" : "puntos conectados"}`;
-  else if (status.dataset_linked) state.textContent = mins === null ? "Flujo vinculado · esperando lecturas" : "Flujo vinculado · sin señal reciente";
+  if (status.is_live) state.textContent = "Conectado";
+  else if (age) state.textContent = "Sin señal reciente";
+  else if (status.dataset_linked) state.textContent = "Esperando lecturas";
   else state.textContent = "Sin telemetría vinculada";
-  $("telemetry-age").textContent = "Última lectura: " + (mins === null ? "pendiente" : `hace ${mins} min`);
+  const points = status.matched_circuits ?? 0;
+  show("telemetry-points", `${points} ${points === 1 ? "punto de medición" : "puntos de medición"}`);
+  $("telemetry-time").textContent = age ? telemetryClock.format(timestamp) : "—";
+  $("telemetry-age").textContent = age || "Pendiente";
   $("link-telemetry").hidden = Boolean(replayConfigured || status.dataset_linked || status.is_live);
   show("telemetry-spend", status.is_live && Number.isFinite(status.estimated_hourly_pen)
     ? `Costo estimado del corte · ${soles.format(status.estimated_hourly_pen)}/h` : "");
 }
 
-function renderReplay(status, available = true, hasSeptember = true) {
-  replayConfigured = status?.source === "historical_replay";
-  $("replay-controls").hidden = !available;
-  if (!available) {
-    $("replay-state").textContent = "La sede usa publicación histórica automática.";
-    return;
-  }
-  const paused = Boolean(status?.replay_paused);
-  const finished = Boolean(status?.replay_finished);
-  $("replay-state").textContent = replayConfigured
-    ? `${finished ? "Finalizada" : paused ? "En pausa" : "Reproduciendo"} · ${localTime.format(new Date(status.last_virtual_ts ?? status.replay_as_of))} · ${status.blocks_received} cortes`
-    : hasSeptember ? "Preparada para iniciar desde el 1 de septiembre." : "El histórico aún no incluye septiembre.";
-  $("replay-start").disabled = replayConfigured || !hasSeptember;
-  $("replay-pause").disabled = !replayConfigured || paused || finished;
-  $("replay-resume").disabled = !replayConfigured || !paused || finished;
-  $("replay-step").disabled = !replayConfigured || finished;
-  $("replay-reset").disabled = !replayConfigured;
-  $("replay-speed").disabled = !replayConfigured || finished;
-  $("replay-speed").value = String(status?.replay_speed ?? 1);
-}
-
 function renderPublishedDevices(status) {
   const list = $("device-list");
-  list.replaceChildren();
-  for (const floor of status.latest_readings ?? []) {
-    for (const reading of floor.readings) {
-      const item = document.createElement("p");
-      item.className = "published-device";
-      const label = document.createElement("strong");
-      label.textContent = reading.friendly_name;
-      const code = document.createElement("span");
-      code.textContent = reading.circuit_code;
-      item.append(label, code);
-      list.append(item);
-    }
-  }
-  if (!list.children.length) list.textContent = "Los dispositivos aparecerán después de enviar su primera lectura.";
+  const overflow = $("device-overflow");
+  const readings = (status.latest_readings ?? []).flatMap(floor => floor.readings);
+  const items = readings.map(reading => {
+    const item = document.createElement("p");
+    item.className = "published-device";
+    const label = document.createElement("strong");
+    label.textContent = reading.friendly_name || reading.circuit_code;
+    if (reading.circuit_code) label.title = reading.circuit_code;
+    const lastReading = document.createElement("span");
+    const age = readingAge(Date.parse(reading.received_at ?? status.received_at ?? ""));
+    lastReading.textContent = age ? `Última lectura ${age}` : "Hora de lectura no disponible";
+    item.append(label, lastReading);
+    return item;
+  });
+  const previewSize = 4;
+  list.replaceChildren(...items.slice(0, previewSize));
+  $("device-overflow-list").replaceChildren(...items.slice(previewSize));
+  overflow.hidden = items.length <= previewSize;
+  if (overflow.hidden) overflow.open = false;
+  $("device-overflow-label").textContent = `Ver los ${items.length} puntos de medición`;
+  if (!items.length) list.textContent = "Los puntos de medición aparecerán cuando se reciban las primeras lecturas.";
 }
 
 function renderSchedule(hours, editing = false) {
@@ -306,9 +322,9 @@ async function refreshConnection({ includeSchedule = false } = {}) {
   const gateway = await query(sitePath() + "/gateway");
   if (refresh !== selectedGateway) return;
   renderDocuments(gateway.documents);
-  renderReplay(gateway.replay, gateway.replay_available, gateway.documents.history_months.includes("2026-09"));
+  replayConfigured = gateway.replay?.source === "historical_replay";
   renderTelemetry(gateway.status);
-  $("telemetry-interval").textContent = `Intervalo de corte: ${gateway.interval_minutes ?? 15} min`;
+  $("telemetry-interval").textContent = `${gateway.interval_minutes ?? 15} min`;
   if (includeSchedule) renderSchedule(gateway.operating_hours);
   const entries = Object.entries(gateway.devices || {});
   hasDeviceBindings = entries.length > 0 && !gateway.status.dataset_linked &&
@@ -318,6 +334,8 @@ async function refreshConnection({ includeSchedule = false } = {}) {
     renderPublishedDevices(gateway.status);
     return;
   }
+  $("device-overflow").hidden = true;
+  $("device-overflow").open = false;
   list.replaceChildren();
   for (const [device, row] of entries) {
     const form = document.createElement("form");
@@ -355,6 +373,7 @@ async function refreshConnection({ includeSchedule = false } = {}) {
 async function selectSite() {
   ++selectedGateway;
   $("site-record").hidden = true;
+  $("device-overflow").open = false;
   const site = sites.find(item => item.site_id === $("sites").value);
   const manager = managerRows.find(item => item.id === $("companies").value);
   $("sites").disabled = !sites.length;
@@ -393,16 +412,6 @@ async function pollTelemetry() {
   }
 }
 setInterval(() => void pollTelemetry(), 30000);
-setInterval(async () => {
-  if (busy || !replayConfigured || !token || document.hidden || $("site-record").hidden) return;
-  const current = selectedGateway;
-  try {
-    const status = await query(sitePath() + "/replay");
-    if (!busy && selectedGateway === current) renderReplay(status);
-  } catch {
-    if (!busy && selectedGateway === current) $("replay-state").textContent = "Estado de reproducción sin confirmar.";
-  }
-}, 3000);
 
 const tabs = [$("operation-tab"), $("access-tab")];
 function showTab(active) {
@@ -635,17 +644,3 @@ form("invoice-form", "Leyendo recibos Kallpa…", async (fields, element) => {
   await refreshConnection();
   return `${saved} de ${files.length} recibos guardados.`;
 });
-
-$("replay-start").addEventListener("click", () => void run("Iniciando reproducción…", async () => {
-  await query(sitePath() + "/replay", { method: "POST" });
-  await refreshConnection();
-}));
-function controlReplay(action, speed) {
-  void run("Actualizando reproducción…", async () => {
-    renderReplay(await query(sitePath() + "/replay", json({ action, speed }, "PUT")));
-  });
-}
-for (const action of ["pause", "resume", "step", "reset"]) {
-  $("replay-" + action).addEventListener("click", () => controlReplay(action));
-}
-$("replay-speed").addEventListener("change", event => controlReplay("speed", Number(event.target.value)));

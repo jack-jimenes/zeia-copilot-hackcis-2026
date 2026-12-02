@@ -8,7 +8,7 @@ python -m http.server 3001 --bind 127.0.0.1 --directory iot-cloud-gateway
 
 Entra a `http://127.0.0.1:3001`. La consola usa automáticamente el backend local en `http://127.0.0.1:8001`. La cuenta debe existir y su UUID tiene que figurar en `ADMIN_USER_IDS` en el backend. Puedes consultar el UUID en `GET /api/auth/me` con la sesión gerencial de la cuenta antes de asignarle el rol, o en la tabla `public.users` si usas Supabase. Reinicia FastAPI después de cambiar esa variable y vuelve a iniciar sesión desde Administración. Las cuentas de gerente usan el portal gerencial. Con esta configuración, el alta de cuentas y locales se realiza en administración.
 
-Para habilitar **Probar cuenta de administrador** en el formulario local, guarda un archivo `demo-admin.local.js` junto a `app.js` que exporte `demoAdmin` con los campos `email` y `password` de tu cuenta de prueba. Git y la compilación de Vercel excluyen este archivo.
+**Probar cuenta de administrador** rellena las credenciales guardadas para la consola en el gestor de contraseñas del navegador. Si no hay una cuenta guardada, puedes ingresar las credenciales en el formulario. En el entorno local también puedes guardar un archivo `demo-admin.local.js` junto a `app.js` que exporte `demoAdmin` con los campos `email` y `password` de tu cuenta de prueba. Git y la compilación de Vercel excluyen este archivo.
 
 En Vercel, usa `iot-cloud-gateway` como directorio raíz y configura `NEXT_PUBLIC_API_URL` con el origen HTTPS del backend de Railway. La compilación toma esa dirección de la configuración del proyecto. Agrega el origen HTTPS de la consola a `CORS_ORIGINS` en Railway.
 
@@ -21,10 +21,6 @@ En **Operación de Sedes**, elige la empresa y el local. El gerente responsable 
 ## Recibos Kallpa
 
 En **Control mensual de recibos eléctricos**, selecciona uno o varios PDF. El sistema devuelve el resultado de cada archivo y usa el punto de suministro registrado para asignarlo a una sede de la gerencia. Los suministros sin coincidencia o con coincidencias ambiguas quedan pendientes de revisión. Un recibo existente para la sede y el mes conserva su importe.
-
-## Reproducción de septiembre
-
-Para la demo, el histórico de Salaverry se precarga con `pipelines/seed_local_demo.py --history <archivo.csv>` antes de abrir el portal. En la ficha de la sede puedes iniciar, pausar, reanudar y avanzar cortes del 1 al 30 de septiembre. **Exposición** publica un cuarto de hora cada tres segundos. **Avance rápido** permite recorrer tramos largos. El panel y el agente usan el mismo reloj y el recibo de septiembre queda pendiente.
 
 ## Publicación automática desde el servidor
 
