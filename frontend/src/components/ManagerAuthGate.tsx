@@ -3,16 +3,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { AudioLines, Presentation, Sparkles } from "lucide-react";
-import { fetchDemoStatus, postDemoLogin, postLogin, postRegister, saveAuthSession } from "@/lib/api";
+import { fetchDemoStatus, postLogin, postRegister, saveAuthSession } from "@/lib/api";
 import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
 
 export function ManagerAuthGate() {
   const [registerRequested, setRegister] = useState(false);
   const [allowRegistration, setAllowRegistration] = useState(false);
   const register = registerRequested && allowRegistration;
-  const [activity, setActivity] = useState<"login" | "register" | "demo">();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [activity, setActivity] = useState<"login" | "register">();
   const busy = Boolean(activity);
-  const [demoEnabled, setDemoEnabled] = useState<boolean | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -20,13 +21,10 @@ export function ManagerAuthGate() {
     fetchDemoStatus(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
-          setDemoEnabled(res.enabled);
           setAllowRegistration(!res.managed_onboarding);
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setDemoEnabled(false);
-      });
+      .catch(() => {});
     return () => controller.abort();
   }, []);
 
@@ -34,14 +32,13 @@ export function ManagerAuthGate() {
     event.preventDefault();
     if (busy) return;
     const fields = new FormData(event.currentTarget);
-    const email = String(fields.get("email")).trim();
-    const password = String(fields.get("password"));
+    const trimmedEmail = email.trim();
     setActivity(register ? "register" : "login");
     setError("");
     try {
       const session = register
-        ? await postRegister({ email, password, name: String(fields.get("name")), company: String(fields.get("company")) })
-        : await postLogin({ email, password });
+        ? await postRegister({ email: trimmedEmail, password, name: String(fields.get("name")), company: String(fields.get("company")) })
+        : await postLogin({ email: trimmedEmail, password });
       saveAuthSession(session);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "No se pudo iniciar la sesión.");
@@ -50,21 +47,12 @@ export function ManagerAuthGate() {
     }
   }
 
-  async function handleDemoLogin() {
+  function fillManagerCredentials() {
     if (busy) return;
-    setActivity("demo");
+    setRegister(false);
+    setEmail("pablovera@oeschle.com");
+    setPassword("12345678");
     setError("");
-    try {
-      const session = await postDemoLogin();
-      if (typeof window !== "undefined") {
-        window.sessionStorage.setItem("zeia_demo_tour_pending", "1");
-      }
-      saveAuthSession(session);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "La cuenta demo aún no está disponible.");
-    } finally {
-      setActivity(undefined);
-    }
   }
 
   return <main className="energy-app zeia-auth">
@@ -85,35 +73,25 @@ export function ManagerAuthGate() {
             <label className="grid gap-1.5 font-medium">Nombre<input className="auth-input" name="name" autoComplete="name" required minLength={2} maxLength={100}/></label>
             <label className="grid gap-1.5 font-medium">Empresa<input className="auth-input" name="company" autoComplete="organization" required minLength={2} maxLength={120}/></label>
           </>}
-          <label className="grid gap-1.5 font-medium">Correo<input className="auth-input" type="email" name="email" autoComplete="email" required maxLength={254}/></label>
-          <label className="grid gap-1.5 font-medium">Contraseña<input className="auth-input" type="password" name="password" autoComplete={register ? "new-password" : "current-password"} required minLength={register ? 6 : 1} maxLength={256}/></label>
+          <label className="grid gap-1.5 font-medium">Correo<input className="auth-input" type="email" name="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" required maxLength={254}/></label>
+          <label className="grid gap-1.5 font-medium">Contraseña<input className="auth-input" type="password" name="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete={register ? "new-password" : "current-password"} required minLength={register ? 6 : 1} maxLength={256}/></label>
           {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-          {activity && activity !== "demo" && <ZeiaLoading layout="inline" title={activity === "register" ? "Creando tu cuenta…" : "Iniciando sesión…"}/>}
+          {activity && <ZeiaLoading layout="inline" title={activity === "register" ? "Creando tu cuenta…" : "Iniciando sesión…"}/>}
           <button className="primary-action mt-1 justify-center" type="submit" disabled={busy}>
             {register ? "Crear cuenta" : "Iniciar sesión"}
           </button>
         </form>
 
         <div className="zeia-auth-demo">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-[#1c342c]">Explorar Demo</p>
-              <p className="mt-0.5 text-xs text-[#52675d]">
-                Accede en 1 clic a la sede auditada con planos interactivos e histórico cargado.
-              </p>
-            </div>
-            <Sparkles size={18} className="mt-0.5 shrink-0 text-[#185640]" aria-hidden="true"/>
-          </div>
           <button
             type="button"
-            onClick={() => void handleDemoLogin()}
+            onClick={fillManagerCredentials}
             disabled={busy}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-[#185640] bg-white px-3 py-2 text-sm font-semibold text-[#185640] transition hover:bg-[#e2eee2] disabled:opacity-60"
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#185640] bg-white px-3 py-2 text-sm font-semibold text-[#185640] transition hover:bg-[#e2eee2] disabled:opacity-60"
           >
             <Sparkles size={15} aria-hidden="true"/>
-            {demoEnabled === false ? "Probar Demo (requiere configurar entorno)" : "Probar Demo en 1 clic"}
+            Probar Usuario
           </button>
-          {activity === "demo" && <div className="mt-3"><ZeiaLoading layout="inline" title="Abriendo la demo…"/></div>}
           <div className="mt-3 flex justify-center">
             <Link href="/pitch" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#185640] underline underline-offset-3 hover:text-[#103c2d]">
               <Presentation size={14} aria-hidden="true"/>
