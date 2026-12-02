@@ -6,7 +6,9 @@ Abre la consola desde la raíz del proyecto con el backend de ZEIA en marcha.
 python -m http.server 3001 --directory iot-cloud-gateway
 ```
 
-Entra a `http://127.0.0.1:3001`. La cuenta debe existir y su UUID tiene que figurar en `ADMIN_USER_IDS` en el backend. Puedes consultar tu UUID en `GET /api/auth/me` con tu sesión. Reinicia FastAPI después de cambiar esa variable. Con esta configuración, el alta de cuentas y locales se realiza en administración. En Vercel publica este directorio como sitio estático y añade su origen HTTPS a `CORS_ORIGINS` en Railway.
+Entra a `http://127.0.0.1:3001`. La consola usa automáticamente el backend local en `http://127.0.0.1:8001`. La cuenta debe existir y su UUID tiene que figurar en `ADMIN_USER_IDS` en el backend. Puedes consultar tu UUID en `GET /api/auth/me` con tu sesión. Reinicia FastAPI después de cambiar esa variable. Con esta configuración, el alta de cuentas y locales se realiza en administración.
+
+En Vercel, usa `iot-cloud-gateway` como directorio raíz y configura `NEXT_PUBLIC_API_URL` con el origen HTTPS del backend de Railway. La compilación toma esa dirección de la configuración del proyecto. Agrega el origen HTTPS de la consola a `CORS_ORIGINS` en Railway.
 
 ## Alta manual y gateway
 

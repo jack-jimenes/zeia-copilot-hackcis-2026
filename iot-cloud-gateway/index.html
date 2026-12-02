@@ -8,16 +8,25 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <header><strong>zeia.</strong><span>Administración</span><button id="logout" hidden type="button">Cerrar sesión</button></header>
+  <header id="admin-header" hidden><strong>zeia.</strong><span>Administración</span><button id="logout" type="button">Cerrar sesión</button></header>
   <main>
-    <section id="access" class="panel access">
-      <h1>Administración ZEIA</h1>
-      <form id="login">
-        <label>Servidor de ZEIA<input name="api" type="url" required></label>
-        <label>Correo<input name="email" type="email" autocomplete="username" required></label>
-        <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
-        <button class="primary">Iniciar sesión</button>
-      </form>
+    <section id="access" class="access" aria-labelledby="access-title">
+      <div class="access-brand">
+        <span aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 10v4m4-7v10m4-14v18m4-15v12m4-9v6m4-5v4"/></svg></span>
+        zeia
+      </div>
+      <div class="access-card">
+        <h1 id="access-title">Administración ZEIA</h1>
+        <form id="login">
+          <label>Correo<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+          <label>Contraseña<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+          <p id="login-error" class="error" role="alert" hidden></p>
+          <button id="login-submit" class="primary">Iniciar sesión</button>
+        </form>
+      </div>
+      <div class="access-portrait">
+        <img src="zeia-avatar.png" width="320" height="320" alt="">
+      </div>
     </section>
     <p id="error" class="error" role="alert" hidden></p>
     <p id="status" class="status" role="status" hidden></p>

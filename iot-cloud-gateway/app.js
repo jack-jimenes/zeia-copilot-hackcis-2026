@@ -1,21 +1,28 @@
+import { configuredApiOrigin } from "./api-config.js";
+
 const $ = id => document.getElementById(id);
-let apiOrigin = "";
+const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+const apiOrigin = configuredApiOrigin || (localHost ? "http://127.0.0.1:8001" : "");
 let token = "";
 let selectedGateway = 0;
 let busy = false;
 let sites = [];
-
-$("login").elements.api.value = "http://127.0.0.1:8001";
 
 function show(id, message = "") {
   $(id).textContent = message;
   $(id).hidden = !message;
 }
 
+if (!apiOrigin) {
+  $("login-submit").disabled = true;
+  show("login-error", "El acceso aún no está habilitado. Comunícate con el administrador de ZEIA.");
+}
+
 async function request(path, options = {}) {
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", "Bearer " + token);
-  const res = await fetch(apiOrigin + "/api" + path, { ...options, headers, cache: "no-store", redirect: "error" });
+  const res = await fetch(apiOrigin + "/api" + path, { ...options, headers, cache: "no-store", redirect: "error" })
+    .catch(() => { throw new Error("No pudimos conectar con ZEIA. Intenta nuevamente."); });
   if (!res.ok) {
     const error = await res.json().catch(() => null);
     throw new Error(typeof error?.detail === "string" ? error.detail : "No se pudo completar la solicitud.");
@@ -113,17 +120,27 @@ async function selectSite() {
 
 async function run(message, action) {
   if (busy) return;
+  const signingIn = !$("access").hidden;
+  if (signingIn && !apiOrigin) return;
   busy = true;
   $("managers").disabled = $("sites").disabled = true;
-  show("error");
-  show("status", message);
+  const errorId = signingIn ? "login-error" : "error";
+  show(errorId);
+  if (signingIn) {
+    $("login-submit").disabled = true;
+    $("login-submit").textContent = message;
+  } else show("status", message);
   try {
     show("status", await action() ?? "");
   } catch (error) {
     show("status");
-    show("error", error.message || "Ocurrió un error.");
+    show(errorId, error.message || "Ocurrió un error.");
   } finally {
     $("managers").disabled = $("sites").disabled = false;
+    if (signingIn) {
+      $("login-submit").disabled = false;
+      $("login-submit").textContent = "Iniciar sesión";
+    }
     busy = false;
   }
 }
@@ -157,12 +174,6 @@ async function siteEvents(response) {
 }
 
 form("login", "Validando acceso…", async fields => {
-  const url = new URL(fields.get("api"));
-  if (url.username || url.password || (url.protocol !== "https:" &&
-    !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) {
-    throw new Error("Ingresa un servidor HTTPS o una dirección local.");
-  }
-  apiOrigin = url.origin;
   token = "";
   const session = await query("/auth/login", json({email: fields.get("email"), password: fields.get("password")}));
   token = session.token;
@@ -175,7 +186,7 @@ form("login", "Validando acceso…", async fields => {
   $("login").elements.password.value = "";
   $("access").hidden = true;
   $("console").hidden = false;
-  $("logout").hidden = false;
+  $("admin-header").hidden = false;
 });
 
 $("logout").addEventListener("click", () => {
@@ -184,7 +195,7 @@ $("logout").addEventListener("click", () => {
   $("credential").value = "";
   $("console").hidden = true;
   $("access").hidden = false;
-  $("logout").hidden = true;
+  $("admin-header").hidden = true;
   show("status");
   show("error");
 });
