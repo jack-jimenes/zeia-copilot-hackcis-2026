@@ -1,4 +1,35 @@
-import type { CadBoard, CadConnection, CadExecutive, DashboardPayload, HistoryMetrics } from "./types";
+import type { BusinessAreaCard, CadBoard, CadConnection, CadExecutive, DashboardPayload, HistoryMetrics } from "./types";
+
+export type InfrastructureTarget = { areaId: string; circuitId?: string; floorLabel?: string };
+export type InfrastructureMatcher = (category?: string | null, meterCode?: string | null) => boolean;
+
+export function matchInfrastructureSystem(areaId: string, areas: BusinessAreaCard[]): InfrastructureMatcher {
+  const meterAreas = new Map<string, Set<string>>();
+  for (const area of areas) {
+    for (const item of area.equipment_list ?? []) {
+      const code = codeKey(item.id);
+      if (!code) continue;
+      const mapped = meterAreas.get(code) ?? new Set<string>();
+      mapped.add(area.area_id);
+      meterAreas.set(code, mapped);
+    }
+  }
+  return (category, meterCode) => {
+    const mapped = meterCode ? meterAreas.get(codeKey(meterCode)) : undefined;
+    return mapped ? mapped.has(areaId) : category === areaId;
+  };
+}
+
+export function isInfrastructureCircuit(target?: string, code?: string | null) {
+  const key = target ? codeKey(target) : "";
+  return Boolean(key && code && key === codeKey(code));
+}
+
+export function isInfrastructureFloor(label: string | undefined, name: string, number?: number) {
+  if (!label) return false;
+  const key = codeKey(label);
+  return key === codeKey(name) || (number != null && (key === `piso${number}` || key === `nivel${number}`));
+}
 
 const soles = new Intl.NumberFormat("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const kilowatts = new Intl.NumberFormat("es-PE", { maximumFractionDigits: 2 });

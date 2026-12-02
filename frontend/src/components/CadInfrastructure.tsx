@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Box, Droplets, Fan, Lightbulb, Plug, Snowflake } from "lucide-react";
-import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, unavailableSpend } from "@/lib/infrastructure";
+import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, isInfrastructureCircuit, isInfrastructureFloor, unavailableSpend, type InfrastructureMatcher } from "@/lib/infrastructure";
 import type { DashboardPayload, LocatedEquipment, SiteUnifilar } from "@/lib/types";
 import { SingleLineExplorer } from "./SingleLineExplorer";
 import { ExecutiveInfrastructure } from "./ExecutiveInfrastructure";
@@ -18,15 +18,21 @@ export function InfrastructureBill({ data }: { data: DashboardPayload }) {
   </div>;
 }
 
-function InventoryExplorer({ items, data, focusCircuit }: { items: LocatedEquipment[]; data: DashboardPayload; focusCircuit?: string }) {
-  const matches = focusCircuit ? items.filter(item => item.meter_code === focusCircuit) : [];
+function InventoryExplorer({ items, data, focusCircuit, focusFloorLabel, matchSystem }: {
+  items: LocatedEquipment[]; data: DashboardPayload; focusCircuit?: string; focusFloorLabel?: string; matchSystem?: InfrastructureMatcher;
+}) {
+  const matches = focusCircuit ? items.filter(item => isInfrastructureCircuit(focusCircuit, item.meter_code ?? item.circuit)) : [];
   const focus = matches.length === 1 ? matches[0] : undefined;
-  const [selectedFloor, setSelectedFloor] = useState(focus?.floor);
+  const systemItems = matchSystem ? items.filter(item => item === focus || matchSystem(item.kind, item.meter_code ?? item.circuit)) : items;
+  const counts = new Map<number, number>();
+  for (const item of systemItems) counts.set(item.floor, (counts.get(item.floor) ?? 0) + 1);
+  const referenceFloor = items.find(item => isInfrastructureFloor(focusFloorLabel, item.floor_name, item.floor))?.floor;
+  const [selectedFloor, setSelectedFloor] = useState(focus?.floor ?? referenceFloor ?? (matchSystem ? systemItems[0]?.floor : undefined));
   const [selectedId, setSelectedId] = useState(focus?.id);
   const detailRef = useRef<HTMLElement>(null);
   const floors = new Map(items.map(item => [item.floor, item.floor_name]));
   const floor = selectedFloor ?? (floors.has(0) ? 0 : floors.has(1) ? 1 : items[0]?.floor);
-  const floorItems = items.filter(item => item.floor === floor);
+  const floorItems = systemItems.filter(item => item.floor === floor);
   const active = floorItems.find(item => item.id === selectedId) ?? floorItems[0];
   const rooms = new Map<string | null, LocatedEquipment[]>();
   for (const item of floorItems) {
@@ -57,7 +63,9 @@ function InventoryExplorer({ items, data, focusCircuit }: { items: LocatedEquipm
           setSelectedFloor(Number(event.target.value));
           setSelectedId(undefined);
         }}>
-          {[...floors].sort(([a], [b]) => a - b).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          {[...floors].sort(([a], [b]) => a - b).map(([id, name]) => <option key={id} value={id}>
+            {name}{matchSystem && counts.has(id) ? ` · ${counts.get(id)}` : ""}
+          </option>)}
         </select>
       </label>}
     </div>
@@ -95,13 +103,15 @@ function InventoryExplorer({ items, data, focusCircuit }: { items: LocatedEquipm
         {active.circuit && <p>Circuito o tablero <strong>{active.circuit}</strong></p>}
       </aside>
     </div> : <p className="unifilar-notice" role="status">
-      No se encontraron equipos con un piso indicado en el dibujo. Puedes revisar qué alimenta cada salida en Distribución eléctrica.
+      {matchSystem
+        ? counts.size ? "Este piso aún no tiene equipos identificados para este sistema." : "El plano aún no identifica equipos para este sistema."
+        : "No se encontraron equipos con un piso indicado en el dibujo. Puedes revisar qué alimenta cada salida en Distribución eléctrica."}
     </p>}
   </section>;
 }
 
-export function CadInfrastructure({ topology, data, focusCircuit }: {
-  topology: SiteUnifilar; data: DashboardPayload; focusCircuit?: string;
+export function CadInfrastructure({ topology, data, focusCircuit, focusFloorLabel, matchSystem }: {
+  topology: SiteUnifilar; data: DashboardPayload; focusCircuit?: string; focusFloorLabel?: string; matchSystem?: InfrastructureMatcher;
 }) {
   const [view, setView] = useState<"floors" | "distribution">(topology.inventory?.length ? "floors" : "distribution");
   if (topology.executive) return <div className="space-y-4">
@@ -109,7 +119,8 @@ export function CadInfrastructure({ topology, data, focusCircuit }: {
     {!data.historical_metrics && <section className="evidence-panel unifilar-header" aria-label="Histórico de consumo">
       <p>El gasto por piso y tablero se calcula cuando hay lecturas para el período seleccionado.</p>
     </section>}
-    <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data} focusCircuit={focusCircuit}/>
+    <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data}
+      focusCircuit={focusCircuit} focusFloorLabel={focusFloorLabel} matchSystem={matchSystem}/>
   </div>;
   return <div className="space-y-4">
     <InfrastructureBill data={data}/>
@@ -118,7 +129,10 @@ export function CadInfrastructure({ topology, data, focusCircuit }: {
       <button type="button" aria-pressed={view === "distribution"} onClick={() => setView("distribution")}>Distribución eléctrica</button>
     </div>
     {view === "floors"
-      ? <InventoryExplorer items={topology.inventory ?? []} data={data} focusCircuit={focusCircuit}/>
-      : <SingleLineExplorer topology={topology} data={data}/>}
+      ? <InventoryExplorer items={topology.inventory ?? []} data={data} focusCircuit={focusCircuit}
+          focusFloorLabel={focusFloorLabel} matchSystem={matchSystem}/>
+      : <>{matchSystem && !topology.inventory?.length && <p className="status-note" role="status">
+          El plano aún no identifica los pisos o equipos de este sistema.
+        </p>}<SingleLineExplorer topology={topology} data={data}/></>}
   </div>;
 }

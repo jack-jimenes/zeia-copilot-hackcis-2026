@@ -22,6 +22,7 @@ import {
 import { Chart, Doughnut } from "react-chartjs-2";
 import { formatPEN } from "@/lib/api";
 import type {
+  AgentGuide,
   BusinessAreaCard,
   CircuitAnomaly30Pct,
   ForensicBreakdown,
@@ -59,16 +60,17 @@ export function BillVsUsageChart({
   selectedYm,
   onSelectMonth,
   circuitAnomalies = [],
-  focusUsageMonth,
+  usageGuide,
 }: {
   months: ForensicBreakdown[];
   selectedYm: string;
   onSelectMonth: (ym: string) => void;
   circuitAnomalies?: CircuitAnomaly30Pct[];
-  focusUsageMonth?: string;
+  usageGuide?: AgentGuide;
 }) {
-  const [preferredMetric, setLineMetric] = useState<"mwh" | "tariff">("mwh");
-  const lineMetric = focusUsageMonth ? "mwh" : preferredMetric;
+  const [selection, setMetricSelection] = useState<{ metric: "mwh" | "tariff"; guide?: AgentGuide }>({ metric: "mwh" });
+  const focusUsageMonth = usageGuide !== selection.guide ? usageGuide?.month : undefined;
+  const lineMetric = focusUsageMonth ? "mwh" : selection.metric;
   const chartRef = useRef<ChartJS<"bar" | "line", number[], string>>(null);
   const focusIndex = months.findIndex(row => row.ym === focusUsageMonth);
   useEffect(() => {
@@ -280,14 +282,14 @@ export function BillVsUsageChart({
           <button
             type="button"
             aria-pressed={lineMetric === "mwh"}
-            onClick={() => setLineMetric("mwh")}
+            onClick={() => setMetricSelection({ metric: "mwh", guide: usageGuide })}
           >
             Consumo MWh
           </button>
           <button
             type="button"
             aria-pressed={lineMetric === "tariff"}
-            onClick={() => setLineMetric("tariff")}
+            onClick={() => setMetricSelection({ metric: "tariff", guide: usageGuide })}
           >
             Tarifa HP
           </button>

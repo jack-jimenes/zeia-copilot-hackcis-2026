@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpFromLine, CircuitBoard, Droplets, Lightbulb, Maximize2, Plug, Radio, Snowflake, Zap } from "lucide-react";
-import { formatDesignPower, formatInfrastructureSpend, infrastructureSpendLabel, type buildExecutiveSpend } from "@/lib/infrastructure";
+import { formatDesignPower, formatInfrastructureSpend, infrastructureSpendLabel, type buildExecutiveSpend, type InfrastructureMatcher } from "@/lib/infrastructure";
 import type { CadConnection, CadExecutive, CadFloor } from "@/lib/types";
 import { affectedRooms, equipmentName, floorModel, loadCategory, loadLabels, loadTone, type LoadCategory } from "./cadFloorModel";
 
@@ -73,6 +73,24 @@ function traceSelection(model: FloorModel, selection: Selection | null) {
   return { lineIds, boardIds, areaIds };
 }
 
+function traceSystem(model: FloorModel, floor: CadFloor, match: InfrastructureMatcher) {
+  const areaIds = new Set(floor.areas.filter(area => match(area.categoria, area.meter_code)).map(area => area.id));
+  const boardIds = new Set(floor.tableros.filter(board => match(null, board.meter_code ?? board.codigo)).map(board => board.id));
+  const lineIds = new Set<string>();
+  const wires = new Set(model.wires.filter(wire => match(wire.category, wire.equipment?.meter_code ?? wire.line.meter_code ?? wire.line.codigo)
+    || Boolean(wire.equipment && areaIds.has(wire.equipment.id))));
+  for (const line of model.lines) {
+    if (match(line.categoria, line.meter_code ?? line.codigo)) boardIds.add(line.tablero_id);
+  }
+  for (const wire of wires) {
+    lineIds.add(wire.line.id);
+    boardIds.add(wire.line.tablero_id);
+    if (wire.destination) boardIds.add(wire.destination);
+    if (wire.equipment) areaIds.add(wire.equipment.id);
+  }
+  return { areaIds, boardIds, lineIds, wires };
+}
+
 function clipped(name: string, available: number, pixelsPerCharacter = 6) {
   const limit = Math.max(5, Math.floor(available / pixelsPerCharacter));
   return name.length <= limit ? name : `${name.slice(0, limit - 1).trimEnd()}…`;
@@ -111,7 +129,7 @@ function boardCable(source: BoardPort, target: BoardPort, junction: number) {
   ]);
 }
 
-function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, agentTarget }: {
+function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, agentTarget, systemTrace }: {
   model: FloorModel;
   costs: Costs;
   focused: Selection | null;
@@ -119,7 +137,8 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
   onPreview: (value: Selection | null) => void;
   onChoose: (value: Selection) => void;
   name: string;
-  agentTarget?: { kind: "board" | "equipment"; id: string; code: string };
+  agentTarget?: { kind: "board" | "equipment" | "line"; id: string; code: string };
+  systemTrace?: ReturnType<typeof traceSystem>;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(360);
@@ -134,7 +153,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
     return () => observer.disconnect();
   }, []);
 
-  const active = traceSelection(model, focused);
+  const active = traceSelection(model, focused) ?? systemTrace;
   const columns = width >= 340 ? 2 : 1;
   const boardColumns = width >= 300 ? 2 : 1;
   const boardWidth = (width - 38 - (boardColumns - 1) * 10) / boardColumns;
@@ -178,6 +197,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
   const visibleWires = active ? model.wires.flatMap((wire, index) =>
     active.lineIds.has(wire.line.id) && (focused?.kind !== "category" || wire.category === focused.id)
       && (focused?.kind !== "equipment" || wire.equipment?.id === focused.id)
+      && (focused || !systemTrace || systemTrace.wires.has(wire))
       ? [{ ...wire, lane: (index % 3 - 1) * 3 }] : []) : [];
 
   function interactive(value: Selection) {
@@ -228,7 +248,8 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
         const label = [line.nombre, equipment ? equipmentName(equipment) : model.boards.find(board => board.id === destination)?.code,
           cost == null ? "Pendiente de lecturas" : monthlyMoney(cost)].filter(Boolean).join(" · ");
         return <g key={`${line.id}/${equipment?.id ?? destination}`} className="cad-blueprint-wire" {...interactive({ kind: "line", id: line.id })}
-          aria-label={label} data-tone={loadTone(category)}>
+          aria-label={label} data-tone={loadTone(category)}
+          data-agent-equipment={agentTarget?.kind === "line" && line.id === agentTarget.id ? agentTarget.code : undefined}>
           <title>{label}</title>
           <path className="cad-blueprint-hit" d={d}/>
           <path className="cad-blueprint-cable" d={d}/>
@@ -270,7 +291,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
   </div>;
 }
 
-export function CadFloorPlan({ document, floor, costs, technical, initialBoardId, initialLineId, initialEquipmentId, focusCircuit, onOpenZoom, referenceRate, onReferenceRate }: {
+export function CadFloorPlan({ document, floor, costs, technical, initialBoardId, initialLineId, initialEquipmentId, focusCircuit, matchSystem, onOpenZoom, referenceRate, onReferenceRate }: {
   document: CadExecutive;
   floor: CadFloor;
   costs: Costs;
@@ -279,11 +300,13 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
   initialLineId?: string;
   initialEquipmentId?: string;
   focusCircuit?: string;
+  matchSystem?: InfrastructureMatcher;
   onOpenZoom: () => void;
   referenceRate: number;
   onReferenceRate: (rate: number) => void;
 }) {
   const model = useMemo(() => floorModel(document, floor), [document, floor]);
+  const systemTrace = matchSystem ? traceSystem(model, floor, matchSystem) : undefined;
   const [selected, setSelected] = useState<Selection | null>(() => initialLineId ? { kind: "line", id: initialLineId }
     : initialBoardId ? { kind: "board", id: initialBoardId }
     : initialEquipmentId ? { kind: "equipment", id: initialEquipmentId } : null);
@@ -342,9 +365,10 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
     {model.boards.length || model.rooms.length ? <div className="cad-floor-plan-grid">
       <figure>
         <figcaption>Plano esquemático del piso <small>Explora un tablero o equipo para ver sus conexiones.</small></figcaption>
-        <Diagram model={model} costs={costs} focused={preview ?? selected} selected={selected} onPreview={setPreview}
+        <Diagram model={model} costs={costs} focused={preview ?? selected} selected={selected} onPreview={setPreview} systemTrace={systemTrace}
           agentTarget={focusCircuit && initialEquipmentId ? { kind: "equipment", id: initialEquipmentId, code: focusCircuit }
-            : focusCircuit && initialBoardId ? { kind: "board", id: initialBoardId, code: focusCircuit } : undefined}
+            : focusCircuit && initialBoardId ? { kind: "board", id: initialBoardId, code: focusCircuit }
+              : focusCircuit && initialLineId ? { kind: "line", id: initialLineId, code: focusCircuit } : undefined}
           onChoose={value => select(value, value.kind === "line" || value.kind === "equipment")} name={floor.nombre}/>
       </figure>
       <aside className="cad-blueprint-legend" aria-label="Leyenda interactiva">

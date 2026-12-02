@@ -35,6 +35,7 @@ import { BusinessCaseModal } from "@/components/BusinessCaseModal";
 import { DEMO_TOUR_PENDING_KEY, startAgentTour, startZeiaTour } from "@/components/GuidedTour";
 import { ManagerAuthGate } from "@/components/ManagerAuthGate";
 import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
+import type { InfrastructureTarget } from "@/lib/infrastructure";
 
 const tc = 3.75;
 const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -145,7 +146,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
 
   // Navegación ejecutiva
   const [activeView, setActiveView] = useState<"overview" | "infrastructure">("overview");
-  const [selectedAreaId, setSelectedAreaId] = useState("iluminacion");
+  const [inspection, setInspection] = useState<InfrastructureTarget>();
   const [extra, setExtra] = useState<"portfolio" | "simulator" | null>(null);
 
   // Simulador multi-sede
@@ -195,7 +196,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
     return startAgentTour(agentGuide, () => setAgentGuide(current => current === agentGuide ? null : current), next ? () => {
       setAgentGuide({ ...agentGuide, kind: next, targets: following });
       setActiveView(next === "equipment" || next === "infrastructure" ? "infrastructure" : "overview");
-      if (next === "equipment") setFocusedEquipment(agentGuide.circuit);
+      setFocusedEquipment(next === "equipment" ? agentGuide.circuit : undefined);
     } : undefined);
   }, [agentGuide, dashboardReady, activeReportMonth]);
 
@@ -424,9 +425,10 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
     return <main><ZeiaLoading title="Cargando la consola ejecutiva…" layout="screen"/></main>;
   }
 
-  function inspect(area: string) {
-    setSelectedAreaId(area);
+  function inspect(areaId: string, location?: Omit<InfrastructureTarget, "areaId">) {
+    setInspection({ areaId, ...location });
     setFocusedEquipment(undefined);
+    setAgentGuide(null);
     setExtra(null);
     setActiveView("infrastructure");
     window.scrollTo({ top: 0 });
@@ -434,6 +436,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
 
   function showAgentGuide(guide: AgentGuide) {
     setExtra(null);
+    setInspection(undefined);
     const destinations = [...new Set(guide.targets?.length ? guide.targets : [guide.kind])];
     if (guide.change_period !== false && guide.month !== dashboard?.selected_month) {
       setSelectedMonth(guide.month);
@@ -441,7 +444,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
     }
     const [kind, ...targets] = destinations;
     if (kind !== "period") setActiveView(kind === "equipment" || kind === "infrastructure" ? "infrastructure" : "overview");
-    if (kind === "equipment") setFocusedEquipment(guide.circuit);
+    setFocusedEquipment(kind === "equipment" ? guide.circuit : undefined);
     setAgentGuide({ ...guide, kind, targets });
   }
   function changeContext(nextSite: string, month: string | undefined) {
@@ -451,6 +454,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
     setContextRevision(value => value + 1);
     setAgentGuide(null);
     setFocusedEquipment(undefined);
+    setInspection(undefined);
     setAgentDrawerOpen(false);
     setUnifilarOpen(false);
     setBusinessCaseOpen(false);
@@ -508,7 +512,9 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         {!dashboard.empty_state && <div className="header-navigation">
           <nav aria-label="Navegación principal">
             <button type="button" aria-current={activeView === "overview" ? "page" : undefined} onClick={() => {setActiveView("overview"); setExtra(null)}}>Gasto y oportunidades</button>
-            <button type="button" data-tour="nav-infrastructure" aria-current={activeView === "infrastructure" ? "page" : undefined} onClick={() => {setActiveView("infrastructure"); setExtra(null)}}>Infraestructura</button>
+            <button type="button" data-tour="nav-infrastructure" aria-current={activeView === "infrastructure" ? "page" : undefined} onClick={() => {
+              setInspection(undefined); setFocusedEquipment(undefined); setAgentGuide(null); setActiveView("infrastructure"); setExtra(null);
+            }}>Infraestructura</button>
           </nav>
         </div>}
         <HeaderMenu kind="profile" label={<span className="manager-identity"><strong>{user.name}</strong><small>{user.company}</small></span>}>
@@ -581,9 +587,10 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         {voiceLoading ? <ZeiaLoading layout="inline" title="Preparando el resumen de voz…"/> :
           (voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
           {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}
-            focusUsageMonth={agentGuide?.kind === "consumption" ? agentGuide.month : undefined}/>}
-          {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId}
-            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry} focusCircuit={focusedEquipment}/>}
+            usageGuide={agentGuide?.kind === "consumption" ? agentGuide : undefined}/>}
+          {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={inspection?.areaId}
+            onArea={areaId => setInspection(areaId ? { areaId } : undefined)} focusFloorLabel={inspection?.floorLabel}
+            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry} focusCircuit={focusedEquipment ?? inspection?.circuitId}/>}
           {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
           {extra === "portfolio" && <PortfolioView portfolio={portfolio?.data ?? null} error={portfolio?.error}
             onRetry={() => setPortfolioAttempt(value => value + 1)}

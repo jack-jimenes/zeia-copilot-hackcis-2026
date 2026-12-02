@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChevronRight, FileText, Network } from "lucide-react";
 import { fetchFloorPlanBlobUrl, fetchSiteCircuits, formatPEN } from "@/lib/api";
-import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, liveEnergyRate, unavailableSpend } from "@/lib/infrastructure";
+import { billedEnergyRate, estimatedSpend, formatInfrastructureSpend, isInfrastructureCircuit, isInfrastructureFloor, liveEnergyRate, matchInfrastructureSystem, unavailableSpend, type InfrastructureMatcher } from "@/lib/infrastructure";
 import { areaTitles, number } from "./EnergyReport";
 import { CadInfrastructure, InfrastructureBill } from "./CadInfrastructure";
 import { BuildingCutaway } from "./BuildingCutaway";
@@ -28,16 +28,31 @@ function Consumption({ metrics, rate }: { metrics?: HistoryMetrics | null; rate:
   </dl>;
 }
 
-function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog, focusCircuit }: Omit<ExplorerProps, "onArea"> & {
+function FloorExplorer({ data, matchSystem, onPlan, catalogRevision, catalog, focusCircuit, focusFloorLabel }: Omit<ExplorerProps, "onArea"> & {
   catalog: SiteCatalog;
+  matchSystem?: InfrastructureMatcher;
 }) {
-  const focus = catalog.circuits.find(item => item.normalized_code === focusCircuit);
-  const [selectedFloor, setSelectedFloor] = useState(focus?.floor_number ?? data.floors[0].floor_number);
+  const focus = catalog.circuits.find(item => isInfrastructureCircuit(focusCircuit, item.normalized_code));
+  const matchingCircuits = matchSystem
+    ? catalog.circuits.filter(item => item === focus || matchSystem(item.area_id || item.equipment_type, item.normalized_code))
+    : catalog.circuits;
+  const counts = new Map<number, number>();
+  for (const circuit of matchingCircuits) counts.set(circuit.floor_number, (counts.get(circuit.floor_number) ?? 0) + 1);
+  const firstFloor = data.floors.find(item => isInfrastructureFloor(focusFloorLabel, item.label, item.floor_number))
+    ?? (matchSystem ? data.floors.find(item => counts.has(item.floor_number)) : undefined) ?? data.floors[0];
+  const [selectedFloor, setSelectedFloor] = useState(focus?.floor_number ?? firstFloor.floor_number);
   const floor = data.floors.find(item => item.floor_number === selectedFloor) ?? data.floors[0];
   const [selection, setSelection] = useState(focus?.normalized_code);
   const [image, setImage] = useState<{ floor: number; revision: number; source: string | null }>();
   const [zoomOpen, setZoomOpen] = useState(false);
+  const equipmentPanel = useRef<HTMLElement>(null);
   const { floor_number: floorNumber, image_url: floorImage } = floor;
+
+  useEffect(() => {
+    if (!focusFloorLabel) return;
+    const frame = requestAnimationFrame(() => equipmentPanel.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focusFloorLabel]);
 
   useEffect(() => {
     if (!floorImage) return;
@@ -59,9 +74,8 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog, focusCi
     };
   }, [data.site_id, floorNumber, floorImage, catalogRevision]);
 
-  const circuits = catalog.circuits.filter(item => item.floor_number === floorNumber);
-  const selected = circuits.find(item => item.normalized_code === selection) ??
-    circuits.find(item => item.area_id === areaId) ?? circuits[0];
+  const circuits = matchingCircuits.filter(item => item.floor_number === floorNumber);
+  const selected = circuits.find(item => item.normalized_code === selection) ?? circuits[0];
   const usage = selected ? data.historical_circuit_metrics?.[selected.normalized_code] : undefined;
   const liveCircuit = selected ? floor.live?.readings.find(item => item.normalized_code === selected.normalized_code) : undefined;
   const displayedImage = image?.floor === floorNumber && image.revision === catalogRevision ? image : undefined;
@@ -116,7 +130,7 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog, focusCi
             setSelection(undefined);
             setImage(undefined);
           }}>
-          {item.label}
+          {item.label}{matchSystem && counts.has(item.floor_number) ? ` · ${counts.get(item.floor_number)}` : ""}
         </button>)}
       </div>
       {data.plan_asset_url && <button type="button" className="simple-link" onClick={onPlan}><FileText size={16}/>Ver plano original</button>}
@@ -139,13 +153,15 @@ function FloorExplorer({ data, areaId, onPlan, catalogRevision, catalog, focusCi
         <Consumption metrics={floor.metrics} rate={rate}/>
         </>}
       </section>
-      <section className="evidence-panel">
-        <h2>Equipos del piso</h2>
-        {circuits.length === 0 ? <p>{data.plan_asset_url
+      <section className="evidence-panel" tabIndex={-1} ref={equipmentPanel} aria-labelledby="floor-equipment-title">
+        <h2 id="floor-equipment-title">Equipos del piso</h2>
+        {circuits.length === 0 ? <p role="status">{matchSystem
+            ? counts.size ? "Este piso aún no tiene equipos identificados para este sistema." : "La sede aún no tiene equipos identificados para este sistema."
+            : data.plan_asset_url
             ? "No se detectaron equipos para este piso. Usa una copia con rótulos legibles o el unifilar DWG/DXF."
             : "Esta sede aún no tiene equipos identificados para este piso."}</p> :
           <div className="system-list">{circuits.map(item => <button key={item.normalized_code} type="button"
-            data-agent-equipment={item.normalized_code}
+            data-agent-equipment={item === focus ? focusCircuit : item.normalized_code}
             aria-pressed={selected?.normalized_code === item.normalized_code} onClick={() => setSelection(item.normalized_code)}>
             <span>{item.friendly_name}<small>{equipmentLabels[item.equipment_type] ?? "Equipo de la sede"}</small></span>
             <ChevronRight size={16} aria-hidden="true"/>
@@ -181,15 +197,23 @@ function FloorSection({ floors, selected, onSelect }: {
 }
 
 type ExplorerProps = {
-  data: DashboardPayload; areaId: string; onArea: (id: string) => void; onPlan: () => void;
+  data: DashboardPayload; areaId?: string; onArea: (id?: string) => void; onPlan: () => void;
   catalogRevision: number;
   focusCircuit?: string;
+  focusFloorLabel?: string;
 };
 
 export function BuildingExplorer(props: ExplorerProps) {
   const expectsCad = props.data.plan_type === "application/acad" || props.data.plan_type === "application/dxf"
     || Boolean(props.data.plan_asset_url && props.data.floors?.some(floor => floor.label === "Unifilar de la sede"));
-  return <div data-tour="agent-infrastructure">{expectsCad || props.data.floors?.length
+  const areaName = props.data.business_areas.find(area => area.area_id === props.areaId)?.name
+    ?? (props.areaId && areaTitles[props.areaId]);
+  return <div data-tour="agent-infrastructure">
+    {areaName && <div className="explorer-controls mb-4" role="group" aria-label="Filtro de infraestructura">
+      <strong>Sistema: {areaName}</strong>
+      <button type="button" className="approval-button" onClick={() => props.onArea(undefined)}>Quitar filtro</button>
+    </div>}
+    {expectsCad || props.data.floors?.length
     ? <CatalogExplorer key={props.data.site_id} {...props} expectsCad={expectsCad}/>
     : <LegacyBuildingExplorer key={`${props.data.site_id}/${props.data.selected_month}/${props.areaId}`} {...props}/>}</div>;
 }
@@ -212,25 +236,28 @@ function CatalogExplorer({ data, catalogRevision, expectsCad, ...props }: Explor
   if (!current) return <ZeiaLoading title={expectsCad ? "Cargando el plano de la sede…" : "Cargando la infraestructura…"}
     detail={expectsCad ? "La primera lectura de un plano CAD puede tardar unos segundos." : undefined}/>;
   const catalog = current.catalog;
-  if (catalog?.unifilar) return <CadInfrastructure key={props.focusCircuit} topology={catalog.unifilar} data={data} focusCircuit={props.focusCircuit}/>;
+  const focusKey = JSON.stringify([props.areaId, props.focusCircuit, props.focusFloorLabel]);
+  const matchSystem = props.areaId ? matchInfrastructureSystem(props.areaId, data.business_areas) : undefined;
+  if (catalog?.unifilar) return <CadInfrastructure key={focusKey} topology={catalog.unifilar} data={data}
+    focusCircuit={props.focusCircuit} focusFloorLabel={props.focusFloorLabel} matchSystem={matchSystem}/>;
   if (!catalog || expectsCad) return <section className="evidence-panel">
     <h2>Infraestructura</h2>
     <p role="alert">{current.failed ? "No pudimos cargar la infraestructura de esta sede." : "El catálogo todavía no incluye el plano de esta sede."}</p>
     <button type="button" className="approval-button mt-3" onClick={() => setAttempt(value => value + 1)}>Reintentar</button>
   </section>;
 
-  return <FloorExplorer key={props.focusCircuit} {...props} data={data} catalogRevision={catalogRevision} catalog={catalog}/>;
+  return <FloorExplorer key={focusKey} {...props} data={data} catalogRevision={catalogRevision} catalog={catalog} matchSystem={matchSystem}/>;
 }
 
-function LegacyBuildingExplorer({ data, areaId, onArea, onPlan }: ExplorerProps) {
-  const area = data.business_areas.find(a => a.area_id === areaId) ?? data.business_areas[0];
+function LegacyBuildingExplorer({ data, areaId, onArea, onPlan, focusCircuit }: ExplorerProps) {
+  const area = data.business_areas.find(a => a.area_id === (areaId ?? "iluminacion")) ?? data.business_areas[0];
   const [selection, setSelection] = useState<string>();
   const lighting = area?.area_id === "iluminacion";
   const audited = data.floor_comparison.length > 0 || data.pareto_circuits.length > 0;
   const ownMonth = audited && (!data.telemetry_month || data.telemetry_month === data.selected_month);
   const floors = data.floor_comparison;
-  const floor = floors.find(f => f.circuit_id === selection) ?? [...floors].sort((a,b) => b.est_night_pen - a.est_night_pen)[0];
-  const equipment = area?.equipment_list.find(e => e.id === selection) ?? area?.equipment_list[0];
+  const floor = floors.find(f => f.circuit_id === (selection ?? focusCircuit)) ?? [...floors].sort((a,b) => b.est_night_pen - a.est_night_pen)[0];
+  const equipment = area?.equipment_list.find(e => e.id === (selection ?? focusCircuit)) ?? area?.equipment_list[0];
   const circuitId = lighting ? floor?.circuit_id : equipment?.id;
   const circuit = data.pareto_circuits.find(c => c.circuit_id === circuitId);
   const profile = circuitId ? data.circuit_profiles?.[circuitId] : undefined;
@@ -242,6 +269,7 @@ function LegacyBuildingExplorer({ data, areaId, onArea, onPlan }: ExplorerProps)
     <Network/>
     <h2>Infraestructura de la sede</h2>
     <p>Distribución estimada a partir del recibo. El gasto por equipo y piso se puede verificar con mediciones propias.</p>
+    {areaId && <p role="status">La sede aún no tiene equipos identificados para este sistema.</p>}
     {data.plan_asset_url && <button type="button" className="simple-link mt-3" onClick={onPlan}>Abrir plano de la sede</button>}
     <ul className="mt-5 grid gap-2 text-sm">
       {data.business_areas.map(item => <li key={item.area_id} className="flex justify-between gap-4"><span>{item.name}</span><strong>{formatPEN(item.cost_pen)}</strong></li>)}

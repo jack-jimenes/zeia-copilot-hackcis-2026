@@ -15,7 +15,9 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { formatPEN, postToggleAction } from "@/lib/api";
+import type { InfrastructureTarget } from "@/lib/infrastructure";
 import type {
+  AgentGuide,
   BusinessAreaCard,
   DashboardPayload,
   HourlyPoint,
@@ -175,13 +177,13 @@ export function EnergyReport({
   onInspect,
   onMonth,
   onApproval,
-  focusUsageMonth,
+  usageGuide,
 }: {
   data: DashboardPayload;
-  onInspect: (area: string) => void;
+  onInspect: (area: string, location?: Omit<InfrastructureTarget, "areaId">) => void;
   onMonth: (month: string) => void;
   onApproval: (siteId: string, actionId: string, approved: boolean) => void;
-  focusUsageMonth?: string;
+  usageGuide?: AgentGuide;
 }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState("");
@@ -402,7 +404,7 @@ export function EnergyReport({
           </article>
         </section>
         <section className="exec-panel agent-evidence" data-tour="bill-panel" aria-label="Historial de facturación">
-          <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} focusUsageMonth={focusUsageMonth}/>
+          <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} usageGuide={usageGuide}/>
         </section>
       </>
     );
@@ -559,7 +561,7 @@ export function EnergyReport({
             selectedYm={current.ym}
             onSelectMonth={onMonth}
             circuitAnomalies={data.circuit_anomalies_30pct}
-            focusUsageMonth={focusUsageMonth}
+            usageGuide={usageGuide}
           />
         </div>
 
@@ -999,6 +1001,7 @@ export function EnergyReport({
             const action = getAreaMeta(item);
             const Icon = action.icon;
             const areaCard = areaById.get(item.area_id);
+            const mapFloor = item.area_id === "iluminacion" && measured ? highestFloor : undefined;
             const isExpanded = Boolean(expandedIds[item.action_id]);
             const annualSavings =
               item.annual_savings_pen > 0
@@ -1006,8 +1009,8 @@ export function EnergyReport({
                 : item.monthly_savings_pen * 12;
 
             const summaryLine =
-              item.area_id === "iluminacion" && measured && highestFloor
-                ? `${highestFloor.floor_label} concentra ${formatPEN(highestFloor.est_night_pen)}/mes de madrugada.`
+              mapFloor
+                ? `${mapFloor.floor_label} concentra ${formatPEN(mapFloor.est_night_pen)}/mes de madrugada.`
                 : action.detail;
 
             const detectedPattern =
@@ -1067,13 +1070,16 @@ export function EnergyReport({
                       )}
                     </button>
 
-                    <button
+                    {item.area_id !== "no_medido" && (mapFloor || areaCard) ? <button
                       className="op-arrow"
                       type="button"
-                      onClick={() => onInspect(item.area_id)}
+                      onClick={() => onInspect(item.area_id, mapFloor && {
+                        circuitId: mapFloor.circuit_id,
+                        floorLabel: mapFloor.floor_label,
+                      })}
                     >
                       Ver en mapa <ArrowUpRight size={15} aria-hidden="true" />
-                    </button>
+                    </button> : <small>Ubicación pendiente</small>}
 
                     <button
                       className="approval-button"

@@ -1,7 +1,7 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { assignCadElement, fetchProtectedAsset } from "@/lib/api";
-import { buildExecutiveSpend, DEFAULT_EXECUTIVE_RATE, formatInfrastructureSpend } from "@/lib/infrastructure";
+import { buildExecutiveSpend, DEFAULT_EXECUTIVE_RATE, formatInfrastructureSpend, isInfrastructureCircuit, isInfrastructureFloor, type InfrastructureMatcher } from "@/lib/infrastructure";
 import type { CadBoard, CadCategory, CadExecutive, DashboardPayload, SiteUnifilar } from "@/lib/types";
 import { CadFloorPlan } from "./CadFloorPlan";
 import { FloorElevation } from "./FloorElevation";
@@ -129,15 +129,25 @@ function ReviewQueue({
   </section>;
 }
 
-export function ExecutiveInfrastructure({ topology, data, focusCircuit }: {
+export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFloorLabel, matchSystem }: {
   topology: SiteUnifilar & { executive: CadExecutive }; data: DashboardPayload; focusCircuit?: string;
+  focusFloorLabel?: string; matchSystem?: InfrastructureMatcher;
 }) {
-  const areas = focusCircuit ? topology.executive.pisos.flatMap(level =>
-    level.areas.filter(area => area.meter_code === focusCircuit).map(area => ({ floor: level.id, area: area.id }))) : [];
-  const boards = focusCircuit && !areas.length ? topology.executive.pisos.flatMap(level =>
-    level.tableros.filter(board => board.meter_code === focusCircuit).map(board => ({ floor: level.id, id: board.id }))) : [];
+  const referenceFloor = topology.executive.pisos.find(level => {
+    const levelNumber = level.id.match(/^nivel:(-?\d+)$/)?.[1];
+    return isInfrastructureFloor(focusFloorLabel, level.nombre, levelNumber === undefined ? undefined : Number(levelNumber));
+  });
+  const levels = referenceFloor ? [referenceFloor] : topology.executive.pisos;
+  const areas = focusCircuit ? levels.flatMap(level =>
+    level.areas.filter(area => isInfrastructureCircuit(focusCircuit, area.meter_code)).map(area => ({ floor: level.id, area: area.id }))) : [];
+  const boards = focusCircuit && !areas.length ? levels.flatMap(level =>
+    level.tableros.filter(board => isInfrastructureCircuit(focusCircuit, board.meter_code ?? board.codigo)).map(board => ({ floor: level.id, id: board.id }))) : [];
+  const lines = focusCircuit && !areas.length && !boards.length ? levels.flatMap(level =>
+    topology.executive.conexiones_identificadas.filter(line => line.categoria !== "reserva" && isInfrastructureCircuit(focusCircuit, line.meter_code ?? line.codigo) && line.pisos_ids.includes(level.id))
+      .map(line => ({ floor: level.id, id: line.id }))) : [];
   const areaFocus = areas.length === 1 ? areas[0] : undefined;
   const boardFocus = boards.length === 1 ? boards[0] : undefined;
+  const lineFocus = lines.length === 1 ? lines[0] : undefined;
   const [view, setView] = useState<"floor" | "distribution" | "review">("floor");
   const [technical, setTechnical] = useState(false);
   const [edited, setEdited] = useState<CadExecutive>();
@@ -145,25 +155,38 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit }: {
   const [downloading, setDownloading] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [referenceRate, setReferenceRate] = useState(DEFAULT_EXECUTIVE_RATE);
-  const [selectedLevelId, setSelectedLevelId] = useState(areaFocus?.floor ?? boardFocus?.floor);
+  const [selectedLevelId, setSelectedLevelId] = useState(areaFocus?.floor ?? boardFocus?.floor ?? lineFocus?.floor ?? referenceFloor?.id);
   const [selectedBoardId, setSelectedBoardId] = useState(boardFocus?.id);
   const [selectedEquipmentId, setSelectedEquipmentId] = useState(areaFocus?.area);
-  const [selectedCircuitId, setSelectedCircuitId] = useState<string>();
+  const [selectedCircuitId, setSelectedCircuitId] = useState(lineFocus?.id);
   const [focusedPendingId, setFocusedPendingId] = useState<string | null>(null);
   const detailStart = useRef<HTMLDivElement>(null);
   const pickerId = useId();
   const detailId = useId();
   const document = edited ?? topology.executive;
+  const matchingFloors = matchSystem ? document.pisos.filter(level =>
+    level.areas.some(area => matchSystem(area.categoria, area.meter_code))
+    || level.tableros.some(board => matchSystem(null, board.meter_code ?? board.codigo))
+    || document.conexiones_identificadas.some(line => line.categoria !== "reserva" && line.pisos_ids.includes(level.id)
+      && matchSystem(line.categoria, line.meter_code ?? line.codigo))) : [];
   const audit = document.metricas_auditoria;
   const rack = useMemo(() => buildRackFromCad(document, data), [document, data]);
   const costs = useMemo(() => buildExecutiveSpend(document, data, referenceRate), [document, data, referenceRate]);
   const floor = document.pisos.find(level => level.id === selectedLevelId)
+    ?? matchingFloors.find(level => level.id !== "sin-piso")
+    ?? matchingFloors[0]
     ?? document.pisos.find(level => level.id === "nivel:1" && level.areas.length > 0)
     ?? document.pisos.find(level => level.areas.length > 0)
     ?? document.pisos.find(level => level.id === "nivel:1")
     ?? document.pisos[0];
   const quality = data.historical_power_quality;
   const hasRisk = quality && (quality.voltage_intervals_above_reference > 0 || (quality.current_intervals_above_reference ?? 0) > 0);
+
+  useEffect(() => {
+    if (!focusFloorLabel) return;
+    const frame = requestAnimationFrame(() => detailStart.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focusFloorLabel]);
 
   function openFloor(id: string, board?: string | null, line?: string | null) {
     setView("floor");
@@ -174,6 +197,9 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit }: {
   }
 
   return <div className="space-y-4">
+    {matchSystem && !matchingFloors.length && <p className="status-note" role="status">
+      El plano aún no identifica equipos o circuitos para este sistema.
+    </p>}
     <section className="evidence-panel cad-audit" aria-labelledby="cad-audit-title">
       <div className="unifilar-header">
         <div><h2 id="cad-audit-title">{document.resumen_gerencial.titulo}</h2></div>
@@ -248,6 +274,9 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit }: {
       {floor ? <div className="cad-floor-workspace">
         <section className="evidence-panel cad-floor-selector" aria-labelledby={pickerId}>
           <h3 id={pickerId}>Selecciona un piso</h3>
+          {!!matchingFloors.length && <p role="status">
+            Pisos con coincidencias: {matchingFloors.map(level => level.nombre).join(", ")}.
+          </p>}
           <FloorElevation labelledBy={pickerId} controls={detailId} selected={floor.id}
             onSelect={id => {
               openFloor(id);
@@ -264,9 +293,13 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit }: {
         <div id={detailId} className="cad-floor-selected" role="region" aria-label={`Detalle de ${floor.nombre}`}
           tabIndex={-1} ref={detailStart}>
           <span className="sr-only" role="status">{floor.nombre}</span>
+          {!!matchingFloors.length && !matchingFloors.includes(floor) && <p className="status-note" role="status">
+            Este piso aún no tiene equipos o circuitos identificados para este sistema.
+          </p>}
           <CadFloorPlan key={`${floor.id}/${selectedBoardId ?? ""}/${selectedCircuitId ?? ""}/${selectedEquipmentId ?? ""}`} document={document} floor={floor}
             costs={costs} technical={technical} initialBoardId={selectedBoardId} initialLineId={selectedCircuitId}
-            initialEquipmentId={selectedEquipmentId} focusCircuit={areaFocus || boardFocus ? focusCircuit : undefined}
+            initialEquipmentId={selectedEquipmentId} focusCircuit={areaFocus || boardFocus || lineFocus ? focusCircuit : undefined}
+            matchSystem={matchingFloors.includes(floor) ? matchSystem : undefined}
             referenceRate={referenceRate} onReferenceRate={setReferenceRate}
             onOpenZoom={() => setZoomOpen(true)}/>
         </div>
