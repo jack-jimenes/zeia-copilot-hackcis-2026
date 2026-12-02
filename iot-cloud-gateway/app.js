@@ -44,7 +44,7 @@ if (!apiOrigin) {
       const demoAdmin = localDemo ? await localDemo : null;
       const useLocalDemo = Boolean(demoAdmin?.email && demoAdmin?.password);
       const saved = !useLocalDemo && "PasswordCredential" in window && navigator.credentials
-        ? await navigator.credentials.get({ password: true, mediation: "required" }).catch(() => null)
+        ? await navigator.credentials.get({ password: true, mediation: "silent" }).catch(() => null)
         : null;
       if (busy || $("access").hidden) return;
       const { email, password } = $("login").elements;
@@ -59,7 +59,6 @@ if (!apiOrigin) {
         show("login-error");
         $("login-submit").focus();
       } else {
-        show("login-error", "Selecciona una cuenta guardada en el navegador o ingresa tus credenciales.");
         (email.value ? password : email).focus();
       }
     } finally {
