@@ -88,7 +88,7 @@ body:has(#console:not([hidden])) main{max-width:76rem;padding-inline:clamp(1rem,
 .dialog-actions{display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
 .context-empty{margin-block:1.35rem;padding:1rem;border:1px dashed #9fb8a9;border-radius:.75rem}
 .site-record{margin-top:1.25rem;border:1px solid #b9cfc0;border-radius:1.25rem;background:#fff;overflow:hidden}
-.record-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.65rem;background:#e9f1e9;padding:1.25rem 1.45rem;border-bottom:1px solid #cbdccf}
+.record-heading{background:#e9f1e9;padding:1.25rem 1.45rem;border-bottom:1px solid #cbdccf}
 .record-heading h2{font-size:1.45rem;line-height:1.2;overflow-wrap:anywhere}
 .record-heading p{margin:.35rem 0 0}
 .record-base,.record-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}

@@ -203,8 +203,6 @@ function renderDocuments({ plan_extension: extension, history_months: months, in
   $("history-summary").hidden = !months.length;
   $("history-state").textContent = monthList(months);
   const expected = [...new Set([...months, ...invoices])].sort();
-  $("invoice-count").textContent = expected.length ? `${invoices.length} de ${expected.length} recibos cargados` : "Sin recibos";
-  $("invoice-count").dataset.state = invoices.length === expected.length ? "ready" : "pending";
   const list = $("invoice-list");
   list.replaceChildren(...expected.map(month => {
     const row = document.createElement("li");
