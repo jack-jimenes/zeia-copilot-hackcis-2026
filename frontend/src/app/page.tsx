@@ -17,6 +17,7 @@ import {
   subscribeToAuth,
 } from "@/lib/api";
 import type {
+  AgentGuide,
   DashboardPayload,
   IotStatus,
   ManagerUser,
@@ -31,7 +32,7 @@ import { LinearAgentDrawer } from "@/components/LinearAgentDrawer";
 import { PdfUploadModal, type UploadTab } from "@/components/PdfUploadModal";
 import { UnifilarModal } from "@/components/UnifilarModal";
 import { BusinessCaseModal } from "@/components/BusinessCaseModal";
-import { startZeiaTour } from "@/components/GuidedTour";
+import { startAgentTour, startZeiaTour } from "@/components/GuidedTour";
 import { ManagerAuthGate } from "@/components/ManagerAuthGate";
 import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
 
@@ -155,6 +156,8 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
 
   // Copiloto Linear Drawer
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
+  const [agentGuide, setAgentGuide] = useState<AgentGuide | null>(null);
+  const [focusedEquipment, setFocusedEquipment] = useState<string>();
 
   // Voz & Modales
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -185,6 +188,16 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
   const version = useRef("");
 
   useEffect(() => { version.current = liveVersion(dashboard?.iot_status); }, [dashboard?.iot_status]);
+
+  useEffect(() => {
+    if (!agentGuide || !dashboardReady || (agentGuide.change_period !== false && activeReportMonth !== agentGuide.month)) return;
+    const [next, ...following] = agentGuide.targets ?? [];
+    return startAgentTour(agentGuide, () => setAgentGuide(current => current === agentGuide ? null : current), next ? () => {
+      setAgentGuide({ ...agentGuide, kind: next, targets: following });
+      setActiveView(next === "equipment" || next === "infrastructure" ? "infrastructure" : "overview");
+      if (next === "equipment") setFocusedEquipment(agentGuide.circuit);
+    } : undefined);
+  }, [agentGuide, dashboardReady, activeReportMonth]);
 
   useEffect(() => {
     if (!dashboardReady) return;
@@ -411,15 +424,31 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
 
   function inspect(area: string) {
     setSelectedAreaId(area);
+    setFocusedEquipment(undefined);
     setExtra(null);
     setActiveView("infrastructure");
     window.scrollTo({ top: 0 });
+  }
+
+  function showAgentGuide(guide: AgentGuide) {
+    setExtra(null);
+    const destinations = [...new Set(guide.targets?.length ? guide.targets : [guide.kind])];
+    if (guide.change_period !== false && guide.month !== dashboard?.selected_month) {
+      setSelectedMonth(guide.month);
+      if (destinations[0] !== "period") destinations.unshift("period");
+    }
+    const [kind, ...targets] = destinations;
+    if (kind !== "period") setActiveView(kind === "equipment" || kind === "infrastructure" ? "infrastructure" : "overview");
+    if (kind === "equipment") setFocusedEquipment(guide.circuit);
+    setAgentGuide({ ...guide, kind, targets });
   }
   function changeContext(nextSite: string, month: string | undefined) {
     if (nextSite === dashboard?.site_id && (month === undefined || month === dashboard.selected_month)) return;
     setSiteId(nextSite);
     setSelectedMonth(month);
     setContextRevision(value => value + 1);
+    setAgentGuide(null);
+    setFocusedEquipment(undefined);
     setAgentDrawerOpen(false);
     setUnifilarOpen(false);
     setBusinessCaseOpen(false);
@@ -502,7 +531,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
           <div className="section-heading">
             <h1>{activeView === "overview" ? "Gasto y oportunidades" : "Infraestructura"}</h1>
             <span className="connection-badge" data-live={Boolean(status?.is_live)} role="status" title={monitorLabel(status)}>
-              <span aria-hidden="true"/>{status?.is_live ? "En vivo" : "Esperando medidores"}
+              <span aria-hidden="true"/>{status?.source === "historical_replay" ? "Reproducción histórica" : status?.is_live ? "En vivo" : "Esperando medidores"}
             </span>
           </div>
           <div className="context-actions" role="group" aria-label="Filtros y herramientas">
@@ -518,16 +547,15 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
               </select>
               <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
             </label>
-            <label className="context-control">
+            <label className="context-control" data-tour="report-period">
               <CalendarDays size={16} aria-hidden="true"/><span className="sr-only">Mes</span>
-              <select value={dashboard.selected_month} onChange={event => changeContext(dashboard.site_id, event.target.value)}>
+              <select aria-label="Período" value={dashboard.selected_month} onChange={event => changeContext(dashboard.site_id, event.target.value)}>
                 {dashboard.active_months.map(month => <option key={month.ym} value={month.ym}>{month.label}</option>)}
               </select>
               <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
             </label>
             <button type="button" className="simulate-button" data-tour="simulate-savings" onClick={openSimulator}>Simular ahorro</button>
             <HeaderMenu kind="tools" label="Herramientas">
-              <button type="button" onClick={() => {setUploadTab("monthly"); setUploadOpen(true)}}>Cargar recibo eléctrico</button>
               <button type="button" onClick={() => startZeiaTour()}>Guía rápida</button>
             </HeaderMenu>
           </div>
@@ -550,9 +578,10 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         </ul>}
         {voiceLoading ? <ZeiaLoading layout="inline" title="Preparando el resumen de voz…"/> :
           (voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
-          {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}/>}
+          {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}
+            focusUsageMonth={agentGuide?.kind === "consumption" ? agentGuide.month : undefined}/>}
           {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={selectedAreaId} onArea={setSelectedAreaId}
-            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry}/>}
+            onPlan={() => setUnifilarOpen(true)} catalogRevision={retry} focusCircuit={focusedEquipment}/>}
           {extra && <button className="simple-link back-link" onClick={() => setExtra(null)}>Volver al resumen</button>}
           {extra === "portfolio" && <PortfolioView portfolio={portfolio?.data ?? null} error={portfolio?.error}
             onRetry={() => setPortfolioAttempt(value => value + 1)}
@@ -580,25 +609,6 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
           )}
       </main>
 
-      <LinearAgentDrawer
-        key={`${dashboard.site_id}/${dashboard.selected_month}`}
-        open={agentDrawerOpen}
-        onClose={() => setAgentDrawerOpen(false)}
-        tc={tc}
-        siteId={dashboard.site_id}
-        siteName={dashboard.site.branch}
-        selectedMonth={dashboard.selected_month}
-        monthLabel={dashboard.active_months.find(month => month.ym === dashboard.selected_month)?.label ?? dashboard.current_kpis.label}
-        onNavigateInfrastructure={() => {
-          setAgentDrawerOpen(false);
-          inspect("iluminacion");
-        }}
-        onNavigateSimulator={() => {
-          setAgentDrawerOpen(false);
-          openSimulator();
-        }}
-      />
-
       <UnifilarModal
         key={dashboard.site_id}
         open={unifilarOpen}
@@ -618,7 +628,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         onClose={() => setBusinessCaseOpen(false)}
       />
       </>}
-      {!dashboard.empty_state && <button
+      {!dashboard.empty_state && !agentDrawerOpen && <button
         type="button"
         data-tour="ask-agent"
         className="ask-agent fixed z-50"
@@ -630,6 +640,17 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         <span className="ask-agent-avatar"><ZeiaAvatar decorative/></span>
         <span className="ask-agent-label">Preguntar a Zeia</span>
       </button>}
+      {agentDrawerOpen && <LinearAgentDrawer
+        key={dashboard.site_id}
+        onClose={() => { setAgentDrawerOpen(false); setAgentGuide(null); }}
+        tc={tc}
+        siteId={dashboard.site_id}
+        siteName={dashboard.site.branch}
+        selectedMonth={dashboard.selected_month}
+        monthLabel={dashboard.current_kpis.label}
+        onGuide={showAgentGuide}
+        guiding={Boolean(agentGuide)}
+      />}
       {uploadModal}
     </div>
   );

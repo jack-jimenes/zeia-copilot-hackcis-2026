@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 from postgrest.exceptions import APIError
 
 from app.core.config import ROOT_DIR
-from app.services.storage import SiteNotFound, storage
+from app.services.storage import InvoiceExists, SiteNotFound, storage
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -121,8 +121,10 @@ def _extract_generic(text: str) -> dict:
     return payload
 
 
-def parse_invoice(content: bytes, filename: str) -> tuple[dict, str, str]:
+def parse_invoice(content: bytes, filename: str, *, kallpa_only: bool = False) -> tuple[dict, str, str]:
     ext, mime = validate_document(filename, content)
+    if kallpa_only and ext != ".pdf":
+        raise InvalidDocument("Selecciona un recibo de Kallpa en PDF.")
     if ext != ".pdf":
         with Image.open(io.BytesIO(content)) as image:
             return _extract_generic(_ocr(image)), ext, mime
@@ -135,7 +137,12 @@ def parse_invoice(content: bytes, filename: str) -> tuple[dict, str, str]:
         metrics = {key: value for key, value in parsed.items() if isinstance(value, (int, float))}
         if not all(math.isfinite(value) for value in metrics.values()):
             raise ValueError("El recibo contiene un importe inválido.")
-        return {**metrics, "ym": parsed["ym"], "label": parsed["label"]}, ext, mime
+        if kallpa_only and not parsed.get("suministro"):
+            raise InvalidDocument("No se pudo leer el punto de suministro del recibo Kallpa.")
+        return {**metrics, "ym": parsed["ym"], "label": parsed["label"],
+                "suministro": parsed.get("suministro", "")}, ext, mime
+    if kallpa_only:
+        raise InvalidDocument("No se pudo leer el formato del recibo Kallpa.")
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
             pages = pdf.pages[:4]
@@ -170,16 +177,7 @@ def ingest_invoice_pdf(owner: str, site_id: str, file_bytes: bytes, filename: st
 
     storage.get_site(owner, site_id)
     payload, ext, mime = parse_invoice(file_bytes, filename)
-    invoice = invoice_record(owner, site_id, payload, ext)
-    key = invoice["asset_key"]
-    storage.put_asset(key, file_bytes, mime)
-    try:
-        old_key = storage.put_invoice(invoice)
-    except (SiteNotFound, APIError, OSError):
-        storage.discard_replaced_asset(key)
-        raise
-    if old_key:
-        storage.discard_replaced_asset(old_key)
+    save_invoice(owner, site_id, payload, ext, mime, file_bytes)
     dashboard = get_dashboard_payload(tc=tc, month=payload["ym"], site_id=site_id, owner_id=owner)
     total = dashboard["current_kpis"]["total_bill_pen"]
     insight = f"Recibo de {payload['label']} procesado. El total registrado es S/ {total:,.2f}."
@@ -196,3 +194,42 @@ def ingest_invoice_pdf(owner: str, site_id: str, file_bytes: bytes, filename: st
         ],
         "agent_insight": insight, "dashboard": dashboard,
     }
+
+
+def save_invoice(owner: str, site_id: str, payload: dict, ext: str, mime: str, file_bytes: bytes,
+                 *, replace: bool = True) -> None:
+    invoice = invoice_record(owner, site_id, payload, ext)
+    key = invoice["asset_key"]
+    storage.put_asset(key, file_bytes, mime)
+    try:
+        old_key = storage.put_invoice(invoice, replace=replace)
+    except (InvoiceExists, SiteNotFound, APIError, OSError):
+        storage.discard_replaced_asset(key)
+        raise
+    if old_key:
+        storage.discard_replaced_asset(old_key)
+
+
+def import_kallpa(owner: str, filename: str, content: bytes, sites: dict[str, str],
+                  supplies: dict[str, set[str]], selected_site: str | None) -> dict:
+    result = {"filename": filename}
+    try:
+        payload, ext, mime = parse_invoice(content, filename, kallpa_only=True)
+    except ValueError as exc:
+        return {**result, "status": "invalid", "message": str(exc)}
+    supply = payload["suministro"]
+    result.update(month=payload["ym"], supply=supply)
+    matches = [site for site, known in supplies.items() if site in sites and supply in known]
+    if len(matches) == 1:
+        site = matches[0]
+    elif not matches and selected_site and not supplies.get(selected_site):
+        site = selected_site
+    else:
+        return {**result, "status": "review", "message": "Verifica el punto de suministro y la sede."}
+    result.update(site_id=site, site_name=sites[site])
+    try:
+        save_invoice(owner, site, payload, ext, mime, content, replace=False)
+    except InvoiceExists:
+        return {**result, "status": "duplicate", "message": "Ya existe un recibo de esa sede y mes."}
+    supplies.setdefault(site, set()).add(supply)
+    return {**result, "status": "saved", "message": "Recibo guardado."}

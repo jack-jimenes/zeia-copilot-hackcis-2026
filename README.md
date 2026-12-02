@@ -23,7 +23,7 @@ Un Gerente General o de Operaciones **no necesita interpretar armónicos ni jerg
 ```text
 Fuentes del Gerente (privadas por cuenta `owner_id`, nunca en Git público)
   ├── Recibo PDF/Imagen + Plano PDF/PNG (≤ 5 MB)
-  ├── Corte A: CSV histórico ligero (< 5 MB) ──► POST /api/sites/{id}/ingest-history (Medallón en vivo)
+  ├── CSV histórico privado ──► procesamiento offline con DuckDB y precarga por sede
   └── Corte B: Gateway Nube IoT (app separada `iot-cloud-gateway/`) ──► POST /api/iot/ingest (15-min en vivo)
          │
          ▼
@@ -70,7 +70,7 @@ En **Por piso**, selecciona una línea para resaltar los ambientes vinculados y 
 
 El gasto estimado usa el consumo vinculado del período y el costo promedio por kWh de su recibo (importe total dividido entre la energía facturada). Con `GEMINI_API_KEY`, la redacción gerencial usa un JSON validado y recibe únicamente conteos por tipo de isla y categoría. El análisis funciona con redacción local si el modelo no está disponible.
 
-Desde **Herramientas → Cargar histórico**, selecciona un CSV de hasta 5 MB con fecha, equipo o medidor y potencia activa. Se aceptan columnas separadas de fecha y hora, potencia reactiva opcional y el formato original del reto. Se conservan las lecturas procesadas de 15 minutos en Storage. Los pisos con lecturas para el período seleccionado se identifican como **AUDITADO · HISTÓRICO**.
+Para la demo local, prepara el histórico con `pipelines/seed_local_demo.py --history <archivo.csv>`. DuckDB normaliza las lecturas y guarda los intervalos de 15 minutos vinculados a la sede. En Administración se importan los PDF de Kallpa y se revisa la asignación de los recibos por punto de suministro y mes.
 
 ### 2. Backend (FastAPI + DuckDB)
 ```bash
@@ -107,7 +107,8 @@ Abre [Administración ZEIA](http://127.0.0.1:3001) con una cuenta autorizada med
 
 1. Inicia el backend, el frontend y la consola. Desde administración crea un gerente y asígnale un local con el [recibo ficticio](samples/recibo_ejemplo.pdf) y el [plano sintético de tres pisos](samples/plano_tienda_3pisos.pdf).
 2. En **Operación de Sedes**, abre la ficha del local y pulsa **Vincular flujo de telemetría (Dataset base)**.
-3. Para publicar los datos de Salaverry, carga de forma privada el CSV y los recibos en su local. Consulta la [configuración del publicador de 15 minutos](iot-cloud-gateway/README.md#publicación-automática-desde-el-servidor).
+3. Para la demo de Salaverry, precarga el histórico y asigna los cinco recibos de abril a agosto. Reanuda la [reproducción de septiembre](iot-cloud-gateway/README.md#reproducción-de-septiembre) en Administración. El panel muestra el consumo acumulado y mantiene el estado **Recibo pendiente**.
+4. En el portal gerencial, abre **Preguntar a Zeia**. Empieza por texto o pulsa **Conversar con Zeia** en un navegador compatible con reconocimiento de voz. Puedes preguntar por la reactiva de abril, decir «¿y en agosto?» y seguir con «acompáñame a revisarlo».
 
 ### 6. Tests
 

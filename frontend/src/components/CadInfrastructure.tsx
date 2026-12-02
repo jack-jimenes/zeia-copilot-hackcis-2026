@@ -18,9 +18,11 @@ export function InfrastructureBill({ data }: { data: DashboardPayload }) {
   </div>;
 }
 
-function InventoryExplorer({ items, data }: { items: LocatedEquipment[]; data: DashboardPayload }) {
-  const [selectedFloor, setSelectedFloor] = useState<number>();
-  const [selectedId, setSelectedId] = useState<string>();
+function InventoryExplorer({ items, data, focusCircuit }: { items: LocatedEquipment[]; data: DashboardPayload; focusCircuit?: string }) {
+  const matches = focusCircuit ? items.filter(item => item.meter_code === focusCircuit) : [];
+  const focus = matches.length === 1 ? matches[0] : undefined;
+  const [selectedFloor, setSelectedFloor] = useState(focus?.floor);
+  const [selectedId, setSelectedId] = useState(focus?.id);
   const detailRef = useRef<HTMLElement>(null);
   const floors = new Map(items.map(item => [item.floor, item.floor_name]));
   const floor = selectedFloor ?? (floors.has(0) ? 0 : floors.has(1) ? 1 : items[0]?.floor);
@@ -68,6 +70,7 @@ function InventoryExplorer({ items, data }: { items: LocatedEquipment[]; data: D
             {equipment.map(item => {
               const Icon = icons[item.kind as keyof typeof icons] ?? Box;
               return <button key={item.id} aria-pressed={item.id === active.id} type="button"
+                data-agent-equipment={item.id === focus?.id ? focusCircuit : undefined}
                 onClick={() => {
                   setSelectedId(item.id);
                   if (window.matchMedia("(max-width: 760px)").matches) {
@@ -97,8 +100,8 @@ function InventoryExplorer({ items, data }: { items: LocatedEquipment[]; data: D
   </section>;
 }
 
-export function CadInfrastructure({ topology, data }: {
-  topology: SiteUnifilar; data: DashboardPayload;
+export function CadInfrastructure({ topology, data, focusCircuit }: {
+  topology: SiteUnifilar; data: DashboardPayload; focusCircuit?: string;
 }) {
   const [view, setView] = useState<"floors" | "distribution">(topology.inventory?.length ? "floors" : "distribution");
   if (topology.executive) return <div className="space-y-4">
@@ -106,7 +109,7 @@ export function CadInfrastructure({ topology, data }: {
     {!data.historical_metrics && <section className="evidence-panel unifilar-header" aria-label="Histórico de consumo">
       <p>El gasto por piso y tablero se calcula cuando hay lecturas para el período seleccionado.</p>
     </section>}
-    <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data}/>
+    <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data} focusCircuit={focusCircuit}/>
   </div>;
   return <div className="space-y-4">
     <InfrastructureBill data={data}/>
@@ -115,7 +118,7 @@ export function CadInfrastructure({ topology, data }: {
       <button type="button" aria-pressed={view === "distribution"} onClick={() => setView("distribution")}>Distribución eléctrica</button>
     </div>
     {view === "floors"
-      ? <InventoryExplorer items={topology.inventory ?? []} data={data}/>
+      ? <InventoryExplorer items={topology.inventory ?? []} data={data} focusCircuit={focusCircuit}/>
       : <SingleLineExplorer topology={topology} data={data}/>}
   </div>;
 }

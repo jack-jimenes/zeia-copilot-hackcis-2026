@@ -11,6 +11,8 @@ from functools import lru_cache
 from typing import Iterator
 
 from app.agents.tools import TOOL_DECLARATIONS, execute_tool
+from app.agents import model_agent
+from app.agents.conversation import apply_decision, query
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -21,11 +23,8 @@ _GUARD = re.compile(
 )
 SYSTEM_PROMPT = (
     "Eres Zeia Copilot, asesor de eficiencia energética para gerencia. "
-    "Consulta las herramientas antes de citar cifras. Responde en español, en soles (S/) y también en dólares (US$) "
-    "al reportar el consumo nocturno con puertas cerradas (23:00 a 07:00). "
-    "Detalla: (1) alertas de circuitos/equipos que superaron el promedio del mes anterior +30 %, "
-    "(2) si Iluminación o Aire Acondicionado consumen alto de madrugada (23:00 a 07:00), y "
-    "(3) qué dispositivos generan el pico máximo simultáneo en Hora Punta (18:00 a 23:00), su kW, momento y cómo infla hasta 5 veces el costo de potencia del recibo. "
+    "Consulta las herramientas antes de citar cifras. Responde en español con la implicación económica primero. "
+    "Cuando corresponda, explica anomalías con el periodo comparable, cierre con el horario de la sede y pico de hora punta con su evidencia. "
     "Distingue los importes del recibo de las estimaciones por validar. Limítate a la sede activa "
     "y a las áreas operativas."
 )
@@ -173,19 +172,39 @@ def _gemini(dashboard: dict, tool: str, args: dict, aggregate: dict, stream: boo
     return interaction.output_text or "", None, traces
 
 
-def _responses(question: str, dashboard: dict, stream: bool) -> Iterator[dict]:
+def _responses(question: str, dashboard: dict, stream: bool, scope: str = "month",
+               previous_topic: str | None = None, previous_month: str | None = None,
+               previous_targets: list[str] | None = None, load_month=None) -> Iterator[dict]:
     start = time.perf_counter()
     model = "zeia-verified-engine"
     mode = "deterministic_gold"
     traces: list[dict] = []
-    if _GUARD.search(question):
+    metadata = {}
+    guarded = bool(_GUARD.search(question))
+    plan = None if guarded else model_agent.decide(question, dashboard, previous_topic, previous_month, previous_targets)
+    if guarded:
         mode, model = "security_guardrail", "zeia-policy-guard"
         yield {"type": "delta", "text": "Puedo ayudarte con el consumo y las oportunidades de ahorro de la sede activa."}
+    elif (reply := (apply_decision(plan[0], dashboard, load_month, question) if plan else
+                    query(question, dashboard, scope, previous_topic, previous_month))) is not None:
+        if plan:
+            mode, model = "gemini_dynamic", plan[1]
+        metadata = {key: reply[key] for key in ("topic", "period", "guide", "options")}
+        if reply["source"]:
+            trace = {"agent": "Analista de energía", "tool": reply["topic"], "args": {},
+                     "source": reply["source"], "duration_ms": 0}
+            traces.append(trace)
+            yield {"type": "trace", "step": trace}
+        yield {"type": "delta", "text": reply["text"]}
+    elif scope == "all_invoices":
+        yield {"type": "delta", "text": "Para todos los recibos puedo comparar el total facturado, el cargo por reactiva o el consumo medido por equipo."}
+    elif not re.search(r"factur|precio|soles|gasto|consumo|mes|luz|energia|recibo|cost|ahorro|reactiv|pico|demanda|aire|climat|chiller|ventil|ilumin|simul|proyect|locales|noche", question, re.IGNORECASE):
+        yield {"type": "delta", "text": "Puedo ayudarte a revisar los costos, el consumo o los picos de demanda de la sede activa."}
     else:
         tool, args = _intent(question)
         result, local_trace = execute_tool(tool, args, dashboard)
         emitted = False
-        if settings.GEMINI_API_KEY:
+        if settings.GEMINI_API_KEY and not settings.GEMINI_DYNAMIC_AGENT:
             try:
                 answer, events, model_traces = _gemini(dashboard, tool, args, result, stream)
                 if answer.strip() or events is not None:
@@ -211,17 +230,20 @@ def _responses(question: str, dashboard: dict, stream: bool) -> Iterator[dict]:
                 yield {"type": "trace", "step": local_trace}
             yield {"type": "delta", "text": _deterministic(tool, result)}
     yield {"type": "done", "mode": mode, "model": model, "month": dashboard["selected_month"],
-           "site_id": dashboard["site_id"], "tool_trace": traces, "latency_ms": round((time.perf_counter() - start) * 1000, 1)}
+           "site_id": dashboard["site_id"], "tool_trace": traces, "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+           **metadata}
 
 
-def chat_executive(question: str, dashboard: dict) -> dict:
+def chat_executive(question: str, dashboard: dict, scope: str = "month", previous_topic: str | None = None,
+                   previous_month: str | None = None, previous_targets: list[str] | None = None, load_month=None) -> dict:
     answer = []
-    for event in _responses(question, dashboard, stream=False):
+    for event in _responses(question, dashboard, False, scope, previous_topic, previous_month, previous_targets, load_month):
         if event["type"] == "delta":
             answer.append(event["text"])
     return {key: value for key, value in event.items() if key != "type"} | {"answer": "".join(answer)}
 
 
-def stream_chat_executive(question: str, dashboard: dict) -> Iterator[str]:
-    for event in _responses(question, dashboard, stream=True):
+def stream_chat_executive(question: str, dashboard: dict, scope: str = "month", previous_topic: str | None = None,
+                          previous_month: str | None = None, previous_targets: list[str] | None = None, load_month=None) -> Iterator[str]:
+    for event in _responses(question, dashboard, True, scope, previous_topic, previous_month, previous_targets, load_month):
         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

@@ -769,6 +769,8 @@ def _reference_breakdown(invoice: dict, base: dict, tc: float) -> dict:
         "desperdicio_nocturno_pen": night,
         "desperdicio_nocturno_usd": round(night / tc, 2) if tc > 0 else 0.0,
         "desperdicio_picos_hp_pen": peak, "desperdicio_reactiva_pen": reactive,
+        "reactive_billed_kvarh": invoice.get("reactiva_kvarh"),
+        "reactive_billed_pen": invoice.get("reactiva_pen_con_igv"),
         "evitable_night_kwh": round(night / energy_price, 2) if energy_price > 0 else 0,
         "recoverable_peak_kw": round(peak / peak_price, 2) if peak_price > 0 else 0,
         "kwh_hfp_pen": round(energy_price, 4), "kw_hp_pen": peak_price,
@@ -1078,7 +1080,8 @@ def _peak_hp_from_silver_bytes(parquet_bytes: bytes, ym: str) -> dict[str, Any] 
     }
 
 
-def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | None) -> dict:
+def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | None,
+                     include_agent_data: bool = False) -> dict:
     sites = storage.list_sites(owner)
     if site_id is not None:
         site = next((row for row in sites if row["site_id"] == site_id), None)
@@ -1106,16 +1109,26 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         replay_floors = visible["floors"]
         month = month if month and month < replay_month else replay_month
     periods = set(summary.get("months", {}))
+    if replay:
+        periods.add(historical_replay.MONTH)
     invoice_periods = {invoice["ym"] for invoice in invoices}
     if not month and periods:
         month = max(periods | invoice_periods)
     historical_only = month in periods and month not in invoice_periods
     if historical_only:
-        invoices = sorted([*invoices, {"ym": month, "label": month}], key=lambda row: row["ym"])
+        label = "Sep 2026" if month == historical_replay.MONTH else month
+        invoices = sorted([*invoices, {"ym": month, "label": label}], key=lambda row: row["ym"])
     dashboard = _reference_dashboard(site, invoices, storage.approvals(owner, resolved) if site else {},
                                     _available_sites(sites), tc, month)
     if settings.ADMIN_USER_IDS.strip():
         dashboard["managed_onboarding"] = True
+    if include_agent_data:
+        dashboard["agent_data"] = {
+            "invoices": [invoice for invoice in invoices if invoice["ym"] in invoice_periods],
+            "history": summary.get("months", {}),
+            "catalog": storage.circuits(owner, resolved) if site else [],
+            "events": summary.get("events", []),
+        }
     if historical_only:
         dashboard["has_invoice"] = False
         dashboard["monthly_forensic"] = [row for row in dashboard["monthly_forensic"] if row["ym"] in invoice_periods]
@@ -1128,12 +1141,13 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
             floors = [{**floor, "metrics": {**floor.get("metrics", {}),
                        historical_replay.MONTH: replay_floors.get(str(floor["floor_number"]), {}).get(historical_replay.MONTH)}}
                       for floor in floors]
-        _apply_history(dashboard, site, floors, circuits=circuits, invoices=invoices)
+        partial_replay = bool(replay and not replay["closed"] and dashboard["selected_month"] == historical_replay.MONTH)
+        _apply_history(dashboard, site, floors, circuits=circuits, invoices=invoices, partial_replay=partial_replay)
         live = replay["status"] if replay else iot_status(owner, resolved, verify_owner=False)
         dashboard["iot_status"] = live
         if live["is_live"] and live.get("source") == "base_gateway":
             dashboard["data_status"] = "ESTIMADO · FLUJO BASE"
-        elif live["is_live"]:
+        elif replay or live["is_live"]:
             dashboard["data_status"] = "AUDITADO · REPRODUCCIÓN HISTÓRICA" if replay else LIVE_STATUS
             by_floor = {item["floor_number"]: item for item in live["latest_readings"]}
             for floor in dashboard["floors"]:
@@ -1162,6 +1176,7 @@ def _apply_history(
     *,
     circuits: list[dict] | None = None,
     invoices: list[dict] | None = None,
+    partial_replay: bool = False,
 ) -> None:
     month = dashboard["selected_month"]
     all_months = site.get("history_summary", {}).get("months", {})
@@ -1305,7 +1320,7 @@ def _apply_history(
 
     # Regla 3: Picos de Potencia en Hora Punta (18:00 a 23:00) y dispositivos responsables
     peak_hp_raw = summary.get("peak_hp")
-    if peak_hp_raw is None and site.get("silver_parquet_path"):
+    if peak_hp_raw is None and not partial_replay and site.get("silver_parquet_path"):
         parquet_bytes = storage.get_asset(site["silver_parquet_path"])
         if parquet_bytes:
             peak_hp_raw = _peak_hp_from_silver_bytes(parquet_bytes, month)
@@ -1438,10 +1453,11 @@ def get_dashboard_payload(
     site_id: str | None = None,
     *,
     owner_id: str | None = None,
+    include_agent_data: bool = False,
 ) -> dict[str, Any]:
     tc_val = round(tc if tc and tc > 0 else settings.DEFAULT_EXCHANGE_RATE_PEN, 4)
     if owner_id is not None:
-        return _owned_dashboard(owner_id, site_id, tc_val, month)
+        return _owned_dashboard(owner_id, site_id, tc_val, month, include_agent_data)
     site_id = site_id or "salaverry"
     if not _legacy_data_available():
         return _reference_dashboard({}, [], {}, [], tc_val, month)

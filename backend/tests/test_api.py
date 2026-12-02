@@ -1187,7 +1187,8 @@ def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monke
     storage.put_asset(telemetry_publisher.BASE_PARQUET_KEY, parquet, "application/octet-stream")
     historical_replay._data.cache_clear()
     monkeypatch.setattr(telemetry_publisher, "source_cut",
-                        lambda stamp: historical_replay.START if stamp < current else historical_replay.START + telemetry_publisher.INTERVAL)
+                        lambda stamp: telemetry_publisher.SOURCE_START if stamp < current
+                        else telemetry_publisher.SOURCE_START + telemetry_publisher.INTERVAL)
     assert not client.get(url, headers=headers).json()["is_live"]
     assert client.put(url, headers=manager[1]).status_code == 403
     linked = client.put(url, headers=headers).json()
@@ -1209,22 +1210,27 @@ def test_admin_links_only_selected_site_to_scaled_dataset(client, manager, monke
     historical_replay._data.cache_clear()
 
 
-def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkeypatch):
+def test_replay_closes_full_september_with_receipt_pending(client, manager, monkeypatch):
+    from app.agents import model_agent
     from app.services import historical_replay
+    from app.services.history_ingest import ingest_history_csv
 
     admin, _ = register(client, "replay-admin@example.test")
     owner = manager[0]["user"]["id"]
     site = register_plan(client, manager[1]).json()["site"]["site_id"]
+    monkeypatch.setattr(settings, "IOT_BASE_SITE_ID", site)
     monkeypatch.setattr(settings, "ADMIN_USER_IDS", admin["user"]["id"])
     session = client.post("/api/admin/login", json={"email": "replay-admin@example.test", "password": PASSWORD}).json()
     headers = {"Authorization": f"Bearer {session['token']}"}
     invoice = client.post("/api/invoices/upload", headers=manager[1], data={"site_id": site},
                           files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026"), "application/pdf")})
-    assert invoice.status_code == 200, invoice.text
+    assert invoice.status_code == 403
     data = ("Fecha,Hora,Punto de Medicion,kW\n"
-            "2026-09-15,23:45,TD-A2,20\n2026-09-16,00:00,TD-A2,40\n2026-09-30,23:45,TD-A2,60\n").encode()
-    upload = client.post(f"/api/sites/{site}/ingest-history", headers=manager[1], files={"file": ("datos.csv", data, "text/csv")})
-    assert upload.status_code == 200, upload.text
+            "2026-09-01,00:00,TD-A2,20\n2026-09-01,00:15,TD-A2,40\n"
+            "2026-09-30,18:00,TD-A2,80\n2026-09-30,23:45,TD-A2,60\n").encode()
+    assert client.post(f"/api/sites/{site}/ingest-history", headers=manager[1],
+                       files={"file": ("datos.csv", data, "text/csv")}).status_code == 403
+    ingest_history_csv(owner, site, data)
     url = f"/api/admin/managers/{owner}/sites/{site}/replay"
     response = client.post(url, headers=headers)
     assert response.status_code == 200, response.text
@@ -1234,11 +1240,20 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     monkeypatch.setattr(historical_replay, "_clock", lambda: now)
     monkeypatch.setattr(historical_replay, "view", lambda owner, site: get_replay(owner, site, now=now))
     initial = dashboard(client, manager, site)
-    assert initial["has_invoice"] is False and initial["historical_metrics"]["energy_kwh"] == 5
+    assert initial["has_invoice"] is False and "historical_metrics" not in initial
+    monkeypatch.setattr(model_agent, "decide", lambda *_: (
+        model_agent.Decision(topic="reactive", months=["2026-08"]), model_agent.RECOMMENDED,
+    ))
+    reply = client.post("/api/agent/chat", headers=manager[1], json={
+        "question": "¿Qué costo tuvo la reactiva en septiembre?", "site_id": site, "month": "2026-08",
+    }).json()
+    assert reply["period"] == "2026-09" and "Recibo pendiente" in reply["answer"]
+    assert reply["guide"] == {"kind": "period", "month": "2026-09", "navigate": True}
     now = started + timedelta(seconds=historical_replay.SECONDS_PER_BLOCK)
     following = dashboard(client, manager, site)
-    assert following["historical_metrics"]["energy_kwh"] == 15
-    assert following["iot_status"]["last_virtual_ts"] == "2026-09-16T00:00:00-05:00"
+    assert following["historical_metrics"]["energy_kwh"] == 5
+    assert following["peak_demand_hp"]["peak_kw"] == 0
+    assert following["iot_status"]["last_virtual_ts"] == "2026-09-01T00:00:00-05:00"
     pause = client.put(url, headers=headers, json={"action": "pause"}).json()
     assert pause["replay_paused"] and pause["blocks_received"] == 1
     now = started + timedelta(minutes=10)
@@ -1246,20 +1261,21 @@ def test_replay_closes_once_and_hides_the_future_invoice(client, manager, monkey
     step = client.put(url, headers=headers, json={"action": "step"}).json()
     assert step["replay_paused"] and step["blocks_received"] == 2
     assert client.put(url, headers=headers, json={"action": "resume"}).json()["replay_paused"] is False
-    now += timedelta(days=15)
+    assert client.put(url, headers=headers, json={"action": "speed", "speed": 3600}).json()["replay_speed"] == 3600
+    now += timedelta(minutes=12)
     finished = dashboard(client, manager, site)
-    assert finished["has_invoice"] is True
-    assert finished["historical_metrics"]["energy_kwh"] == 30
+    assert finished["has_invoice"] is False
+    assert finished["historical_metrics"]["energy_kwh"] == 50
+    assert finished["peak_demand_hp"]["peak_kw"] == 80
     assert finished["iot_status"]["replay_finished"] and not finished["iot_status"]["is_live"]
     assert finished["iot_status"]["last_virtual_ts"] == "2026-09-30T23:45:00-05:00"
     assert client.post(url, headers=headers).status_code == 422
-    updated = data.replace(b"23:45,TD-A2,20", b"23:45,TD-A2,32")
-    history = client.post(url.rsplit("/", 1)[0] + "/history", headers=headers,
-                          files={"file": ("nuevo.csv", updated, "text/csv")})
-    assert history.status_code == 200, history.text
+    updated = data.replace(b"00:00,TD-A2,20", b"00:00,TD-A2,32")
+    ingest_history_csv(owner, site, updated)
     rewind = client.put(url, headers=headers, json={"action": "reset"}).json()
     assert rewind["replay_paused"] and rewind["blocks_received"] == 0
-    assert rewind["replay_as_of"] == "2026-09-16T00:00:00-05:00"
+    assert rewind["replay_as_of"] == "2026-09-01T00:00:00-05:00"
+    assert client.put(url, headers=headers, json={"action": "step"}).json()["blocks_received"] == 1
     restarted = dashboard(client, manager, site)
     assert restarted["has_invoice"] is False and restarted["historical_metrics"]["energy_kwh"] == 8
 

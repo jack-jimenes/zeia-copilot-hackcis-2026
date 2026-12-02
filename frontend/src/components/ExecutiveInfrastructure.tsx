@@ -129,7 +129,15 @@ function ReviewQueue({
   </section>;
 }
 
-export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnifilar & { executive: CadExecutive }; data: DashboardPayload }) {
+export function ExecutiveInfrastructure({ topology, data, focusCircuit }: {
+  topology: SiteUnifilar & { executive: CadExecutive }; data: DashboardPayload; focusCircuit?: string;
+}) {
+  const areas = focusCircuit ? topology.executive.pisos.flatMap(level =>
+    level.areas.filter(area => area.meter_code === focusCircuit).map(area => ({ floor: level.id, area: area.id }))) : [];
+  const boards = focusCircuit && !areas.length ? topology.executive.pisos.flatMap(level =>
+    level.tableros.filter(board => board.meter_code === focusCircuit).map(board => ({ floor: level.id, id: board.id }))) : [];
+  const areaFocus = areas.length === 1 ? areas[0] : undefined;
+  const boardFocus = boards.length === 1 ? boards[0] : undefined;
   const [view, setView] = useState<"floor" | "distribution" | "review">("floor");
   const [technical, setTechnical] = useState(false);
   const [edited, setEdited] = useState<CadExecutive>();
@@ -137,8 +145,9 @@ export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnif
   const [downloading, setDownloading] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [referenceRate, setReferenceRate] = useState(DEFAULT_EXECUTIVE_RATE);
-  const [selectedLevelId, setSelectedLevelId] = useState<string>();
-  const [selectedBoardId, setSelectedBoardId] = useState<string>();
+  const [selectedLevelId, setSelectedLevelId] = useState(areaFocus?.floor ?? boardFocus?.floor);
+  const [selectedBoardId, setSelectedBoardId] = useState(boardFocus?.id);
+  const [selectedEquipmentId, setSelectedEquipmentId] = useState(areaFocus?.area);
   const [selectedCircuitId, setSelectedCircuitId] = useState<string>();
   const [focusedPendingId, setFocusedPendingId] = useState<string | null>(null);
   const detailStart = useRef<HTMLDivElement>(null);
@@ -160,6 +169,7 @@ export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnif
     setView("floor");
     setSelectedLevelId(id);
     setSelectedBoardId(board ?? undefined);
+    setSelectedEquipmentId(undefined);
     setSelectedCircuitId(line ?? undefined);
   }
 
@@ -254,8 +264,9 @@ export function ExecutiveInfrastructure({ topology, data }: { topology: SiteUnif
         <div id={detailId} className="cad-floor-selected" role="region" aria-label={`Detalle de ${floor.nombre}`}
           tabIndex={-1} ref={detailStart}>
           <span className="sr-only" role="status">{floor.nombre}</span>
-          <CadFloorPlan key={`${floor.id}/${selectedBoardId ?? ""}/${selectedCircuitId ?? ""}`} document={document} floor={floor}
+          <CadFloorPlan key={`${floor.id}/${selectedBoardId ?? ""}/${selectedCircuitId ?? ""}/${selectedEquipmentId ?? ""}`} document={document} floor={floor}
             costs={costs} technical={technical} initialBoardId={selectedBoardId} initialLineId={selectedCircuitId}
+            initialEquipmentId={selectedEquipmentId} focusCircuit={areaFocus || boardFocus ? focusCircuit : undefined}
             referenceRate={referenceRate} onReferenceRate={setReferenceRate}
             onOpenZoom={() => setZoomOpen(true)}/>
         </div>

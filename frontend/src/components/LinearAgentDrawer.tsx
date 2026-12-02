@@ -1,421 +1,181 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  CheckCircle2,
-  ChevronRight,
-  Database,
-  GitBranch,
-  Send,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
-import { streamAgentChat } from "@/lib/api";
-import type { ToolTraceStep } from "@/lib/types";
-import { ZeiaAvatar, ZeiaLoading } from "./ZeiaLoading";
+import { ArrowUpRight, Headphones, Mic, Send, Square, X } from "lucide-react";
+import { fetchAgentSuggestions, streamAgentChat } from "@/lib/api";
+import type { AgentGuide, AgentTurn, ToolTraceStep } from "@/lib/types";
+import { useAgentVoice } from "@/lib/useAgentVoice";
+import { ZeiaAvatar } from "./ZeiaLoading";
 
-interface LinearAgentDrawerProps {
-  open: boolean;
+interface Props {
   onClose: () => void;
+  onGuide: (guide: AgentGuide) => void;
   tc: number;
   siteId: string;
   siteName: string;
   selectedMonth: string;
   monthLabel: string;
-  onNavigateInfrastructure: () => void;
-  onNavigateSimulator: () => void;
+  guiding: boolean;
 }
 
-const SUGGESTED_QUESTIONS = [
-  "¿Por qué subió tanto la factura frente a abril?",
-  "¿Qué piso consume más luz con la tienda cerrada?",
-  "¿Qué pasó con el aire acondicionado en julio y setiembre?",
-  "¿De dónde sale la multa mensual que podemos evitar?",
-];
+type Message = AgentTurn & { id: number; role: "user" | "assistant"; text: string; sources?: string[] };
+const PHASES = { off: "", listening: "Escuchando…", thinking: "Consultando las cifras…", speaking: "Zeia está respondiendo…" };
 
-interface ChatMsg {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  mode?: string;
-  model?: string;
-  latencyMs?: number;
-  toolTrace?: ToolTraceStep[];
+function FormattedAnswer({ text }: { text: string }) {
+  return text.split("\n").filter(Boolean).map((row, line) => (
+    <p key={line}>{row.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
+      part.startsWith("**") ? <strong key={index}>{part.slice(2, -2)}</strong> : part)}</p>
+  ));
 }
 
-function renderInlineFormatting(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-zinc-950">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
-      return (
-        <strong key={idx} className="font-semibold text-zinc-950">
-          {part.slice(1, -1)}
-        </strong>
-      );
-    }
-    if (part.startsWith("_") && part.endsWith("_") && part.length > 2) {
-      return (
-        <em key={idx} className="italic text-zinc-600">
-          {part.slice(1, -1)}
-        </em>
-      );
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return (
-        <code
-          key={idx}
-          className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#0052CC]"
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
-}
-
-function FormattedMessage({ text }: { text: string }) {
-  const blocks = text.split(/\n{2,}/);
-  return (
-    <div className="space-y-2 text-[13px] leading-relaxed text-zinc-800">
-      {blocks.map((block, bIdx) => {
-        const lines = block.split("\n").filter((l) => l.trim().length > 0);
-        const isList = lines.length > 0 && lines.every((l) => /^\s*[•\-*]\s+/.test(l));
-        if (isList) {
-          return (
-            <ul key={bIdx} className="space-y-1.5 pl-1">
-              {lines.map((line, lIdx) => (
-                <li key={lIdx} className="flex items-start gap-2">
-                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0052CC]" />
-                  <span>{renderInlineFormatting(line.replace(/^\s*[•\-*]\s+/, ""))}</span>
-                </li>
-              ))}
-            </ul>
-          );
-        }
-        return (
-          <div key={bIdx} className="space-y-1.5">
-            {lines.map((line, lIdx) => {
-              if (/^#{1,4}\s+/.test(line)) {
-                return (
-                  <h4 key={lIdx} className="pt-0.5 text-xs font-semibold text-zinc-950">
-                    {renderInlineFormatting(line.replace(/^#{1,4}\s+/, ""))}
-                  </h4>
-                );
-              }
-              if (/^\s*[•\-*]\s+/.test(line)) {
-                return (
-                  <div key={lIdx} className="flex items-start gap-2 pl-1">
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0052CC]" />
-                    <span>{renderInlineFormatting(line.replace(/^\s*[•\-*]\s+/, ""))}</span>
-                  </div>
-                );
-              }
-              return <p key={lIdx}>{renderInlineFormatting(line)}</p>;
-            })}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function LinearTraceDetails({
-  trace,
-}: {
-  trace: ToolTraceStep[];
-}) {
-  if (!trace.length) return null;
-  return (
-    <details className="group mt-2.5 rounded-lg border border-zinc-200 bg-zinc-50/80 text-[11px] text-zinc-700">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-medium text-zinc-800 select-none">
-        <span className="flex items-center gap-2">
-          <Database className="h-3.5 w-3.5 text-[#0052CC]" />
-          <span>
-            Ver respaldo de cifras
-          </span>
-        </span>
-        <ChevronRight className="h-3.5 w-3.5 text-zinc-400 transition-transform group-open:rotate-90" />
-      </summary>
-      <ul className="space-y-1.5 border-t border-zinc-200 px-3 py-2">
-        {[...new Set(trace.map(step => step.source))].map(source => (
-          <li key={source} className="flex items-center gap-2 text-[11px]">
-            <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" />
-            {source}
-          </li>
-        ))}
-      </ul>
-    </details>
-  );
-}
-
-export function LinearAgentDrawer({
-  open,
-  onClose,
-  tc,
-  siteId,
-  siteName,
-  selectedMonth,
-  monthLabel,
-  onNavigateInfrastructure,
-  onNavigateSimulator,
-}: LinearAgentDrawerProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const latestMsgRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+export function LinearAgentDrawer({ onClose, onGuide, tc, siteId, siteName, selectedMonth, monthLabel, guiding }: Props) {
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestionAttempt, setSuggestionAttempt] = useState(0);
+  const [suggestionsUnavailable, setSuggestionsUnavailable] = useState(false);
   const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      text: "¿Qué quieres entender de esta sede? Puedo explicar la factura, revisar el consumo de un circuito o detallar cómo se estimó una oportunidad de ahorro.",
-      mode: "gemini",
-      model: "zeia-assistant",
-    },
-  ]);
+  const request = useRef<AbortController | null>(null);
+  const context = useRef<AgentTurn>({});
+  const sequence = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  const end = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-      inputRef.current?.focus();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
+    input.current?.focus();
+    return () => request.current?.abort();
+  }, []);
+  useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [messages, loading]);
   useEffect(() => {
-    latestMsgRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [messages.length]);
+    if (messages.length) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetchAgentSuggestions({ tc, month: selectedMonth, site_id: siteId }, controller.signal)
+        .then(result => {
+          if (controller.signal.aborted) return;
+          setSuggestions(result.questions);
+          setSuggestionsUnavailable(!result.questions.length);
+        })
+        .catch(() => { if (!controller.signal.aborted) setSuggestionsUnavailable(true); });
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [siteId, selectedMonth, tc, messages.length, suggestionAttempt]);
 
-  async function handleAsk(q: string) {
-    const clean = q.trim();
-    if (!clean || loading) return;
+  async function ask(value: string): Promise<string> {
+    const clean = value.trim();
+    if (clean.length < 2 || request.current) return "";
+    const controller = new AbortController();
+    request.current = controller;
+    const id = ++sequence.current;
     setQuestion("");
-    const userMsgId = `u-${Date.now()}`;
-    const botMsgId = `a-${Date.now()}`;
-    setMessages((prev) => [
-      ...prev,
-      { id: userMsgId, role: "user", text: clean },
-      {
-        id: botMsgId,
-        role: "assistant",
-        text: "",
-        toolTrace: [],
-      },
-    ]);
     setLoading(true);
-
-    let streamedText = "";
-    const collectedTrace: ToolTraceStep[] = [];
-
+    setMessages(rows => [...rows, { id, role: "user", text: clean }]);
+    const traces: ToolTraceStep[] = [];
+    let text = "";
+    let turn: AgentTurn = {};
     try {
-      await streamAgentChat(
-        { question: clean, tc, month: selectedMonth, site_id: siteId },
-        {
-          onTrace: (step) => {
-            collectedTrace.push(step);
-          },
-          onDelta: (delta) => {
-            streamedText += delta;
-          },
-          onDone: (meta) => {
-            if (!streamedText.trim()) return;
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botMsgId
-                  ? {
-                      ...m,
-                      text: streamedText,
-                      mode: meta.mode,
-                      model: meta.model,
-                      latencyMs: meta.latency_ms,
-                      toolTrace: meta.tool_trace?.length ? meta.tool_trace : collectedTrace,
-                    }
-                  : m
-              )
-            );
-          },
-        }
-      );
-    } catch (err) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === botMsgId
-            ? {
-                ...m,
-                text: `No se pudo consultar al agente: ${
-                  err instanceof Error ? err.message : "error de red"
-                }`,
-              }
-            : m
-        )
-      );
+      await streamAgentChat({
+        question: clean, tc, site_id: siteId, month: selectedMonth,
+        previous_topic: context.current.topic ?? undefined,
+        previous_month: context.current.period ?? undefined,
+        previous_targets: context.current.guide?.targets ??
+          (context.current.guide ? [context.current.guide.kind] : undefined),
+      }, {
+        onTrace(step) { traces.push(step); },
+        onDelta(delta) { text += delta; },
+        onDone(meta) { turn = meta; },
+      }, controller.signal);
+      if (!text.trim()) throw new Error("La respuesta se interrumpió.");
+      if (turn.topic) context.current = turn;
+      setMessages(rows => [...rows, { ...turn, id, role: "assistant", text,
+        sources: [...new Set(traces.map(trace => trace.source))] }]);
+      if (turn.guide?.navigate) onGuide(turn.guide);
+      return [text, ...(turn.options ?? []).map(option => option.question)].join(" ");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setMessages(rows => [...rows, { id, role: "assistant",
+          text: error instanceof Error ? error.message : "No pudimos completar la consulta." }]);
+      }
+      return "";
     } finally {
-      setMessages(previous => previous.map(message =>
-        message.id === botMsgId && !message.text
-          ? { ...message, text: "No pudimos completar la respuesta. Vuelve a intentarlo." }
-          : message));
-      setLoading(false);
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
+  const voice = useAgentVoice(ask);
+  const inVoice = voice.phase !== "off";
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-label="Copiloto Agéntico Zeia"
-      closedby="any"
-      onClose={() => onClose()}
-      className="linear-drawer bg-white p-0 text-zinc-950 shadow-2xl"
-    >
-      <div className="flex h-full flex-col bg-white">
-        {/* Header estilo Linear */}
-        <div className="shrink-0 border-b border-zinc-200 px-5 py-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-[#e5efde]">
-                <ZeiaAvatar decorative/>
-              </span>
-              <span className="text-sm font-semibold tracking-tight text-zinc-950">
-                Zeia Copiloto Ejecutivo
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Cerrar copiloto"
-              className="inline-flex min-h-10 items-center gap-1 rounded-md px-2 text-xs font-medium text-zinc-600 transition hover:bg-[#edf3eb] hover:text-[#185640]"
-            >
-              <span>Esc</span>
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="mt-2.5 flex items-center justify-between gap-2">
-            <span className="truncate text-[11px] font-medium text-zinc-500">
-              {siteName} · {monthLabel}
-            </span>
-          </div>
+    <aside className={"zeia-agent-panel" + (guiding ? " zeia-agent-guiding" : "")}
+      aria-label="Preguntar a Zeia" onKeyDown={event => { if (event.key === "Escape" && !guiding) onClose(); }}>
+      <header className="zeia-agent-header">
+        <div className="flex items-center gap-3"><span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-[#e5efde]"><ZeiaAvatar decorative/></span><div><small>{siteName}</small><h2>Preguntar a Zeia</h2></div></div>
+        <button type="button" onClick={onClose} aria-label="Cerrar copiloto"><X size={20}/></button>
+      </header>
+      <div className="zeia-agent-controls">
+        <small>{monthLabel || "Mes seleccionado"}</small>
+        <button type="button" className="approval-button"
+          onClick={() => inVoice ? voice.stop() : voice.start(messages.length ? [] : suggestions)} disabled={loading && !inVoice}>
+          {inVoice ? <Square size={16}/> : <Mic size={16}/>}
+          {inVoice ? "Terminar voz" : "Conversar con Zeia"}
+        </button>
+      </div>
+      {inVoice && (
+        <div className="zeia-agent-voice" role="status">
+          <Headphones size={18}/><span>{PHASES[voice.phase]}</span>
+          {voice.phase === "speaking" && <button type="button" className="approval-button" onClick={voice.interrupt}>Interrumpir</button>}
         </div>
-
-        {/* Hilo completo */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {messages.map((m, idx) => {
-            const isLast = idx === messages.length - 1;
-            return (
-              <div
-                key={m.id}
-                ref={isLast ? latestMsgRef : undefined}
-                className={
-                  m.role === "user"
-                    ? "rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs font-medium text-zinc-950"
-                    : "border-b border-zinc-100 pb-4 last:border-b-0"
-                }
-              >
-                {m.role === "user" ? (
-                  <div className="flex items-start gap-2">
-                    <span className="mt-0.5 font-mono text-[10px] uppercase text-zinc-400">
-                      Tú
-                    </span>
-                    <p className="text-xs leading-relaxed text-zinc-950">{m.text}</p>
-                  </div>
-                ) : (
-                  <div>
-                    {isLast && loading && !m.text ? <ZeiaLoading layout="inline" title="Consultando las cifras de la sede…"/>
-                      : <FormattedMessage text={m.text} />}
-
-                    {m.toolTrace && m.toolTrace.length > 0 && (
-                      <LinearTraceDetails trace={m.toolTrace} />
-                    )}
-
-                    {m.id !== "welcome" && m.mode && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="text-[10px] font-medium text-zinc-400">
-                          {m.mode === "security_guardrail"
-                            ? "Política de Seguridad"
-                            : `Verificado con datos de ${siteName}`}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={onNavigateInfrastructure}
-                            className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950"
-                          >
-                            <GitBranch className="h-3 w-3" />
-                            <span>Ver Infraestructura</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={onNavigateSimulator}
-                            className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800"
-                          >
-                            <SlidersHorizontal className="h-3 w-3" />
-                            <span>Abrir Simulador</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Composer inferior */}
-        <div className="shrink-0 border-t border-zinc-200 bg-zinc-50/70 px-5 py-3.5">
-          <div className="mb-2.5 flex flex-wrap gap-1.5">
-            {SUGGESTED_QUESTIONS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                disabled={loading}
-                onClick={() => handleAsk(q)}
-                className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[10px] font-medium text-zinc-600 transition hover:border-zinc-400 hover:text-zinc-950 disabled:opacity-50"
-              >
-                {q}
+      )}
+      {voice.error && <p className="zeia-agent-error" role="status">{voice.error}</p>}
+      <div className="zeia-agent-messages" role="log" aria-label="Conversación" aria-live="polite">
+        {!messages.length && <p>Consulta qué cargos mueven el gasto de la sede o qué equipo conviene revisar.</p>}
+        {messages.map(message => (
+          <article className={"zeia-agent-message " + message.role} key={message.role + "-" + message.id}>
+            {message.role === "user" ? <p>{message.text}</p> : <FormattedAnswer text={message.text}/>}
+            {Boolean(message.sources?.length) && (
+              <details><summary>Ver respaldo</summary>{message.sources?.map(source => <p key={source}>{source}</p>)}</details>
+            )}
+            {message.guide && <button type="button" className="approval-button" onClick={() => onGuide(message.guide!)}>
+              {message.topic === "help" ? "Iniciar recorrido" : "Ver en el panel"} <ArrowUpRight size={15}/>
+            </button>}
+            {message.topic === "help" && !message.guide &&
+              <button type="button" className="approval-button" disabled={loading} onClick={() => void ask("Guíame por el panel según las necesidades de esta sede.")}>
+                Iniciar recorrido <ArrowUpRight size={15}/>
+              </button>}
+            {message.options?.map(option => (
+              <button type="button" className="approval-button" disabled={loading} key={option.label} onClick={() => void ask(option.question)}>
+                {option.label}
               </button>
             ))}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleAsk(question);
-            }}
-            className="flex gap-2"
-          >
-            <input
-              ref={inputRef}
-              type="text"
-              aria-label="Pregunta para Zeia"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Escribe tu pregunta…"
-              className="min-h-11 min-w-0 flex-1 rounded-md border border-[#cbd8ce] bg-white px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-500 focus:border-[#278461] sm:text-sm"
-            />
-            <button
-              type="submit"
-              disabled={loading || !question.trim()}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-[#185640] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#114533] disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>Enviar</span>
-            </button>
-          </form>
-        </div>
+          </article>
+        ))}
+        {loading && <p role="status">Consultando las cifras de la sede…</p>}
+        <div ref={end}/>
       </div>
-    </dialog>
+      <footer className="zeia-agent-footer">
+        {!inVoice && !messages.length && suggestions.length > 0 && (
+          <div className="zeia-agent-suggestions">
+            {suggestions.map(item => <button type="button" key={item} disabled={loading} onClick={() => void ask(item)}>{item}</button>)}
+          </div>
+        )}
+        {!inVoice && !messages.length && suggestionsUnavailable && (
+          <button type="button" className="simple-link" onClick={() => {
+            setSuggestionsUnavailable(false);
+            setSuggestionAttempt(attempt => attempt + 1);
+          }}>Volver a generar preguntas</button>
+        )}
+        <form onSubmit={event => { event.preventDefault(); void ask(question); }}>
+          <input ref={input} aria-label="Pregunta para Zeia" value={question} maxLength={500}
+            onChange={event => setQuestion(event.target.value)} placeholder="Pregunta sobre el gasto de tu sede…" />
+          <button type="submit" className="primary-action" disabled={question.trim().length < 2 || loading}>
+            <Send size={16}/> Enviar
+          </button>
+        </form>
+      </footer>
+    </aside>
   );
 }

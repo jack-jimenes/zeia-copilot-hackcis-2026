@@ -24,6 +24,10 @@ class SiteNotFound(Exception):
     pass
 
 
+class InvoiceExists(Exception):
+    pass
+
+
 class EmailTaken(Exception):
     pass
 
@@ -482,9 +486,39 @@ class Storage:
             return sorted((row for row in self._read()["invoices"] if self._matches(row, owner, site_id)),
                           key=lambda row: row["ym"])
 
-    def put_invoice(self, invoice: dict) -> str | None:
+    def invoice_supplies(self, owner: str) -> dict[str, set[str]]:
+        if self.client:
+            rows = []
+            while True:
+                offset = len(rows)
+                page = (self.client.table("invoices").select("site_id,payload").eq("owner_id", owner)
+                        .order("site_id").order("ym").range(offset, offset + 199).execute().data)
+                rows.extend(page)
+                if len(page) < 200:
+                    break
+        else:
+            with self.lock:
+                rows = [row for row in self._read()["invoices"] if row["owner_id"] == owner]
+        supplies: dict[str, set[str]] = {}
+        for row in rows:
+            supply = row["payload"].get("suministro")
+            if supply:
+                supplies.setdefault(row["site_id"], set()).add(str(supply))
+        return supplies
+
+    def put_invoice(self, invoice: dict, *, replace: bool = True) -> str | None:
         owner, site_id, ym = (invoice[key] for key in ("owner_id", "site_id", "ym"))
         if self.client:
+            if not replace:
+                from postgrest.exceptions import APIError
+
+                try:
+                    self.client.table("invoices").insert(invoice).execute()
+                except APIError as exc:
+                    if exc.code == "23505":
+                        raise InvoiceExists from exc
+                    raise
+                return None
             previous = self.client.rpc("zeia_put_invoice", {
                 "p_owner": owner, "p_site": site_id, "p_ym": ym,
                 "p_payload": invoice["payload"], "p_asset_key": invoice["asset_key"],
@@ -497,6 +531,8 @@ class Storage:
             state = self._read()
             for index, row in enumerate(state["invoices"]):
                 if self._matches(row, owner, site_id) and row["ym"] == ym:
+                    if not replace:
+                        raise InvoiceExists
                     state["invoices"][index] = invoice
                     self._write(state)
                     return row["asset_key"]

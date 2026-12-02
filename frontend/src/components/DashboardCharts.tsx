@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArcElement,
   BarController,
@@ -59,13 +59,37 @@ export function BillVsUsageChart({
   selectedYm,
   onSelectMonth,
   circuitAnomalies = [],
+  focusUsageMonth,
 }: {
   months: ForensicBreakdown[];
   selectedYm: string;
   onSelectMonth: (ym: string) => void;
   circuitAnomalies?: CircuitAnomaly30Pct[];
+  focusUsageMonth?: string;
 }) {
-  const [lineMetric, setLineMetric] = useState<"mwh" | "tariff">("mwh");
+  const [preferredMetric, setLineMetric] = useState<"mwh" | "tariff">("mwh");
+  const lineMetric = focusUsageMonth ? "mwh" : preferredMetric;
+  const chartRef = useRef<ChartJS<"bar" | "line", number[], string>>(null);
+  const focusIndex = months.findIndex(row => row.ym === focusUsageMonth);
+  useEffect(() => {
+    if (focusIndex < 0) return;
+    let chart = chartRef.current;
+    const frame = requestAnimationFrame(() => {
+      chart = chartRef.current;
+      const point = chart?.getDatasetMeta(1).data[focusIndex];
+      if (!chart || !point) return;
+      const items = [{ datasetIndex: 0, index: focusIndex }, { datasetIndex: 1, index: focusIndex }];
+      chart.setActiveElements(items);
+      chart.tooltip?.setActiveElements(items, { x: point.x, y: point.y });
+      chart.update("none");
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      chart?.setActiveElements([]);
+      chart?.tooltip?.setActiveElements([], { x: 0, y: 0 });
+      chart?.update("none");
+    };
+  }, [focusIndex]);
   const labels = months.map((m) => m.label);
   const bills = months.map((m) => Math.round(m.total_bill_pen));
   const seriesLine = months.map((m) =>
@@ -116,7 +140,7 @@ export function BillVsUsageChart({
       data: bills,
       yAxisID: "y",
       backgroundColor: months.map((m) =>
-        m.ym === selectedYm ? "#185640" : "#a7c8b1",
+        m.ym === (focusUsageMonth ?? selectedYm) ? "#185640" : "#a7c8b1",
       ),
       hoverBackgroundColor: "#103c2d",
       borderRadius: 6,
@@ -193,7 +217,7 @@ export function BillVsUsageChart({
             if (ctx.datasetIndex === 0) return ` Factura: ${formatPEN(val)}`;
             if (ctx.datasetIndex === 1) {
               return lineMetric === "mwh"
-                ? ` Consumo: ${val.toLocaleString("es-PE")} MWh`
+                ? ` Consumo: ${months[ctx.dataIndex].medidor_kwh.toLocaleString("es-PE")} kWh`
                 : ` Tarifa HP: US$ ${val.toLocaleString("es-PE")}/MWh`;
             }
             return useMwhThreshold
@@ -272,6 +296,7 @@ export function BillVsUsageChart({
 
       <div className="chart-threshold-row">
         <span
+          data-tour="agent-anomalies"
           className={`threshold-pill ${
             hasCircuitAlerts
               ? "is-alert"
@@ -324,8 +349,8 @@ export function BillVsUsageChart({
         </ul>
       )}
 
-      <div className="mt-3 h-52 w-full">
-        <Chart type="bar" data={chartData} options={options} />
+      <div className="mt-3 h-52 w-full" data-tour="agent-consumption">
+        <Chart ref={chartRef} type="bar" data={chartData} options={options} />
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

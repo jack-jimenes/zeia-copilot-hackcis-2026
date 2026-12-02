@@ -826,3 +826,44 @@ button.composition-item:hover {
     box-shadow: none !important;
   }
 }
+
+.zeia-agent-panel {
+  position: fixed;
+  z-index: 40;
+  inset: 12px 12px 12px auto;
+  width: min(460px, calc(100% - 24px));
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  box-shadow: 0 16px 48px #15392a28;
+  overflow: hidden;
+}
+.zeia-agent-header, .zeia-agent-controls, .zeia-agent-footer { padding: 14px 18px; border-bottom: 1px solid var(--rule); }
+.zeia-agent-header, .zeia-agent-controls, .zeia-agent-voice, .zeia-agent-footer form { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.zeia-agent-header { background: #f4f7f0; }
+.zeia-agent-header h2 { font-size: 20px; font-weight: 700; }
+.zeia-agent-header button { padding: 8px; }
+.zeia-agent-controls label { display: grid; font-size: .8rem; gap: 4px; }
+.zeia-agent-controls select, .zeia-agent-footer input { border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; background: #fff; }
+.zeia-agent-panel .approval-button, .zeia-agent-footer .primary-action { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.zeia-agent-voice, .zeia-agent-error { padding: 10px 18px; color: var(--green); background: #eaf3e8; justify-content: flex-start; }
+.zeia-agent-error { color: #8c351b; background: #fbeae2; }
+.zeia-agent-messages { grid-row: 4; overflow: auto; padding: 14px 18px; display: grid; align-content: start; gap: 12px; font-size: .9rem; }
+.zeia-agent-message { display: grid; justify-items: start; gap: 8px; border: 1px solid var(--rule); padding: 12px; border-radius: 12px; }
+.zeia-agent-message.user { background: #f4f7f0; }
+.zeia-agent-message details { font-size: .8rem; color: var(--quiet); }
+.zeia-agent-footer { grid-row: 5; border-top: 1px solid var(--rule); border-bottom: 0; }
+.zeia-agent-footer input { min-width: 0; flex: 1; }
+.zeia-agent-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.zeia-agent-suggestions button { border: 1px solid var(--rule); border-radius: 8px; padding: 4px 8px; font-size: .8rem; }
+.zeia-agent-guiding { inset: auto 12px 12px auto; width: min(360px, calc(100% - 24px)); max-height: min(35svh, 240px); }
+.zeia-agent-guiding .zeia-agent-footer, .zeia-agent-guiding .zeia-agent-messages { display: none; }
+.agent-evidence { margin-block: 16px; }
+.agent-evidence h2 { font-size: 1.1rem; font-weight: 650; }
+.agent-evidence p { margin-top: 5px; }
+@media (max-width: 530px) {
+  .zeia-agent-panel { inset: 6px 6px 6px auto; width: calc(100% - 12px); }
+  .zeia-agent-guiding { inset: auto 6px 6px auto; }
+}

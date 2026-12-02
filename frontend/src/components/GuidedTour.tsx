@@ -2,6 +2,70 @@
 
 import { driver } from "driver.js";
 import "driver.js/dist/driver.css";
+import type { AgentGuide, AgentTarget } from "@/lib/types";
+
+const destinations: Record<AgentTarget, [string, string, string]> = {
+  period: ["report-period", "Periodo consultado", "Zeia seleccionó el mes que pediste."],
+  bill: ["agent-bill", "Total del recibo", "Aquí se muestra el importe facturado para el periodo."],
+  consumption: ["agent-consumption", "Consumo del mes", "El mes consultado está resaltado. El punto de la línea indica la energía medida."],
+  reactive: ["agent-reactive", "Cargo por reactiva", "Revisa el exceso facturado y su impacto en el gasto."],
+  equipment: ["agent-infrastructure", "Equipo medido", "Este punto del plano está vinculado a las lecturas consultadas."],
+  infrastructure: ["agent-infrastructure", "Infraestructura", "Explora pisos y circuitos de la sede."],
+  peak: ["agent-peak", "Pico en hora punta", "Revisa la demanda simultánea y los equipos identificados en ese corte."],
+  night: ["agent-night", "Consumo con la tienda cerrada", "Aquí se estima el costo de la operación fuera del horario de atención."],
+  anomalies: ["agent-anomalies", "Variaciones de consumo", "El panel compara las lecturas con el mes anterior usando el umbral del 30 %."],
+  opportunities: ["opportunities", "Oportunidades de ahorro", "Revisa las medidas y el ahorro estimado de la sede."],
+  simulator: ["simulate-savings", "Simular ahorro", "Prueba cambios de consumo y compara el impacto estimado."],
+};
+
+export function startAgentTour(guide: AgentGuide, finish: () => void, advance?: () => void) {
+  const [anchor, title, description] = destinations[guide.kind];
+  const selector = '[data-tour="' + anchor + '"]';
+  const equipment = guide.kind === "equipment" && guide.circuit;
+  const equipmentSelector = equipment ? '[data-agent-equipment="' + CSS.escape(equipment) + '"]' : null;
+  let tour: ReturnType<typeof driver> | undefined;
+  let dismissed = false;
+  let timeout = 0;
+  const observer = new MutationObserver(() => show(false));
+  function show(allowFallback: boolean) {
+    const exact = equipmentSelector ? document.querySelector(equipmentSelector) : document.querySelector(selector);
+    const target = exact || (allowFallback ? document.querySelector(selector) : null);
+    if (!target) {
+      if (allowFallback) (advance ?? finish)();
+      return;
+    }
+    observer.disconnect();
+    window.clearTimeout(timeout);
+    tour = driver({
+      nextBtnText: "Siguiente",
+      doneBtnText: advance ? "Siguiente" : "Listo",
+      popoverClass: "zeia-driver-popover",
+      onDestroyed: () => { if (!dismissed) finish(); },
+      steps: [{
+        element: target,
+        popover: {
+          title: exact && equipment ? guide.label || title : title,
+          description: exact ? description : "El equipo está medido en el histórico. Su ubicación exacta en este plano está pendiente de confirmar.",
+          onDoneClick: () => {
+            dismissed = Boolean(advance);
+            tour?.destroy();
+            advance?.();
+          },
+        },
+      }],
+    });
+    tour.drive();
+  }
+  observer.observe(document.body, { childList: true, subtree: true });
+  timeout = window.setTimeout(() => show(true), 3500);
+  show(false);
+  return () => {
+    dismissed = true;
+    observer.disconnect();
+    window.clearTimeout(timeout);
+    if (tour?.isActive()) tour.destroy();
+  };
+}
 
 export function startZeiaTour() {
   const candidates = [
@@ -48,7 +112,7 @@ export function startZeiaTour() {
       element: '[data-tour="tools-menu"]',
       popover: {
         title: "Herramientas",
-        description: "Carga el recibo eléctrico de la sede o vuelve a abrir esta guía.",
+        description: "Vuelve a abrir esta guía y consulta las herramientas de la sede.",
       },
     },
   ];

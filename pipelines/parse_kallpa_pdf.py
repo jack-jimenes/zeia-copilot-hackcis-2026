@@ -100,7 +100,7 @@ def parse_kallpa_pdf(source: str | Path | bytes, filename: str = "") -> dict[str
 
     subtotal_peajes_pen = _to_float(search(r"Sub Total Peajes\s+S/\.\s*([\d,\.]+)").group(1))
     total_peajes_pen = _to_float(
-        search(r"Sub Total Peajes[\s\S]*?Total\s+S/\.\s*([\d,\.]+)").group(1)
+        search(r"Sub Total Peajes[\s\S]*?\n[ \t]*Total[ \t]+S/\.[ \t]*([\d,\.]+)").group(1)
     )
     fose_total_pen = _to_float(
         search(r"FOSE[\s\S]*?Total\s+S/\.\s*([\d,\.]+)").group(1)

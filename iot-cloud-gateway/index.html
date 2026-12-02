@@ -75,18 +75,16 @@
               <ul id="invoice-list" class="invoice-list"></ul>
               <form id="invoice-form" class="document-form">
                 <div class="document-actions">
-                  <input id="invoice-upload" aria-label="Archivo del recibo PDF" name="file" type="file" accept=".pdf,.json" required>
-                  <button>Guardar recibo</button>
+                  <input id="invoice-upload" aria-label="Recibos Kallpa en PDF" name="files" type="file" accept=".pdf,application/pdf" multiple required>
+                  <button>Cargar recibos Kallpa</button>
                 </div>
+                <label><input type="checkbox" name="confirm_site"> Si el suministro aún no está registrado, usar esta sede</label>
               </form>
-              <form id="history-form" class="document-form history-form">
-                <label for="history-upload">Histórico de consumo</label>
+              <ul id="invoice-results" class="invoice-list" aria-live="polite"></ul>
+              <div class="document-form">
+                <strong>Histórico precargado</strong>
                 <p id="history-state"></p>
-                <div class="document-actions">
-                  <input id="history-upload" aria-label="Archivo de histórico CSV" name="file" type="file" accept=".csv" required>
-                  <button>Procesar CSV</button>
-                </div>
-              </form>
+              </div>
             </section>
             <section class="record-block" aria-labelledby="telemetry-heading">
               <h3 id="telemetry-heading">Telemetría IoT en vivo</h3>
@@ -102,12 +100,37 @@
                 <button id="refresh" type="button">Actualizar lecturas</button>
               </div>
               <div id="device-list" class="devices"></div>
+              <h4>Reproducción de septiembre</h4>
+              <p id="replay-state" aria-live="polite"></p>
+              <div class="document-actions" id="replay-controls">
+                <button id="replay-start" type="button">Iniciar</button>
+                <button id="replay-pause" type="button">Pausar</button>
+                <button id="replay-resume" type="button">Reanudar</button>
+                <button id="replay-step" type="button">Avanzar 15 min</button>
+                <button id="replay-reset" type="button">Reiniciar</button>
+                <label for="replay-speed">Velocidad</label>
+                <select id="replay-speed">
+                  <option value="1">Tiempo real</option>
+                  <option value="300">Exposición · 3 s por corte</option>
+                  <option value="3600">Avance rápido</option>
+                </select>
+              </div>
             </section>
           </div>
         </section>
       </div>
 
       <div id="permissions-panel" role="tabpanel" aria-labelledby="access-tab" hidden>
+        <details id="ai-settings" class="permissions-master">
+          <summary>Uso de IA</summary>
+          <div class="master-actions">
+            <label>Modelo de Zeia<select id="ai-model" disabled></select></label>
+            <button id="ai-refresh" type="button" class="secondary">Actualizar consumo</button>
+            <button id="ai-sol" type="button" class="secondary">Consultar saldo Sol</button>
+          </div>
+          <p id="ai-usage" role="status"></p>
+          <p id="ai-sol-balance" role="status"></p>
+        </details>
         <section class="permissions-master" aria-labelledby="master-title">
           <div class="master-heading">
             <h2 id="master-title">Empresas, Gerentes y Locales</h2>

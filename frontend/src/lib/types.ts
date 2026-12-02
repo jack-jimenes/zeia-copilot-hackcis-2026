@@ -31,6 +31,8 @@ export interface MonthOption {
 }
 
 export interface ForensicBreakdown {
+  reactive_billed_kvarh?: number | null;
+  reactive_billed_pen?: number | null;
   ym: string;
   label: string;
   total_usd: number;
@@ -627,7 +629,33 @@ export interface ToolTraceStep {
   source: string;
 }
 
-export interface ChatResponse {
+export type AgentTopic = "reactive" | "bill" | "consumption" | "equipment" | "equipment_peak" | "shutdown" |
+  "peak" | "night" | "anomalies" | "savings" | "simulation" | "help" | "general" | "clarify";
+export type AgentScope = "month" | "all_invoices";
+
+export type AgentTarget = "bill" | "consumption" | "reactive" | "equipment" | "peak" | "night" | "anomalies" |
+  "opportunities" | "infrastructure" | "simulator" | "period";
+
+export type AgentGuide = {
+  month: string;
+  navigate: boolean;
+  change_period?: boolean;
+  kind: AgentTarget;
+  targets?: AgentTarget[];
+  circuit?: string;
+  area?: string;
+  label?: string;
+  floor?: number;
+};
+
+export interface AgentTurn {
+  topic?: AgentTopic | null;
+  period?: string | null;
+  guide?: AgentGuide | null;
+  options?: { label: string; question: string }[];
+}
+
+export interface ChatResponse extends AgentTurn {
   mode: string;
   model: string;
   answer: string;

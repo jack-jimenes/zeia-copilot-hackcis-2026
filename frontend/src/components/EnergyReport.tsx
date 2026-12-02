@@ -175,11 +175,13 @@ export function EnergyReport({
   onInspect,
   onMonth,
   onApproval,
+  focusUsageMonth,
 }: {
   data: DashboardPayload;
   onInspect: (area: string) => void;
   onMonth: (month: string) => void;
   onApproval: (siteId: string, actionId: string, approved: boolean) => void;
+  focusUsageMonth?: string;
 }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState("");
@@ -381,6 +383,31 @@ export function EnergyReport({
     }
   }
 
+  if (data.has_invoice === false) {
+    const measured = data.historical_metrics;
+    return (
+      <>
+        <section className="exec-kpis" aria-label="Consumo medido del periodo">
+          <article className="kpi-card kpi-card--hero">
+            <p className="kpi-label">Consumo acumulado</p>
+            <strong className="kpi-value">{measured ? `${number(measured.energy_kwh)} kWh` : "Pendiente del primer corte"}</strong>
+          </article>
+          <article className="kpi-card" data-tour="agent-bill">
+            <p className="kpi-label">Factura del mes</p>
+            <strong className="kpi-empty">Recibo pendiente</strong>
+          </article>
+          <article className="kpi-card" data-tour="agent-reactive">
+            <p className="kpi-label">Reactiva en los alimentadores</p>
+            <strong className="kpi-empty">{measured ? `${number(measured.reactive_kvarh)} kVArh` : "Pendiente del primer corte"}</strong>
+          </article>
+        </section>
+        <section className="exec-panel agent-evidence" data-tour="bill-panel" aria-label="Historial de facturación">
+          <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} focusUsageMonth={focusUsageMonth}/>
+        </section>
+      </>
+    );
+  }
+
   return (
     <>
       {/* 1. CUATRO KPIs EJECUTIVOS: lo que importa en soles, de un vistazo */}
@@ -411,7 +438,7 @@ export function EnergyReport({
           </p>
         </article>
 
-        <article className="kpi-card">
+        <article className="kpi-card" data-tour="agent-bill">
           <div className="kpi-head">
             <span className="kpi-label-group">
               <span className="kpi-label">
@@ -436,24 +463,16 @@ export function EnergyReport({
               </span>
             )}
           </div>
-          {data.has_invoice === false ? (
-            <p className="kpi-empty">Sin recibo cargado</p>
-          ) : (
-            <strong className="kpi-value">
-              {formatPEN(current.total_bill_pen)}
-            </strong>
-          )}
+          <strong className="kpi-value">{formatPEN(current.total_bill_pen)}</strong>
           <p className="kpi-sub">
             {previous
               ? `vs. ${previous.label} (${formatPEN(previous.total_bill_pen)})`
               : "Período seleccionado"}
           </p>
-          {data.has_invoice !== false && (
-            <details className="kpi-conversion no-print">
-              <summary>Tipo de cambio</summary>
-              <p>S/ {number(data.exchange_rate, 4)} por US$ 1.</p>
-            </details>
-          )}
+          <details className="kpi-conversion no-print">
+            <summary>Tipo de cambio</summary>
+            <p>S/ {number(data.exchange_rate, 4)} por US$ 1.</p>
+          </details>
         </article>
 
         <article className="kpi-card">
@@ -540,6 +559,7 @@ export function EnergyReport({
             selectedYm={current.ym}
             onSelectMonth={onMonth}
             circuitAnomalies={data.circuit_anomalies_30pct}
+            focusUsageMonth={focusUsageMonth}
           />
         </div>
 
@@ -638,6 +658,9 @@ export function EnergyReport({
             isProjected={!hasMeters}
             onInspect={onInspect}
           />
+          {current.reactive_billed_pen != null && <p className="chart-footnote" data-tour="agent-reactive">
+            Exceso de reactiva facturado · {number(current.reactive_billed_kvarh ?? 0)} kVArh · <strong>{formatPEN(current.reactive_billed_pen)}</strong> con IGV
+          </p>}
 
           <aside
             className="coverage-strip"
@@ -677,7 +700,7 @@ export function EnergyReport({
           </aside>
         </div>
 
-        <div className="exec-panel night-panel">
+        <div className="exec-panel night-panel" data-tour="agent-night">
           <div className="panel-header">
             <div>
               <div className="panel-title-row">
@@ -870,6 +893,7 @@ export function EnergyReport({
         <section
           className="exec-panel reconcile-panel"
           aria-label="Picos de potencia en Hora Punta de 18:00 a 23:00"
+          data-tour="agent-peak"
         >
           <div className="panel-header">
             <div>

@@ -10,6 +10,7 @@ let sites = [];
 let managerRows = [];
 let telemetryRequest = false;
 let hasDeviceBindings = false;
+let replayConfigured = false;
 
 function show(id, message = "") {
   $(id).textContent = message;
@@ -43,6 +44,30 @@ function options(select, entries, placeholder, preferred = select.value) {
   if (!entries.length) select.add(new Option(placeholder, ""));
   if (entries.some(([value]) => value === preferred)) select.value = preferred;
 }
+
+async function refreshAiUsage(model) {
+  const info = await query("/admin/ai", model ? json({ model }, "PUT") : undefined);
+  const count = value => value.toLocaleString("es-PE");
+  options($("ai-model"), Object.entries(info.models).map(([id, spec]) =>
+    [id, spec.label + " · US$ " + spec.input + " entrada / " + spec.output + " salida por millón"]), "", info.model);
+  $("ai-model").disabled = !info.enabled;
+  show("ai-usage", (info.enabled ? "" : "Agente Gemini desactivado. ") +
+    count(info.tokens) + " tokens usados en " + count(info.calls) + " consultas el " + info.date +
+    " · " + count(info.local_remaining) + " de " + count(info.local_limit) + " tokens disponibles en el límite diario de ZEIA" +
+    " · Costo estimado US$ " + info.estimated_usd.toFixed(6));
+}
+
+$("ai-settings").addEventListener("toggle", () => {
+  if ($("ai-settings").open && token) void run("Buscando consumo de IA…", () => refreshAiUsage());
+});
+$("ai-refresh").addEventListener("click", () => void run("Buscando consumo de IA…", () => refreshAiUsage()));
+$("ai-model").addEventListener("change", () => void run("Guardando modelo…", () => refreshAiUsage($("ai-model").value)));
+$("ai-sol").addEventListener("click", () => void run("Consultando saldo Sol…", async () => {
+  const result = await query("/admin/ai/sol");
+  show("ai-sol-balance", result.available && typeof result.characters_remaining === "number"
+    ? result.characters_remaining.toLocaleString("es-PE") + " caracteres disponibles en Sol"
+    : "Sol no devolvió un saldo.");
+}));
 
 async function managers(preferred = $("managers").value, preferredSite = $("sites").value) {
   const { managers } = await query("/admin/managers");
@@ -164,7 +189,7 @@ const monthList = months => months.map(month => localMonth.format(new Date(month
 
 function renderDocuments({ plan_extension: extension, history_months: months, invoice_months: invoices }) {
   $("plan-state").textContent = extension ? "Plano cargado (" + extension.toUpperCase() + ")" : "Pendiente de carga · DWG o DXF";
-  $("history-state").textContent = months.length ? monthList(months) : "Pendiente de carga · CSV";
+  $("history-state").textContent = months.length ? monthList(months) : "Histórico pendiente de preparación";
   const expected = [...new Set([...months, ...invoices])].sort();
   $("invoice-count").textContent = expected.length ? `${invoices.length} de ${expected.length} recibos cargados` : "Sin recibos";
   $("invoice-count").dataset.state = invoices.length === expected.length ? "ready" : "pending";
@@ -197,9 +222,30 @@ function renderTelemetry(status) {
   else if (status.dataset_linked) state.textContent = mins === null ? "Flujo vinculado · esperando lecturas" : "Flujo vinculado · sin señal reciente";
   else state.textContent = "Sin telemetría vinculada";
   $("telemetry-age").textContent = "Última lectura: " + (mins === null ? "pendiente" : `hace ${mins} min`);
-  $("link-telemetry").hidden = Boolean(status.dataset_linked || status.is_live);
+  $("link-telemetry").hidden = Boolean(replayConfigured || status.dataset_linked || status.is_live);
   show("telemetry-spend", status.is_live && Number.isFinite(status.estimated_hourly_pen)
     ? `Costo estimado del corte · ${soles.format(status.estimated_hourly_pen)}/h` : "");
+}
+
+function renderReplay(status, available = true, hasSeptember = true) {
+  replayConfigured = status?.source === "historical_replay";
+  $("replay-controls").hidden = !available;
+  if (!available) {
+    $("replay-state").textContent = "La sede usa publicación histórica automática.";
+    return;
+  }
+  const paused = Boolean(status?.replay_paused);
+  const finished = Boolean(status?.replay_finished);
+  $("replay-state").textContent = replayConfigured
+    ? `${finished ? "Finalizada" : paused ? "En pausa" : "Reproduciendo"} · ${localTime.format(new Date(status.last_virtual_ts ?? status.replay_as_of))} · ${status.blocks_received} cortes`
+    : hasSeptember ? "Preparada para iniciar desde el 1 de septiembre." : "El histórico aún no incluye septiembre.";
+  $("replay-start").disabled = replayConfigured || !hasSeptember;
+  $("replay-pause").disabled = !replayConfigured || paused || finished;
+  $("replay-resume").disabled = !replayConfigured || !paused || finished;
+  $("replay-step").disabled = !replayConfigured || finished;
+  $("replay-reset").disabled = !replayConfigured;
+  $("replay-speed").disabled = !replayConfigured || finished;
+  $("replay-speed").value = String(status?.replay_speed ?? 1);
 }
 
 function renderPublishedDevices(status) {
@@ -235,6 +281,7 @@ async function refreshConnection({ includeSchedule = false } = {}) {
   const gateway = await query(sitePath() + "/gateway");
   if (refresh !== selectedGateway) return;
   renderDocuments(gateway.documents);
+  renderReplay(gateway.replay, gateway.replay_available, gateway.documents.history_months.includes("2026-09"));
   renderTelemetry(gateway.status);
   $("telemetry-interval").textContent = `Intervalo de corte: ${gateway.interval_minutes ?? 15} min`;
   if (includeSchedule) renderSchedule(gateway.operating_hours);
@@ -291,7 +338,8 @@ async function selectSite() {
     return;
   }
   show("context-empty", "Cargando ficha del local…");
-  for (const id of ["plan-form", "history-form", "invoice-form"]) $(id).reset();
+  for (const id of ["plan-form", "invoice-form"]) $(id).reset();
+  $("invoice-results").replaceChildren();
   await refreshConnection({ includeSchedule: true });
   $("site-title").textContent = "Ficha operativa: " + site.name;
   $("site-responsible").textContent = "Responsable: " + manager.name + " (" + manager.company + ")";
@@ -319,6 +367,16 @@ async function pollTelemetry() {
   }
 }
 setInterval(() => void pollTelemetry(), 30000);
+setInterval(async () => {
+  if (busy || !replayConfigured || !token || document.hidden || $("site-record").hidden) return;
+  const current = selectedGateway;
+  try {
+    const status = await query(sitePath() + "/replay");
+    if (!busy && selectedGateway === current) renderReplay(status);
+  } catch {
+    if (!busy && selectedGateway === current) $("replay-state").textContent = "Estado de reproducción sin confirmar.";
+  }
+}, 3000);
 
 const tabs = [$("operation-tab"), $("access-tab")];
 function showTab(active) {
@@ -490,15 +548,47 @@ for (const dialog of ["manager-dialog", "site-dialog", "edit-dialog"]) {
   modal.querySelector("[data-close]").addEventListener("click", () => { if (!busy) modal.close(); });
   modal.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
 }
-for (const [id, path, message, result] of [
-  ["invoice-form", "/invoices", "Leyendo recibo…", "Recibo guardado."],
-  ["history-form", "/history", "Procesando el histórico del local…", "Histórico procesado."],
-  ["plan-form", "/plan", "Leyendo el plano CAD…", "Plano CAD actualizado."],
-]) {
-  form(id, message, async (fields, element) => {
-    await query(sitePath() + path, { method: "POST", body: fields });
-    element.reset();
-    await refreshConnection();
-    return result;
+form("plan-form", "Leyendo el plano CAD…", async (fields, element) => {
+  await query(sitePath() + "/plan", { method: "POST", body: fields });
+  element.reset();
+  await refreshConnection();
+  return "Plano CAD actualizado.";
+});
+
+form("invoice-form", "Leyendo recibos Kallpa…", async (fields, element) => {
+  const files = fields.getAll("files");
+  const list = $("invoice-results");
+  list.replaceChildren();
+  const owner = $("managers").value;
+  const selectedSite = fields.has("confirm_site") ? $("sites").value : null;
+  let saved = 0;
+  for (let index = 0; index < files.length; index += 20) {
+    const body = new FormData();
+    for (const file of files.slice(index, index + 20)) body.append("files", file);
+    if (selectedSite) body.append("selected_site", selectedSite);
+    const { results } = await query(`/admin/managers/${encodeURIComponent(owner)}/invoices`, { method: "POST", body });
+    for (const result of results) {
+      if (result.status === "saved") saved++;
+      const row = document.createElement("li");
+      row.textContent = [result.filename, result.site_name, result.month, result.message].filter(Boolean).join(" · ");
+      list.append(row);
+    }
+  }
+  if (saved === files.length) element.reset();
+  await refreshConnection();
+  return `${saved} de ${files.length} recibos guardados.`;
+});
+
+$("replay-start").addEventListener("click", () => void run("Iniciando reproducción…", async () => {
+  await query(sitePath() + "/replay", { method: "POST" });
+  await refreshConnection();
+}));
+function controlReplay(action, speed) {
+  void run("Actualizando reproducción…", async () => {
+    renderReplay(await query(sitePath() + "/replay", json({ action, speed }, "PUT")));
   });
 }
+for (const action of ["pause", "resume", "step", "reset"]) {
+  $("replay-" + action).addEventListener("click", () => controlReplay(action));
+}
+$("replay-speed").addEventListener("change", event => controlReplay("speed", Number(event.target.value)));

@@ -22,6 +22,8 @@ class Settings(BaseSettings):
 
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_DYNAMIC_AGENT: bool = False
+    GEMINI_AGENT_DAILY_TOKENS: int = Field(default=60000, ge=0)
     GEMINI_IMAGE_MODEL: str = "gemini-3.1-flash-image"
     FLOORPLAN_IMAGE_MODE: Literal["auto", "svg"] = "auto"
     CAD_CLUSTER_EPS: float | None = Field(default=None, gt=0, allow_inf_nan=False)
