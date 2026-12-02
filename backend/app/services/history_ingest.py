@@ -345,6 +345,57 @@ def _gold(con, *, power_quality: bool = True) -> dict:
             month[group][code] = stats
     for ym, hour, kw, kwh in moments:
         months[ym]["hours"].append({"hr": hour, "total_kw": round(kw, 4), "energy_kwh": round(kwh, 4)})
+    peak_rows = con.execute("""
+        WITH hp AS (
+            SELECT strftime(ts15, '%Y-%m') AS ym, ts15,
+                   sum(if(included_in_total, avg_kw, 0)) AS site_kw
+            FROM silver
+            WHERE date_part('hour', ts15) BETWEEN 18 AND 22
+            GROUP BY 1, 2
+        ),
+        max_hp AS (
+            SELECT ym, ts15 AS peak_ts, site_kw AS peak_kw
+            FROM hp
+            QUALIFY row_number() OVER (PARTITION BY ym ORDER BY site_kw DESC, ts15 ASC) = 1
+        )
+        SELECT m.ym, strftime(m.peak_ts, '%Y-%m-%d %H:%M'), round(m.peak_kw, 2),
+               s.circuit_code, s.area_id, round(s.avg_kw, 2),
+               NOT EXISTS (
+                   SELECT 1 FROM silver c
+                   WHERE c.ts15 = s.ts15 AND c.parent_code = s.circuit_code
+               ) AS is_leaf
+        FROM max_hp m
+        JOIN silver s ON s.ts15 = m.peak_ts
+        WHERE s.avg_kw > 0
+          AND s.circuit_code NOT IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia')
+        ORDER BY m.ym, s.avg_kw DESC
+    """).fetchall()
+    peak_by_ym: dict[str, dict] = {}
+    for ym, peak_ts, peak_kw, code, area_id, kw, is_leaf in peak_rows:
+        bucket = peak_by_ym.setdefault(ym, {"peak_kw": float(peak_kw), "peak_ts": peak_ts, "leaf": [], "all": []})
+        item = (code, area_id, float(kw))
+        bucket["all"].append(item)
+        if is_leaf:
+            bucket["leaf"].append(item)
+    for ym, info in peak_by_ym.items():
+        if ym not in months:
+            continue
+        chosen = info["leaf"] or info["all"]
+        peak_kw = info["peak_kw"]
+        months[ym]["peak_hp"] = {
+            "peak_kw": round(peak_kw, 2),
+            "peak_timestamp": info["peak_ts"],
+            "window": "18:00 a 23:00",
+            "devices": [
+                {
+                    "circuit_code": code,
+                    "area_id": area_id,
+                    "kw": round(kw, 2),
+                    "share_pct": round(100 * kw / peak_kw, 1) if peak_kw > 0 else 0.0,
+                }
+                for code, area_id, kw in chosen
+            ],
+        }
     for ym, number, area, kwh in con.execute("""
         SELECT strftime(ts15, '%Y-%m'), floor_number, area_id, sum(kwh)
         FROM silver WHERE included_in_floor GROUP BY 1, 2, 3
@@ -469,7 +520,8 @@ def process_history_csv(content: bytes | BinaryIO, circuits: list[dict], floors:
                                 OVER (PARTITION BY ts15) AS split_mains
                         FROM merged
                     )
-                    SELECT i.*, avg_kvar * 0.25 AS kvarh, date_part('hour', ts15) < 7 AS is_night,
+                    SELECT i.*, avg_kvar * 0.25 AS kvarh,
+                           (date_part('hour', ts15) >= 23 OR date_part('hour', ts15) < 7) AS is_night,
                            CASE WHEN i.circuit_code IN ('ttatr1', 'ttatr1normal', 'ttatr1emergencia')
                                 THEN feeders = 0 AND (i.circuit_code <> 'ttatr1' OR split_mains = 0)
                                 ELSE NOT EXISTS (SELECT 1 FROM merged p

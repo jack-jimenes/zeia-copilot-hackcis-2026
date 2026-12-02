@@ -64,14 +64,14 @@ def iot_status(owner: str, site_id: str, *, verify_owner: bool = True) -> dict:
 def _alerts(site: dict, timestamp: datetime, demand: float, contracted_kw: float) -> list[dict]:
     history = site.get("history_summary", {}).get("months", {})
     profiles = history.get(timestamp.strftime("%Y-%m")) or (history[max(history)] if history else {})
-    hours = [item["total_kw"] for item in profiles.get("hours", []) if item["hr"] < 7]
+    hours = [item["total_kw"] for item in profiles.get("hours", []) if item["hr"] >= 23 or item["hr"] < 7]
     if 18 <= timestamp.hour < 23:
         historical_peak = profiles.get("site", {}).get("peak_kw", 0)
         reference = max(30, historical_peak * 1.20) if historical_peak else 100
         limit = contracted_kw if contracted_kw > 0 else reference
         title, kind = "Demanda inusual en hora punta", "peak"
         message = "Revisa si varios equipos de alto consumo se encendieron al mismo tiempo."
-    elif timestamp.hour < 7:
+    elif timestamp.hour >= 23 or timestamp.hour < 7:
         limit = max(10, mean(hours) * 1.50) if hours else 30
         title, kind = "Consumo inusual de madrugada", "night"
         message = "Revisa qué equipos permanecieron encendidos con la sede cerrada."

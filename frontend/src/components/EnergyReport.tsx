@@ -291,7 +291,7 @@ export function EnergyReport({
       ? Math.max(8, Math.min(100, (100 * value) / projectedBaseline30d))
       : 100;
 
-  // Perfil horario 00–24h y madrugada (00–07h)
+  // Perfil horario 00–24h y puertas cerradas (23:00–07:00)
   const nightSharePct = (() => {
     if (
       data.historical_metrics &&
@@ -305,17 +305,32 @@ export function EnergyReport({
         0,
       );
       const nightKw = data.hourly_profile
-        .filter((pt) => pt.hr >= 0 && pt.hr <= 6)
+        .filter((pt) => pt.hr >= 23 || pt.hr < 7)
         .reduce((sum, pt) => sum + Math.max(0, pt.total_kw), 0);
       if (totalKw > 0) return (100 * nightKw) / totalKw;
     }
     return null;
   })();
 
+  const closedDoors = data.closed_doors_analysis;
+  const nightPen =
+    closedDoors && closedDoors.cost_pen > 0
+      ? closedDoors.cost_pen
+      : current.desperdicio_nocturno_pen;
+  const nightUsd =
+    closedDoors && closedDoors.cost_usd > 0
+      ? closedDoors.cost_usd
+      : current.desperdicio_nocturno_usd ??
+        (data.exchange_rate > 0 ? nightPen / data.exchange_rate : 0);
+
   const hourlySvg = buildHourlyPaths(data.hourly_profile);
   const nightBandWidth = hourToX(NIGHT_BAND_END_HOUR);
+  const lateNightBandStart = hourToX(22.5);
   const hasNightStats =
-    nightSharePct !== null || current.desperdicio_nocturno_pen > 0;
+    nightSharePct !== null ||
+    nightPen > 0 ||
+    Boolean(closedDoors?.high_consumption_circuits?.length);
+  const peakHp = data.peak_demand_hp;
 
   const sortedFloors = [...data.floor_comparison].sort(
     (a, b) =>
@@ -524,6 +539,7 @@ export function EnergyReport({
             months={months}
             selectedYm={current.ym}
             onSelectMonth={onMonth}
+            circuitAnomalies={data.circuit_anomalies_30pct}
           />
         </div>
 
@@ -667,11 +683,11 @@ export function EnergyReport({
               <div className="panel-title-row">
                 <h2>Tu tienda sigue gastando cerrada</h2>
                 <InfoTip
-                  label="Consumo de madrugada"
-                  text="Consumo por hora del día. La franja rosada es la madrugada (00:00 a 07:00), cuando la tienda está cerrada al público."
+                  label="Consumo con puertas cerradas (23:00 a 07:00)"
+                  text="Consumo por hora del día. La franja rosada marca el horario de cierre (23:00 a 07:00), identificando si Iluminación o Aire Acondicionado siguen consumiendo alto y cuánto dinero en S/ y US$ se quema."
                 />
               </div>
-              <p>Madrugada, de 00:00 a 07:00.</p>
+              <p>Puertas cerradas, de 23:00 a 07:00 (11:00 p. m. a 7:00 a. m.).</p>
             </div>
           </div>
 
@@ -686,18 +702,50 @@ export function EnergyReport({
                 </strong>
               </div>
               <div>
-                <small>Evitable al mes</small>
+                <small>Quemado cerrada (23:00–07:00)</small>
                 <strong className="text-waste">
-                  {current.desperdicio_nocturno_pen > 0
-                    ? formatPEN(current.desperdicio_nocturno_pen)
-                    : "—"}
+                  {nightPen > 0 ? formatPEN(nightPen) : "—"}
                 </strong>
+                {nightUsd > 0 && (
+                  <small>US$ {number(nightUsd, 2)} / mes</small>
+                )}
               </div>
             </div>
           ) : (
             <p className="panel-footnote">
-              Sube el histórico horario para medir el gasto de madrugada.
+              Sube el histórico horario para medir el gasto de 23:00 a 07:00.
             </p>
+          )}
+
+          {closedDoors && (closedDoors.high_consumption_circuits.length > 0 || data.historical_metrics) && (
+            <div className="mt-1 space-y-1 text-xs text-[#52675d]">
+              {closedDoors.high_consumption_circuits.length > 0 ? (
+                <>
+                  <p className="font-semibold text-[#8a3f19]">
+                    Consumo alto de madrugada:{" "}
+                    {[
+                      closedDoors.lighting_high_night ? "Iluminación" : null,
+                      closedDoors.hvac_high_night ? "Aire Acondicionado" : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" y ")}
+                  </p>
+                  <ul className="space-y-0.5">
+                    {closedDoors.high_consumption_circuits.slice(0, 3).map((c) => (
+                      <li key={c.circuit_id}>
+                        • {c.friendly_name} ({c.area_label}):{" "}
+                        <strong>{number(c.night_avg_kw, 1)} kW</strong> ·{" "}
+                        {formatPEN(c.est_night_pen)} (US$ {number(c.est_night_usd, 2)})
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <p>
+                  Iluminación y Aire Acondicionado dentro de rango mínimo entre 23:00 y 07:00.
+                </p>
+              )}
+            </div>
           )}
 
           <div className="night-chart-box">
@@ -705,7 +753,7 @@ export function EnergyReport({
               viewBox="0 0 600 220"
               className="night-chart-svg"
               role="img"
-              aria-label="Consumo por hora del día con la franja de madrugada de 00h a 07h resaltada"
+              aria-label="Consumo por hora del día con la franja de puertas cerradas de 23h a 07h resaltada"
             >
               <rect
                 x="0"
@@ -713,6 +761,14 @@ export function EnergyReport({
                 width={nightBandWidth}
                 height={NIGHT_CHART.bottom}
                 rx="6"
+                fill="#f6dccd"
+              />
+              <rect
+                x={lateNightBandStart}
+                y="0"
+                width={NIGHT_CHART.width - lateNightBandStart}
+                height={NIGHT_CHART.bottom}
+                rx="4"
                 fill="#f6dccd"
               />
               <path d={hourlySvg.areaPath} fill="#a9cbb5" fillOpacity="0.88" />
@@ -809,6 +865,83 @@ export function EnergyReport({
           )}
         </div>
       </section>
+
+      {peakHp && (peakHp.peak_kw > 0 || peakHp.devices.length > 0) && (
+        <section
+          className="exec-panel reconcile-panel"
+          aria-label="Picos de potencia en Hora Punta de 18:00 a 23:00"
+        >
+          <div className="panel-header">
+            <div>
+              <div className="panel-title-row">
+                <h2>Pico de potencia en Hora Punta (18:00 a 23:00)</h2>
+                <InfoTip
+                  label="Cómo impacta el pico en Hora Punta"
+                  text={peakHp.impact_explanation}
+                />
+              </div>
+              <p>
+                {peakHp.peak_timestamp
+                  ? `Pico máximo simultáneo registrado el ${peakHp.peak_timestamp}.`
+                  : "Franja de 6:00 p. m. a 11:00 p. m. que define el cargo de potencia del recibo."}
+              </p>
+            </div>
+            <span className="threshold-pill is-warn">
+              Infla hasta 5x el costo de potencia
+            </span>
+          </div>
+
+          <dl className="reconcile-grid">
+            <div>
+              <dt>Pico máximo simultáneo (kW)</dt>
+              <dd>{peakHp.peak_kw > 0 ? `${number(peakHp.peak_kw, 1)} kW` : "—"}</dd>
+            </div>
+            <div>
+              <dt>Impacto recuperable en potencia</dt>
+              <dd className="text-waste">
+                {formatPEN(peakHp.recoverable_peak_pen)}/mes
+                <small className="block font-normal">
+                  US$ {number(peakHp.recoverable_peak_usd, 2)} ·{" "}
+                  {number(peakHp.recoverable_peak_kw, 1)} kW escalonables
+                </small>
+              </dd>
+            </div>
+            <div>
+              <dt>Cargo estimado por pico HP</dt>
+              <dd>
+                {peakHp.est_peak_billing_pen > 0
+                  ? formatPEN(peakHp.est_peak_billing_pen)
+                  : "—"}
+                {peakHp.est_peak_billing_usd > 0 && (
+                  <small className="block font-normal">
+                    US$ {number(peakHp.est_peak_billing_usd, 2)} al mes
+                  </small>
+                )}
+              </dd>
+            </div>
+          </dl>
+
+          {peakHp.devices.length > 0 ? (
+            <div>
+              <small className="block font-semibold text-[#1c342c]">
+                Dispositivos responsables del pico simultáneo:
+              </small>
+              <div className="opp-pills mt-1.5">
+                {peakHp.devices.slice(0, 6).map((dev) => (
+                  <span key={dev.circuit_id} className="opp-pill">
+                    {dev.friendly_name} ({dev.circuit_code}):{" "}
+                    <strong className="ml-1">
+                      {number(dev.kw, 1)} kW ({number(dev.share_pct, 1)} %)
+                    </strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="panel-footnote">{peakHp.impact_explanation}</p>
+          )}
+        </section>
+      )}
 
       {/* 4. QUÉ HACER PRIMERO: oportunidades ordenadas por soles */}
       <section

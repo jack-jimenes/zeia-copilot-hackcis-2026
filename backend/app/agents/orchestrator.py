@@ -21,9 +21,13 @@ _GUARD = re.compile(
 )
 SYSTEM_PROMPT = (
     "Eres Zeia Copilot, asesor de eficiencia energética para gerencia. "
-    "Consulta las herramientas antes de citar cifras. Responde en español y en soles. "
+    "Consulta las herramientas antes de citar cifras. Responde en español, en soles (S/) y también en dólares (US$) "
+    "al reportar el consumo nocturno con puertas cerradas (23:00 a 07:00). "
+    "Detalla: (1) alertas de circuitos/equipos que superaron el promedio del mes anterior +30 %, "
+    "(2) si Iluminación o Aire Acondicionado consumen alto de madrugada (23:00 a 07:00), y "
+    "(3) qué dispositivos generan el pico máximo simultáneo en Hora Punta (18:00 a 23:00), su kW, momento y cómo infla hasta 5 veces el costo de potencia del recibo. "
     "Distingue los importes del recibo de las estimaciones por validar. Limítate a la sede activa "
-    "y a las áreas operativas. Usa una explicación breve con medidas que se puedan revisar en el panel."
+    "y a las áreas operativas."
 )
 _AREAS = (
     ("climatizacion", r"aire|climatiz|enfriador|chiller"),
@@ -45,30 +49,103 @@ def _intent(question: str) -> tuple[str, dict]:
     if re.search(r"simul|proyect|escala|locales|que pasaria", text):
         count = re.search(r"\b([1-9][0-9]{0,2})\s+(?:locales|sedes|tiendas)\b", text)
         return "simulate_executive_savings", {"num_sites": min(int(count[1]), 300)} if count else {}
+    if re.search(
+        r"anomalia|30\s*%|sobreconsumo|mes anterior|fantasma|madrugada|puertas cerradas|23:00|11\s*p\.?m|"
+        r"hora punta|18:00|6\s*p\.?m|pico.*simult|simult.*pico|5 veces|dispositivos.*pico|causan.*pico|"
+        r"desperdicio|noche|nocturn|picos|oportunidad|medidas",
+        text,
+    ):
+        return "get_peak_and_night_incidents", {}
     for area, pattern in _AREAS:
         if re.search(pattern, text):
             return "query_circuit_metrics", {"area": area}
-    if re.search(r"desperdicio|ahorro|noche|picos|oportunidad|medidas", text):
-        return "get_peak_and_night_incidents", {}
     return "get_monthly_forensic", {}
 
 
 def _deterministic(name: str, result: dict) -> str:
     if name == "query_circuit_metrics":
-        return "\n".join(
-            f"{row['area']}: gasto estimado S/ {row['cost_pen']:,.2f} y ahorro por validar de S/ {row['monthly_savings_pen']:,.2f} al mes."
-            for row in result["areas"]
-        )
+        lines = []
+        for row in result["areas"]:
+            lines.append(
+                f"{row['area']}: gasto estimado S/ {row['cost_pen']:,.2f} y ahorro por validar de S/ {row['monthly_savings_pen']:,.2f} al mes."
+            )
+            for anom in row.get("anomalias_30_pct") or []:
+                lines.append(
+                    f"  • Alerta +30 % en {anom['circuito']} ({anom['codigo']}): +{anom['variacion_pct']}% "
+                    f"({anom['consumo_actual']} vs. {anom['promedio_mes_anterior']} {anom['unit']} mes previo)."
+                )
+            for nc in row.get("consumo_alto_madrugada_23_07") or []:
+                lines.append(
+                    f"  • Consumo alto de madrugada (23:00–07:00) en {nc['circuito']}: {nc['night_avg_kw']} kW prom. "
+                    f"(S/ {nc['costo_pen']:,.2f} / US$ {nc['costo_usd']:,.2f})."
+                )
+        return "\n".join(lines)
     if name == "simulate_executive_savings":
         return (f"Para {result['locales_proyectados']} sede(s), el ahorro anual proyectado es "
                 f"S/ {result['proyeccion_anual_pen']:,.2f}. La medida se debe validar con lecturas propias.")
     if name == "get_peak_and_night_incidents":
-        return "\n".join(
-            f"{row['area']}: S/ {row['ahorro_mensual_pen']:,.2f} al mes por validar."
-            for row in result["oportunidades"]
-        ) or "El recibo actual aún no permite cuantificar oportunidades de ahorro por área."
-    return (f"El total del período es S/ {result['total_bill_pen']:,.2f}. "
-            f"Las oportunidades estimadas suman S/ {result['desperdicio_total_pen']:,.2f} al mes.")
+        sections: list[str] = []
+        anom30 = result.get("anomalias_30_pct") or []
+        if anom30:
+            top30 = "; ".join(
+                f"{a['circuito']} ({a['codigo']}): +{a['variacion_pct']}% ({a['consumo_actual']} vs. {a['promedio_mes_anterior']} {a['unit']})"
+                for a in anom30[:4]
+            )
+            sections.append(f"Alertas +30 % sobre el mes anterior: {top30}.")
+        else:
+            sections.append("Alertas +30 %: ningún circuito superó el umbral de +30 % frente al mes anterior disponible.")
+
+        night = result.get("consumo_nocturno_23_07") or {}
+        flags = []
+        if night.get("iluminacion_consumo_alto"):
+            flags.append("Iluminación")
+        if night.get("aire_acondicionado_consumo_alto"):
+            flags.append("Aire Acondicionado")
+        night_detail = (
+            f"Consumo fantasma con puertas cerradas (23:00 a 07:00): se queman S/ {night.get('costo_pen', 0):,.2f} "
+            f"(US$ {night.get('costo_usd', 0):,.2f}) al mes"
+        )
+        if flags:
+            circs = ", ".join(
+                f"{c['circuito']} ({c['night_avg_kw']} kW)" for c in (night.get("circuitos_altos") or [])[:4]
+            )
+            night_detail += f", con consumo alto en {' y '.join(flags)}" + (f" ({circs})" if circs else "")
+        sections.append(night_detail + ".")
+
+        peak = result.get("pico_hora_punta_18_23") or {}
+        if peak.get("peak_kw", 0) > 0:
+            devs = peak.get("dispositivos_responsables") or []
+            dev_text = (
+                ", ".join(f"{d['nombre']} ({d['kw']} kW, {d['share_pct']}%)" for d in devs[:4])
+                if devs
+                else "pendiente de desagregación por dispositivo (requiere histórico 15-min)"
+            )
+            when = f" el {peak['peak_timestamp']}" if peak.get("peak_timestamp") else ""
+            sections.append(
+                f"Pico en Hora Punta (18:00 a 23:00): {peak['peak_kw']:,.1f} kW{when}. "
+                f"Dispositivos responsables: {dev_text}. "
+                f"Ese pico simultáneo infla hasta 5 veces el costo de potencia del recibo "
+                f"(impacto recuperable: S/ {peak.get('recoverable_peak_pen', 0):,.2f} / US$ {peak.get('recoverable_peak_usd', 0):,.2f} al mes)."
+            )
+
+        opps = result.get("oportunidades") or []
+        if opps:
+            sections.append(
+                "Oportunidades mensuales: "
+                + "; ".join(f"{row['area']}: S/ {row['ahorro_mensual_pen']:,.2f}" for row in opps)
+                + "."
+            )
+        return "\n".join(sections)
+    night = result.get("consumo_nocturno_23_07") or {}
+    peak = result.get("pico_hora_punta_18_23") or {}
+    return (
+        f"El total del período es S/ {result['total_bill_pen']:,.2f}. "
+        f"Las oportunidades estimadas suman S/ {result['desperdicio_total_pen']:,.2f} al mes "
+        f"(nocturno 23:00–07:00: S/ {night.get('costo_pen', result.get('desperdicio_nocturno_pen', 0)):,.2f} / "
+        f"US$ {night.get('costo_usd', result.get('desperdicio_nocturno_usd', 0)):,.2f}; "
+        f"pico Hora Punta 18:00–23:00: {peak.get('peak_kw', 0):,.1f} kW; "
+        f"alertas +30 %: {result.get('anomalias_30_pct_count', 0)})."
+    )
 
 
 def _gemini(dashboard: dict, tool: str, args: dict, aggregate: dict, stream: bool):

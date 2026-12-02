@@ -1442,3 +1442,72 @@ def test_demo_auth_and_curated_cad_executive_upload(client, manager, site, monke
     assert demo_db.json()["is_demo"] is True
     demo_headers = {"Authorization": f"Bearer {demo_db.json()['token']}"}
     assert client.delete(f"/api/sites/{site_id}", headers=demo_headers).status_code == 403
+
+
+def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
+    site_id = register_plan(client, manager[1]).json()["site"]["site_id"]
+    headers = manager[1]
+    # Agregar recibo de setiembre para comparar agosto vs setiembre
+    inv = client.post("/api/invoices/upload", headers=headers, data={"site_id": site_id},
+                      files={"file": ("setiembre.pdf", invoice_pdf("Setiembre 2026", "7500.00"), "application/pdf")})
+    assert inv.status_code == 200, inv.text
+
+    # CSV multi-mes con:
+    # - Regla 1: TD-A1 sube de 10 kW (ago) a 20 kW (set) (+100 % > +30 %), TD-A2 se mantiene igual (10 kW -> 10 kW)
+    # - Regla 2: horario 23:00–07:00 incluye 23:15 y 01:00; TD-A1 (Iluminación) y CHILLER-1 (Aire Acondicionado) consumen alto de madrugada
+    # - Regla 3: Hora Punta 18:00–23:00 tiene pico simultáneo el 2026-09-15 19:30 con CHILLER-1 (120 kW) + TD-A1 (30 kW) + C-003 (15 kW)
+    rows = [
+        "Fecha,Hora,Punto de Medicion,kW",
+        "2026-08-15,12:00,TD-A1,10",
+        "2026-08-15,12:00,TD-A2,10",
+        "2026-08-15,19:00,CHILLER-1,40",
+        "2026-09-15,12:00,TD-A1,20",
+        "2026-09-15,12:00,TD-A2,10",
+        "2026-09-15,23:15,TD-A1,24",
+        "2026-09-15,23:15,CHILLER-1,18",
+        "2026-09-15,19:30,CHILLER-1,120",
+        "2026-09-15,19:30,TD-A1,30",
+        "2026-09-15,19:30,C-003,15",
+    ]
+    upload = client.post(
+        f"/api/sites/{site_id}/ingest-history",
+        headers=headers,
+        files={"file": ("historico.csv", "\n".join(rows) + "\n", "text/csv")},
+    )
+    assert upload.status_code == 200, upload.text
+    dash = dashboard(client, manager, site_id)
+    assert dash["selected_month"] == "2026-09"
+
+    # Regla 1: +30 % por circuito/equipo
+    anoms30 = {row["circuit_id"]: row for row in dash["circuit_anomalies_30pct"]}
+    assert "tda1" in anoms30 and anoms30["tda1"]["variacion_pct"] > 30
+    assert "tda2" not in anoms30
+
+    # Regla 2: Puertas cerradas 23:00 a 07:00 en Iluminación y Aire Acondicionado, en S/ y US$
+    closed = dash["closed_doors_analysis"]
+    assert closed["window"] == "23:00 a 07:00"
+    assert closed["night_kwh"] == pytest.approx((24 + 18) * 0.25)
+    assert closed["lighting_high_night"] is True
+    assert closed["hvac_high_night"] is True
+    assert closed["cost_pen"] > 0 and closed["cost_usd"] > 0
+    assert dash["current_kpis"]["desperdicio_nocturno_usd"] > 0
+
+    # Regla 3: Pico simultáneo en Hora Punta 18:00 a 23:00 y dispositivos responsables
+    peak = dash["peak_demand_hp"]
+    assert peak["window"] == "18:00 a 23:00"
+    assert peak["peak_kw"] == pytest.approx(165.0)
+    assert peak["peak_timestamp"] == "2026-09-15 19:30"
+    assert [d["circuit_id"] for d in peak["devices"][:3]] == ["chiller1", "tda1", "c003"]
+    assert "5 veces" in peak["impact_explanation"]
+
+    # Agente IA expone las 3 reglas
+    chat = client.post(
+        "/api/agent/chat",
+        headers=headers,
+        json={"site_id": site_id, "month": "2026-09", "question": "¿Qué anomalías +30 %, consumo nocturno y pico en hora punta hay?"},
+    )
+    assert chat.status_code == 200, chat.text
+    answer = chat.json()["answer"]
+    assert "23:00" in answer and "US$" in answer and "S/" in answer
+    assert "Iluminación" in answer and "Aire Acondicionado" in answer
+    assert "18:00" in answer and "5 veces" in answer and "165.0" in answer

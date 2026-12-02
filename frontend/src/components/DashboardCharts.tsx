@@ -21,7 +21,11 @@ import {
 } from "chart.js";
 import { Chart, Doughnut } from "react-chartjs-2";
 import { formatPEN } from "@/lib/api";
-import type { BusinessAreaCard, ForensicBreakdown } from "@/lib/types";
+import type {
+  BusinessAreaCard,
+  CircuitAnomaly30Pct,
+  ForensicBreakdown,
+} from "@/lib/types";
 import { InfoTip } from "./InfoTip";
 
 ChartJS.register(
@@ -54,10 +58,12 @@ export function BillVsUsageChart({
   months,
   selectedYm,
   onSelectMonth,
+  circuitAnomalies = [],
 }: {
   months: ForensicBreakdown[];
   selectedYm: string;
   onSelectMonth: (ym: string) => void;
+  circuitAnomalies?: CircuitAnomaly30Pct[];
 }) {
   const [lineMetric, setLineMetric] = useState<"mwh" | "tariff">("mwh");
   const labels = months.map((m) => m.label);
@@ -84,10 +90,13 @@ export function BillVsUsageChart({
       ? 100 * (current.medidor_kwh / previous.medidor_kwh - 1)
       : null;
 
-  const exceedsEnergy30 = energyChangePct !== null && energyChangePct >= 30;
-  const exceedsBill30 = billChangePct !== null && billChangePct >= 30;
+  const exceedsEnergy30 = energyChangePct !== null && energyChangePct > 30;
+  const exceedsBill30 = billChangePct !== null && billChangePct > 30;
+  const hasCircuitAlerts = circuitAnomalies.length > 0;
   const thresholdActive =
-    exceedsEnergy30 || (energyChangePct === null && exceedsBill30);
+    hasCircuitAlerts ||
+    exceedsEnergy30 ||
+    (energyChangePct === null && exceedsBill30);
 
   const useMwhThreshold = Boolean(
     lineMetric === "mwh" && previous && previous.medidor_kwh > 0,
@@ -232,7 +241,7 @@ export function BillVsUsageChart({
             </h2>
             <InfoTip
               label="Cómo leer el umbral +30 %"
-              text="Siguiendo el criterio Zeia, se alerta sobreconsumo cuando la energía del mes supera en +30 % al promedio del mes anterior. Cambia entre Consumo MWh y Tarifa HP para ver si el aumento fue por uso interno o por precio."
+              text="Siguiendo la regla Zeia, se dispara alerta cuando el consumo de un circuito/equipo o del mes supera en +30 % al promedio del mes anterior. Cambia entre Consumo MWh y Tarifa HP para ver si el aumento fue por uso interno o por precio."
             />
           </div>
           <span className="muted block">
@@ -264,22 +273,26 @@ export function BillVsUsageChart({
       <div className="chart-threshold-row">
         <span
           className={`threshold-pill ${
-            !previous
-              ? "is-neutral"
-              : thresholdActive
-                ? "is-alert"
-                : exceedsBill30
-                  ? "is-warn"
-                  : "is-ok"
+            hasCircuitAlerts
+              ? "is-alert"
+              : !previous
+                ? "is-neutral"
+                : thresholdActive
+                  ? "is-alert"
+                  : exceedsBill30
+                    ? "is-warn"
+                    : "is-ok"
           }`}
         >
-          {!previous
-            ? "Regla +30 %: requiere mes anterior"
-            : exceedsEnergy30
-              ? `Sobreconsumo +${formatPct(energyChangePct ?? 0, 0)} % (supera +30 %)`
-              : exceedsBill30
-                ? `Factura +${formatPct(billChangePct ?? 0, 0)} % (alza tarifaria)`
-                : "Consumo dentro del umbral +30 %"}
+          {hasCircuitAlerts
+            ? `${circuitAnomalies.length} ${circuitAnomalies.length === 1 ? "circuito supera +30 %" : "circuitos superan +30 %"}`
+            : !previous
+              ? "Regla +30 %: requiere mes anterior"
+              : exceedsEnergy30
+                ? `Sobreconsumo +${formatPct(energyChangePct ?? 0, 0)} % (supera +30 %)`
+                : exceedsBill30
+                  ? `Factura +${formatPct(billChangePct ?? 0, 0)} % (alza tarifaria)`
+                  : "Consumo dentro del umbral +30 %"}
         </span>
         {thresholdValue !== null && (
           <small className="chart-threshold-ref">
@@ -292,6 +305,24 @@ export function BillVsUsageChart({
           </small>
         )}
       </div>
+
+      {hasCircuitAlerts && (
+        <ul
+          className="mt-2 space-y-1 text-xs text-[#8a3f19]"
+          aria-label="Alertas por circuito que supera promedio del mes anterior más 30 %"
+        >
+          {circuitAnomalies.slice(0, 3).map((anom) => (
+            <li key={anom.circuit_id}>
+              <strong>
+                {anom.friendly_name} ({anom.circuit_code})
+              </strong>
+              : +{formatPct(anom.variacion_pct, 1)} % ({formatPct(anom.consumo_actual, 1)} vs.{" "}
+              {formatPct(anom.promedio_mes_anterior, 1)} {anom.unit} mes previo · umbral{" "}
+              {formatPct(anom.umbral_30_pct, 1)})
+            </li>
+          ))}
+        </ul>
+      )}
 
       <div className="mt-3 h-52 w-full">
         <Chart type="bar" data={chartData} options={options} />
@@ -347,7 +378,7 @@ export function BillVsUsageChart({
               </>
             )
           ) : (
-            "Carga el recibo del mes anterior desde Herramientas para activar la alerta +30 %."
+            "Carga un mes previo desde Herramientas para activar la alerta +30 %."
           )}
         </p>
       </div>
