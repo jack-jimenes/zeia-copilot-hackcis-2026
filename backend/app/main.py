@@ -29,6 +29,7 @@ from app.services import auth, gateways, historical_replay, telemetry_publisher
 from app.services.analytics import get_dashboard_payload, get_portfolio_summary, public_floor
 from app.services.cad_executive import UNKNOWN_FLOOR, apply_assignments
 from app.services.cad_extraction import stable_id
+from app.services.electrical_network import NETWORK_VERSION
 from app.services.custom_sites import onboard_new_site, onboard_site_events
 from app.services.history_ingest import ingest_history_csv
 from app.services.iot_stream import IotBlock, ingest_iot_block, iot_status
@@ -432,19 +433,22 @@ def _site_network(owner: str, site: str | None) -> dict | None:
             return None
         topology = _cad_topology(owner, site, record)
         network = topology.get("red_electrica") or (topology.get("executive") or {}).get("red_electrica")
-        return network or _build_missing_network(owner, site, record)
+        if network and network.get("version", 0) >= NETWORK_VERSION:
+            return network
+        return _build_missing_network(owner, site, record) or network
     except (SiteNotFound, HTTPException, OSError, StorageApiError, ValueError):
         return None
 
 
 def _build_missing_network(owner: str, site: str, record: dict) -> dict | None:
-    """Un mapa curado no se relee; si le falta la red eléctrica, se arma una vez desde el plano guardado."""
+    """Un mapa curado no se relee; si le falta la red eléctrica o es de una versión anterior, se arma desde el plano guardado."""
     if record.get("plan_type") not in CAD_TYPES.values() or not record.get("plan_key"):
         return None
     key = asset_key(owner, site, record.get("plan_key"))
     with _cad_refresh_locks[hash((owner, site)) % len(_cad_refresh_locks)]:
         topology = _load_cad_topology(key, fresh=True)
-        if network := topology.get("red_electrica"):
+        network = topology.get("red_electrica")
+        if network and network.get("version", 0) >= NETWORK_VERSION:
             return network
         plan = storage.get_asset(record["plan_key"])
         if not plan:

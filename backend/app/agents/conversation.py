@@ -258,6 +258,8 @@ def apply_decision(plan, dashboard: dict, load_month, question: str) -> dict:
     ):
         topic = "equipment"
     guide = None
+    if topic == "network" and network_answers.is_data_question(question) and not network_answers.asks_network(question):
+        topic = "anomalies" if re.search(r"evento|anomal|alarma", words) else "consumption"
     if topic == "network" or network_answers.asks_network(question):
         reply = network_answers.answer(question, data, requested, active)
     elif topic in {"help", "general", "clarify"}:

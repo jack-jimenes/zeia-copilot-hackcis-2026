@@ -169,3 +169,17 @@ def test_network_questions_skip_planner_and_fall_back_to_server_reading(network,
     monkeypatch.setattr(model_agent, "narrate_network", lambda question, facts, draft: None)
     result = orchestrator.chat_executive("¿De dónde se alimenta el TGE-TR1?", dashboard)
     assert "TR-1 (630 kVA) → TG-TR1 → TTA-TR1 → TGE-TR1" in result["answer"]
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("¿De dónde se alimenta el chiller 1?", True),
+    ("¿Cuadra el balance de energía en julio?", True),
+    ("¿Cuáles son los puntos principales de medición?", True),
+    ("¿Qué medidor tiene TG-TR1?", True),
+    ("¿Qué eventos registró el panel principal este mes?", False),
+    ("¿Qué anomalías tuvo el tablero general en junio?", False),
+    ("¿Cuánto consumió el chiller conectado a TG-TR2?", False),
+    ("¿Cuál es el balance de la factura?", False),
+])
+def test_only_structure_questions_go_to_the_unifilar(question, expected):
+    assert network_answers.asks_network(question) is expected
