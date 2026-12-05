@@ -67,7 +67,9 @@ def _genai_client(api_key: str):
     return genai.Client(api_key=api_key)
 
 
-_PRIVATE_GEMINI_KEYS = frozenset({"site_id", "owner_id", "user_id", "session_id", "site", "client", "supply_id"})
+_PRIVATE_GEMINI_KEYS = frozenset(
+    {"site_id", "owner_id", "user_id", "session_id", "site", "site_name", "branch", "client", "supply_id"}
+)
 
 
 def _sanitize_for_gemini(value: Any, dashboard: dict[str, Any] | None = None) -> Any:
@@ -83,6 +85,8 @@ def _sanitize_for_gemini(value: Any, dashboard: dict[str, Any] | None = None) ->
             text = str(candidate or "").strip()
             if len(text) >= 3:
                 secrets.append(text)
+    secrets.sort(key=len, reverse=True)
+    secret_patterns = [re.compile(re.escape(s), re.IGNORECASE) for s in secrets]
 
     def _clean(obj: Any) -> Any:
         if isinstance(obj, dict):
@@ -95,9 +99,8 @@ def _sanitize_for_gemini(value: Any, dashboard: dict[str, Any] | None = None) ->
             return [_clean(item) for item in obj]
         if isinstance(obj, str):
             out = obj
-            for secret in secrets:
-                if secret in out:
-                    out = out.replace(secret, "Sede activa")
+            for pat in secret_patterns:
+                out = pat.sub("Sede activa", out)
             return out
         return obj
 
@@ -265,11 +268,14 @@ def _deterministic(name: str, result: dict[str, Any]) -> str:
                 + "; ".join(f"{row['area']}: S/ {row['ahorro_mensual_pen']:,.2f}" for row in opps)
                 + "."
             )
+        med_warnings = result.get("advertencias_medicion") or []
+        if med_warnings:
+            sections.append("Advertencia de medición: " + " ".join(str(w) for w in med_warnings[:2]))
         return "\n".join(sections)
 
     night = result.get("consumo_nocturno_23_07") or {}
     peak = result.get("pico_hora_punta_18_23") or {}
-    return (
+    text = (
         f"El total del período es S/ {result['total_bill_pen']:,.2f}. "
         f"Las oportunidades estimadas suman S/ {result['desperdicio_total_pen']:,.2f} al mes "
         f"(nocturno 23:00–07:00: S/ {night.get('costo_pen', result.get('desperdicio_nocturno_pen', 0)):,.2f} / "
@@ -277,6 +283,10 @@ def _deterministic(name: str, result: dict[str, Any]) -> str:
         f"pico Hora Punta 18:00–23:00: {peak.get('peak_kw', 0):,.1f} kW; "
         f"alertas +30 %: {result.get('anomalias_30_pct_count', 0)})."
     )
+    med_warnings = result.get("advertencias_medicion") or []
+    if med_warnings:
+        text += "\nAdvertencia de medición: " + " ".join(str(w) for w in med_warnings[:2])
+    return text
 
 
 def _gemini(
@@ -628,6 +638,14 @@ def _responses(
         )
         if result.get("pico_hora_punta_18_23") is not None:
             metadata["peak_demand"] = result["pico_hora_punta_18_23"]
+        elif result.get("peak_demand_hp") is not None:
+            metadata["peak_demand"] = result["peak_demand_hp"]
+        elif isinstance(result.get("target"), dict) and result["target"].get("demanda_max_hp_kw"):
+            metadata["peak_demand"] = {
+                "window": "18:00 a 23:00",
+                "peak_kw": result["target"]["demanda_max_hp_kw"],
+                "demanda_coincidente_kw": result["target"].get("demanda_coincidente_kw", 0),
+            }
         effective_api_key = (api_key or settings.GEMINI_API_KEY or "").strip()
         emitted = False
         collected_chunks: list[str] = []

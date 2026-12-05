@@ -545,14 +545,64 @@ class MonthForecastContract(BaseModel):
     source: str = "Proyección mensual de demanda y facturación"
 
 
+class MeasurementContractNodeSummary(BaseModel):
+    id: str | None = None
+    meter_id: str | None = None
+    punto_csv: str | None = None
+    friendly_name: str | None = None
+    tablero: str | None = None
+    role: str | None = None
+    path: list[str] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
+    mapping_status: str = "unconfirmed"
+    verification_note: str = ""
+
+
+class MeasurementContractMeterSummary(BaseModel):
+    meter_id: str | None = None
+    element: str | None = None
+    model: str | None = None
+    ct: str | None = None
+    main_breaker: str | None = None
+    in_plan: bool = False
+    has_telemetry: bool = False
+
+
+class MeasurementContractBoardSummary(BaseModel):
+    board: str
+    energy_kwh: float = 0.0
+    measured_outputs_kwh: float = 0.0
+    unmetered_kwh: float = 0.0
+    unmetered_pct: float | None = None
+    outputs_without_meter: list[str] = Field(default_factory=list)
+    status: str = "parcial"
+
+
 class MeasurementContractSummary(BaseModel):
     present: bool = False
+    version: int | None = None
+    source: str = ""
+    period: str | None = None
+    site_total_kwh: float | None = None
     measured_points: list[str] = Field(default_factory=list)
     missing_points: list[str] = Field(default_factory=list)
+    confirmed_points: list[str] = Field(default_factory=list)
+    doubtful_points: list[str] = Field(default_factory=list)
+    unconfirmed_points: list[str] = Field(default_factory=list)
+    point_statuses: dict[str, str] = Field(default_factory=dict)
+    aliases_by_point: dict[str, list[str]] = Field(default_factory=dict)
+    nodes: list[MeasurementContractNodeSummary] = Field(default_factory=list)
+    meters: list[MeasurementContractMeterSummary] = Field(default_factory=list)
+    unmetered_boards: list[MeasurementContractBoardSummary] = Field(default_factory=list)
+    outputs_without_meter: list[str] = Field(default_factory=list)
+    inconsistent_boards: list[str] = Field(default_factory=list)
+    validation_summary: dict[str, Any] = Field(default_factory=dict)
     covered_pct: float | None = None
     unmetered_pct: float | None = None
     unmetered_kwh: float | None = None
+    has_energy_readings: bool = False
     has_gaps: bool = False
+    missing_data_notice: str = ""
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -564,10 +614,13 @@ def _point_label(item: Any) -> str:
             item.get("name")
             or item.get("nombre")
             or item.get("friendly_name")
+            or item.get("punto_csv")
             or item.get("punto")
             or item.get("point")
+            or item.get("element")
             or item.get("codigo")
             or item.get("code")
+            or item.get("meter_id")
             or item.get("id")
             or ""
         ).strip()
@@ -583,18 +636,79 @@ def _first_float(raw: dict[str, Any], *keys: str) -> float | None:
 
 
 def get_measurement_contract(dashboard: dict[str, Any] | None) -> MeasurementContractSummary | None:
-    """Lee `dashboard['agent_data']['contrato_medicion']` y genera avisos si faltan puntos o hay energía sin medir."""
+    """Lee `dashboard['agent_data']['contrato_medicion']` (alias, estado de puntos y energía sin medir)."""
     if not isinstance(dashboard, dict):
         return None
     raw = (dashboard.get("agent_data") or {}).get("contrato_medicion")
     if not isinstance(raw, dict) or not raw:
         return None
 
+    nodes: list[MeasurementContractNodeSummary] = []
+    confirmed_points: list[str] = []
+    doubtful_points: list[str] = []
+    unconfirmed_points: list[str] = []
+    point_statuses: dict[str, str] = {}
+    aliases_by_point: dict[str, list[str]] = {}
+    doubtful_notes: list[str] = []
+
+    for item in raw.get("nodes") or []:
+        if not isinstance(item, dict):
+            continue
+        node = MeasurementContractNodeSummary(
+            id=str(item["id"]) if item.get("id") is not None else None,
+            meter_id=str(item["meter_id"]) if item.get("meter_id") is not None else None,
+            punto_csv=str(item["punto_csv"]) if item.get("punto_csv") is not None else None,
+            friendly_name=str(item["friendly_name"]) if item.get("friendly_name") is not None else None,
+            tablero=str(item["tablero"]) if item.get("tablero") is not None else None,
+            role=str(item["role"]) if item.get("role") is not None else None,
+            path=[str(p) for p in (item.get("path") or []) if p],
+            aliases=[str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()],
+            mapping_status=str(item.get("mapping_status") or "unconfirmed"),
+            verification_note=str(item.get("verification_note") or ""),
+        )
+        nodes.append(node)
+        lbl = node.friendly_name or node.punto_csv or node.meter_id or node.id or ""
+        key = node.meter_id or lbl or node.id or ""
+        if key:
+            point_statuses[key] = node.mapping_status
+            if node.aliases:
+                aliases_by_point[key] = list(node.aliases)
+        if lbl:
+            if node.mapping_status == "confirmed":
+                confirmed_points.append(lbl)
+            elif node.mapping_status == "doubtful":
+                doubtful_points.append(lbl)
+                if node.verification_note:
+                    doubtful_notes.append(f"{lbl}: {node.verification_note}")
+            else:
+                unconfirmed_points.append(lbl)
+
+    meters: list[MeasurementContractMeterSummary] = []
+    meters_without_telemetry: list[str] = []
+    for item in raw.get("meters") or []:
+        if not isinstance(item, dict):
+            continue
+        if "in_plan" in item or "has_telemetry" in item or "element" in item:
+            meter = MeasurementContractMeterSummary(
+                meter_id=str(item["meter_id"]) if item.get("meter_id") is not None else None,
+                element=str(item["element"]) if item.get("element") is not None else None,
+                model=str(item["model"]) if item.get("model") is not None else None,
+                ct=str(item["ct"]) if item.get("ct") is not None else None,
+                main_breaker=str(item["main_breaker"]) if item.get("main_breaker") is not None else None,
+                in_plan=bool(item.get("in_plan")),
+                has_telemetry=bool(item.get("has_telemetry")),
+            )
+            meters.append(meter)
+            if meter.in_plan and not meter.has_telemetry:
+                m_lbl = meter.element or meter.meter_id or ""
+                if m_lbl:
+                    meters_without_telemetry.append(m_lbl)
+
     measured_raw = (
         raw.get("puntos_medidos")
         or raw.get("measured_points")
         or raw.get("puntos")
-        or raw.get("meters")
+        or ([] if (nodes or meters) else raw.get("meters"))
         or []
     )
     missing_raw = (
@@ -606,11 +720,83 @@ def get_measurement_contract(dashboard: dict[str, Any] | None) -> MeasurementCon
         or []
     )
     measured = [lbl for lbl in (_point_label(x) for x in measured_raw) if lbl]
-    missing = [lbl for lbl in (_point_label(x) for x in missing_raw) if lbl]
+    if not measured and nodes:
+        measured = list(
+            dict.fromkeys(
+                lbl
+                for lbl in (n.friendly_name or n.punto_csv or n.meter_id or n.id or "" for n in nodes)
+                if lbl
+            )
+        )
+    elif not measured and meters:
+        measured = list(
+            dict.fromkeys(
+                lbl
+                for lbl in ((m.element or m.meter_id or "") for m in meters if m.has_telemetry)
+                if lbl
+            )
+        )
+
+    missing = list(
+        dict.fromkeys(
+            [lbl for lbl in (_point_label(x) for x in missing_raw) if lbl] + meters_without_telemetry
+        )
+    )
+
+    val_sum = raw.get("validation_summary") if isinstance(raw.get("validation_summary"), dict) else {}
+    raw_ul = raw.get("unmetered_loads")
+    unmetered_boards: list[MeasurementContractBoardSummary] = []
+    outputs_without_meter: list[str] = []
+    inconsistent_boards: list[str] = []
+    period: str | None = str(val_sum["period"]) if val_sum.get("period") else None
+    site_total_kwh: float | None = None
+    ul_pct: float | None = None
+    ul_kwh: float | None = None
+
+    if isinstance(raw_ul, dict):
+        if raw_ul.get("period"):
+            period = str(raw_ul["period"])
+        site_total_kwh = _first_float(raw_ul, "site_total_kwh")
+        ul_pct = _first_float(raw_ul, "unmetered_pct")
+        ul_kwh = _first_float(raw_ul, "unmetered_kwh")
+        for b in raw_ul.get("boards") or []:
+            if not isinstance(b, dict):
+                continue
+            board_name = str(b.get("board") or "").strip()
+            if not board_name:
+                continue
+            outs = [str(o).strip() for o in (b.get("outputs_without_meter") or []) if str(o).strip()]
+            status = str(b.get("status") or "parcial")
+            board_item = MeasurementContractBoardSummary(
+                board=board_name,
+                energy_kwh=float(b.get("energy_kwh") or 0.0),
+                measured_outputs_kwh=float(b.get("measured_outputs_kwh") or 0.0),
+                unmetered_kwh=float(b.get("unmetered_kwh") or 0.0),
+                unmetered_pct=_first_float(b, "unmetered_pct"),
+                outputs_without_meter=outs,
+                status=status,
+            )
+            unmetered_boards.append(board_item)
+            outputs_without_meter.extend(outs)
+            if status == "inconsistente":
+                inconsistent_boards.append(board_name)
+
+    outputs_without_meter = list(dict.fromkeys(outputs_without_meter))
+    inconsistent_boards = list(dict.fromkeys(inconsistent_boards))
 
     covered_pct = _first_float(raw, "cobertura_pct", "covered_pct", "coverage_pct")
     unmetered_pct = _first_float(raw, "energia_sin_medir_pct", "unmetered_pct", "sin_medir_pct", "unmetered_share_pct")
+    if unmetered_pct is None:
+        unmetered_pct = ul_pct if ul_pct is not None else _first_float(val_sum, "unmetered_pct")
     unmetered_kwh = _first_float(raw, "energia_sin_medir_kwh", "unmetered_kwh", "sin_medir_kwh")
+    if unmetered_kwh is None:
+        unmetered_kwh = ul_kwh
+
+    has_energy_readings = (
+        any(v is not None for v in (covered_pct, unmetered_pct, unmetered_kwh, site_total_kwh))
+        or bool(unmetered_boards)
+    )
+
     if unmetered_pct is None and covered_pct is not None:
         unmetered_pct = round(max(0.0, 100.0 - covered_pct), 1)
     if covered_pct is None and unmetered_pct is not None:
@@ -624,6 +810,29 @@ def get_measurement_contract(dashboard: dict[str, Any] | None) -> MeasurementCon
         elif isinstance(val, str) and val.strip():
             warnings.append(val.strip())
 
+    missing_notices: list[str] = []
+    if not nodes and not measured and not meters and not missing:
+        msg = "No hay puntos de medición ni medidores registrados en el contrato de medición."
+        missing_notices.append(msg)
+        warnings.append(msg)
+
+    if doubtful_points:
+        detail = f" ({doubtful_notes[0]})" if doubtful_notes else ""
+        warnings.append(
+            f"Puntos con mapeo dudoso en el unifilar ({len(doubtful_points)}): {', '.join(doubtful_points[:5])}{detail}."
+        )
+    if unconfirmed_points:
+        warnings.append(
+            f"Puntos sin confirmar en el unifilar ({len(unconfirmed_points)}): {', '.join(unconfirmed_points[:5])}."
+        )
+    if inconsistent_boards:
+        warnings.append(
+            f"Balance inconsistente en tablero(s) {', '.join(inconsistent_boards)}: sus salidas medidas superan al medidor del tablero."
+        )
+    if outputs_without_meter:
+        warnings.append(
+            f"Salidas sin medición propia en el unifilar ({len(outputs_without_meter)}): {', '.join(outputs_without_meter[:6])}."
+        )
     if missing:
         warnings.append(
             f"Faltan puntos medidos en el contrato de medición ({len(missing)}): {', '.join(missing[:6])}."
@@ -637,10 +846,20 @@ def get_measurement_contract(dashboard: dict[str, Any] | None) -> MeasurementCon
         warnings.append(
             f"Existe energía sin medir respecto al medidor principal ({' / '.join(parts)})."
         )
+    if not has_energy_readings:
+        msg = "Faltan lecturas de energía disponibles para calcular el balance y la energía sin medir."
+        missing_notices.append(msg)
+        warnings.append(msg)
 
     dedup_warnings = list(dict.fromkeys(warnings))
+    missing_data_notice = " ".join(dict.fromkeys(missing_notices))
     has_gaps = bool(
         missing
+        or doubtful_points
+        or unconfirmed_points
+        or inconsistent_boards
+        or outputs_without_meter
+        or not has_energy_readings
         or (unmetered_pct is not None and unmetered_pct > 0)
         or (unmetered_kwh is not None and unmetered_kwh > 0)
         or raw.get("has_gaps")
@@ -648,12 +867,29 @@ def get_measurement_contract(dashboard: dict[str, Any] | None) -> MeasurementCon
     )
     return MeasurementContractSummary(
         present=True,
+        version=int(raw["version"]) if isinstance(raw.get("version"), int) else None,
+        source=str(raw.get("source") or ""),
+        period=period,
+        site_total_kwh=site_total_kwh,
         measured_points=measured,
         missing_points=missing,
+        confirmed_points=list(dict.fromkeys(confirmed_points)),
+        doubtful_points=list(dict.fromkeys(doubtful_points)),
+        unconfirmed_points=list(dict.fromkeys(unconfirmed_points)),
+        point_statuses=point_statuses,
+        aliases_by_point=aliases_by_point,
+        nodes=nodes,
+        meters=meters,
+        unmetered_boards=unmetered_boards,
+        outputs_without_meter=outputs_without_meter,
+        inconsistent_boards=inconsistent_boards,
+        validation_summary=dict(val_sum),
         covered_pct=covered_pct,
         unmetered_pct=unmetered_pct,
         unmetered_kwh=unmetered_kwh,
+        has_energy_readings=has_energy_readings,
         has_gaps=has_gaps,
+        missing_data_notice=missing_data_notice,
         warnings=dedup_warnings,
     )
 
@@ -775,13 +1011,99 @@ def _build_default_meters(nodes: list[TopologyNodeContract], site: dict[str, Any
     return meters
 
 
+def _merge_contrato_medicion_nodes(
+    raw_nodes: list[dict[str, Any]],
+    mc: MeasurementContractSummary | None,
+) -> list[dict[str, Any]]:
+    """Enriquece nodos existentes con alias/estado de `contrato_medicion` y agrega puntos faltantes."""
+    if mc is None or not mc.nodes:
+        return raw_nodes
+
+    by_id: dict[str, int] = {}
+    by_compact: dict[str, int] = {}
+    for idx, node in enumerate(raw_nodes):
+        for cand in (node.get("id"), node.get("meter_id"), node.get("dwg_code"), node.get("punto_csv")):
+            s = str(cand or "").strip()
+            if s:
+                by_id.setdefault(s, idx)
+                comp = _compact_code(s)
+                if comp:
+                    by_compact.setdefault(comp, idx)
+
+    for mc_node in mc.nodes:
+        match_idx: int | None = None
+        for cand in (mc_node.meter_id, mc_node.id, mc_node.punto_csv):
+            s = str(cand or "").strip()
+            if not s:
+                continue
+            if s in by_id:
+                match_idx = by_id[s]
+                break
+            comp = _compact_code(s)
+            if comp and comp in by_compact:
+                match_idx = by_compact[comp]
+                break
+
+        if match_idx is not None:
+            target = raw_nodes[match_idx]
+            merged_aliases = list(
+                dict.fromkeys([*(target.get("aliases") or []), *mc_node.aliases])
+            )
+            if merged_aliases:
+                target["aliases"] = merged_aliases
+            target["mapping_status"] = mc_node.mapping_status
+            if mc_node.verification_note:
+                prev_note = str(target.get("verification_note") or "").strip()
+                target["verification_note"] = (
+                    f"{prev_note} {mc_node.verification_note}".strip()
+                    if prev_note and mc_node.verification_note not in prev_note
+                    else mc_node.verification_note
+                )
+            if mc_node.tablero and not target.get("tablero"):
+                target["tablero"] = mc_node.tablero
+            if mc_node.meter_id and not target.get("meter_id"):
+                target["meter_id"] = mc_node.meter_id
+            if mc_node.punto_csv and not target.get("punto_csv"):
+                target["punto_csv"] = mc_node.punto_csv
+            if mc_node.role == "principal":
+                target["included_in_total"] = True
+        else:
+            nid = mc_node.meter_id or mc_node.id or mc_node.punto_csv or ""
+            if not nid:
+                continue
+            is_feeder = mc_node.role in {"principal", "general de emergencia", "transferencia"}
+            raw_nodes.append(
+                {
+                    "id": nid,
+                    "meter_id": mc_node.meter_id,
+                    "tablero": mc_node.tablero or "",
+                    "punto_csv": mc_node.punto_csv or nid,
+                    "friendly_name": mc_node.friendly_name or mc_node.punto_csv or nid,
+                    "area_negocio": mc_node.role or "",
+                    "level": "feeder" if is_feeder else "subcircuit",
+                    "dwg_code": mc_node.tablero or mc_node.punto_csv or nid,
+                    "aliases": list(mc_node.aliases),
+                    "included_in_total": mc_node.role == "principal",
+                    "mapping_status": mc_node.mapping_status,
+                    "verification_note": mc_node.verification_note,
+                    "area_id": _infer_area_id(
+                        nid,
+                        f"{mc_node.friendly_name or ''} {' '.join(mc_node.aliases)}",
+                        mc_node.tablero or "",
+                    ),
+                }
+            )
+    return raw_nodes
+
+
 def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMapContract:
-    """Construye el contrato validado de topología combinando `topology_map.json`, catálogo, `pareto_circuits` y plano indexado."""
+    """Construye el contrato validado de topología combinando `topology_map.json`, catálogo, `pareto_circuits`, plano indexado y `contrato_medicion`."""
     raw = _read_topology_json()
     site_meta = dict(raw.get("site") or (dashboard or {}).get("site") or {})
     raw_nodes = list(raw.get("nodes") or [])
     has_file_nodes = bool(raw_nodes)
     plan_index = get_plan_index_contract(dashboard)
+    mc = get_measurement_contract(dashboard)
     site_id = (dashboard or {}).get("site_id")
 
     # Índice rápido de comparaciones Excel pegadas (para anotar discrepancias y orígenes sugeridos)
@@ -850,6 +1172,9 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
                 if cid not in existing_ids:
                     raw_nodes.append(dict(item))
                     existing_ids.add(cid)
+
+    if not has_file_nodes:
+        raw_nodes = _merge_contrato_medicion_nodes(raw_nodes, mc)
 
     nodes: list[TopologyNodeContract] = []
     for item in raw_nodes:
@@ -925,12 +1250,43 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
         )
 
     meters_raw = raw.get("meters")
-    meters = (
-        [TopologyMeterContract.model_validate(m) for m in meters_raw]
-        if meters_raw
-        else _build_default_meters(nodes, site_meta)
-    )
-    mc = get_measurement_contract(dashboard)
+    if meters_raw:
+        meters = [TopologyMeterContract.model_validate(m) for m in meters_raw]
+    elif mc is not None and mc.meters:
+        node_by_meter = {n.meter_id or n.id: n for n in nodes}
+        meters = []
+        for m in mc.meters:
+            matched_node = node_by_meter.get(m.meter_id or "")
+            m_status: MappingStatus = (
+                matched_node.mapping_status
+                if matched_node
+                else ("confirmed" if m.has_telemetry else "unconfirmed")
+            )
+            note_parts = []
+            if m.model:
+                note_parts.append(m.model)
+            if not m.has_telemetry:
+                note_parts.append("Medidor dibujado en el plano sin telemetría vinculada.")
+            elif not m.in_plan:
+                note_parts.append("Punto de telemetría sin medidor dibujado en el plano.")
+            meters.append(
+                TopologyMeterContract(
+                    meter_id=m.meter_id or f"MTR_{(m.element or 'UNIFILAR').upper()}",
+                    name=matched_node.friendly_name if matched_node else (m.element or m.meter_id or "Medidor"),
+                    role="main_feeder" if (matched_node and matched_node.level == "feeder") else "submeter",
+                    dwg_code=m.element or "",
+                    tablero=m.element or "",
+                    csv_point=matched_node.punto_csv if matched_node else None,
+                    node_id=matched_node.id if matched_node else None,
+                    included_in_total=matched_node.included_in_total if matched_node else False,
+                    mapping_status=m_status,
+                    ct_ratio=m.ct,
+                    verification_note="; ".join(note_parts) or (matched_node.verification_note if matched_node else ""),
+                )
+            )
+    else:
+        meters = _build_default_meters(nodes, site_meta)
+
     unmetered_raw = raw.get("unmetered_loads")
     if unmetered_raw:
         unmetered_loads = [UnmeteredLoadContract.model_validate(u) for u in unmetered_raw]
@@ -944,6 +1300,21 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
             )
             for pt in mc.missing_points
         ]
+        for board in mc.unmetered_boards:
+            if board.outputs_without_meter or board.unmetered_kwh > 0 or board.status == "inconsistente":
+                detail_parts = []
+                if board.outputs_without_meter:
+                    detail_parts.append(f"Salidas sin medición: {', '.join(board.outputs_without_meter)}")
+                if board.status == "inconsistente":
+                    detail_parts.append("Inconsistente: salidas medidas superan al tablero")
+                unmetered_loads.append(
+                    UnmeteredLoadContract(
+                        name=f"Tablero {board.board} ({board.status})",
+                        estimated_share_pct=round(board.unmetered_pct or 0.0, 1),
+                        mapping_status="doubtful" if board.status == "inconsistente" else "unmetered",
+                        verification_note="; ".join(detail_parts) or "Balance parcial según contrato_medicion.",
+                    )
+                )
         if mc.unmetered_pct and mc.unmetered_pct > 0:
             unmetered_loads.append(
                 UnmeteredLoadContract(
@@ -969,26 +1340,31 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
     if val_raw:
         validation_summary = TopologyValidationSummary.model_validate(val_raw)
     else:
-        default_unmetered = (
-            round(mc.unmetered_pct, 1)
-            if mc is not None and mc.unmetered_pct is not None
-            else (16.2 if (use_mock_analytics() or site_id == "salaverry") else 0.0)
-        )
+        if mc is not None and mc.unmetered_pct is not None:
+            default_unmetered = round(mc.unmetered_pct, 1)
+        elif mc is not None and not mc.has_energy_readings and not use_mock_analytics():
+            default_unmetered = 0.0
+        else:
+            default_unmetered = 16.2 if (use_mock_analytics() or site_id == "salaverry") else 0.0
+        mc_vs = mc.validation_summary if mc is not None else {}
         validation_summary = TopologyValidationSummary(
-            confirmed_count=sum(1 for n in nodes if n.mapping_status == "confirmed"),
-            doubtful_count=sum(1 for n in nodes if n.mapping_status == "doubtful"),
-            unconfirmed_count=sum(1 for n in nodes if n.mapping_status == "unconfirmed"),
+            confirmed_count=int(mc_vs["confirmed"]) if "confirmed" in mc_vs else sum(1 for n in nodes if n.mapping_status == "confirmed"),
+            doubtful_count=int(mc_vs["doubtful"]) if "doubtful" in mc_vs else sum(1 for n in nodes if n.mapping_status == "doubtful"),
+            unconfirmed_count=int(mc_vs["unconfirmed"]) if "unconfirmed" in mc_vs else sum(1 for n in nodes if n.mapping_status == "unconfirmed"),
             unmetered_share_pct=default_unmetered,
         )
 
+    has_real_mc = bool(
+        mc is not None and (mc.nodes or mc.meters or mc.missing_points or mc.has_energy_readings)
+    )
     origin: DataOrigin = (
         "real_analytics"
-        if (raw.get("meters") or raw.get("validation_summary") or plan_index is not None or mc is not None)
+        if (raw.get("meters") or raw.get("validation_summary") or plan_index is not None or has_real_mc)
         else "derived_dashboard"
     )
-    if use_mock_analytics() and not has_file_nodes and plan_index is None and mc is None:
+    if use_mock_analytics() and not has_file_nodes and plan_index is None and not has_real_mc:
         origin = "mock_contract"
-    elif not use_mock_analytics() and not nodes and not meters_raw and plan_index is None and mc is None:
+    elif not use_mock_analytics() and not nodes and not meters_raw and plan_index is None and not has_real_mc:
         origin = "insufficient_data"
 
     return TopologyMapContract(
@@ -1482,6 +1858,32 @@ def _mock_anomaly_report(ym: str, site_id: str) -> AnomalyReportContract:
             "Confirmar en sitio si los encendidos nocturnos respondieron a inventario o falla de timer.",
             "Verificar cargas no submedidas (16.2%) fuera de SUM3.",
         ],
+        peak_demand_hp={
+            "window": "18:00 a 23:00",
+            "peak_kw": 618.0,
+            "peak_timestamp": f"{ym}-18 19:30",
+            "recoverable_peak_kw": 56.0,
+            "recoverable_peak_pen": 3060.0,
+            "devices": [
+                {
+                    "circuit_id": "chiller_1",
+                    "circuit_code": "CHILL1",
+                    "friendly_name": "Aire Acondicionado Central — Equipo 1",
+                    "area_id": "climatizacion",
+                    "kw": 208.0,
+                    "share_pct": 33.7,
+                },
+                {
+                    "circuit_id": "chiller_2",
+                    "circuit_code": "CHILL2",
+                    "friendly_name": "Aire Acondicionado Central — Equipo 2",
+                    "area_id": "climatizacion",
+                    "kw": 186.0,
+                    "share_pct": 30.1,
+                },
+            ],
+            "impact_explanation": "Pico simultáneo en Hora Punta (18:00 a 23:00) impulsado por Chillers 1 y 2.",
+        },
         data_origin="mock_contract",
         source="Contrato analítico mock de anomalías (USE_MOCK_ANALYTICS=true)",
     )
@@ -1874,6 +2276,8 @@ def _derive_anomalies_from_dashboard(
     selected_month = dashboard.get("selected_month")
     peak_hp = dashboard.get("peak_demand_hp") or {}
     closed_doors = dashboard.get("closed_doors_analysis") or {}
+    history_ym = history.get(ym) or {}
+    has_history_ym = isinstance(history_ym, dict) and bool(history_ym.get("circuits") or history_ym.get("site"))
     has_selected_data = ym == selected_month and bool(
         dashboard.get("anomalies")
         or dashboard.get("circuit_anomalies_30pct")
@@ -1883,7 +2287,7 @@ def _derive_anomalies_from_dashboard(
         or ym in forensic_yms
         or ym in invoice_yms
     )
-    has_period_data = has_selected_data or ym in history or ym in forensic_yms or ym in invoice_yms
+    has_period_data = has_selected_data or has_history_ym or ym in forensic_yms or ym in invoice_yms
 
     if not has_period_data:
         notice = (
