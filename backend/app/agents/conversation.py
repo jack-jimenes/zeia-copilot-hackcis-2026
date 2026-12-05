@@ -5,6 +5,8 @@ import re
 import unicodedata
 from collections import defaultdict
 
+from app.agents import network_answers
+
 MONTHS = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
@@ -57,6 +59,8 @@ def query(question: str, dashboard: dict, scope: str, previous_topic: str | None
     follow_up = bool(re.match(r"\W*(?:y\b|cuanto cambio|cuanto cambia|pagamos mas o menos)", words))
     guide_request = bool(re.search(r"acompana|muestrame|llevame|guiame|abre el recibo|ver en el panel", words))
     selected = requested[-1] if requested else previous_month if (follow_up or guide_request) and previous_month else dashboard["selected_month"]
+    if network_answers.asks_network(question):
+        return network_answers.answer(question, data, requested, dashboard["selected_month"])
     if re.fullmatch(r"[\s¡!¿?,.]*((hola|buenos dias|buenas tardes|buenas noches)([\s¡!¿?,.]+como estas)?|como estas)[\s¡!¿?,.]*", words):
         return _answer("Hola. Puedo ayudarte a entender qué cargos mueven el gasto de esta sede.", options=CHOICES)
     if re.search(r"que gasto mas|que es lo que mas (gasto|cuesta)", words) and not re.search(r"equipo|circuito|mes|factur|recibo|kwh|pico", words):
@@ -254,7 +258,9 @@ def apply_decision(plan, dashboard: dict, load_month, question: str) -> dict:
     ):
         topic = "equipment"
     guide = None
-    if topic in {"help", "general", "clarify"}:
+    if topic == "network" or network_answers.asks_network(question):
+        reply = network_answers.answer(question, data, requested, active)
+    elif topic in {"help", "general", "clarify"}:
         reply = _answer(plan.text or "Puedo ayudarte a entender cargos y consumo, y mostrarte la evidencia en el panel.", topic, target)
     elif topic in {"bill", "reactive"}:
         reply = _billing(topic, chosen, invoices, data["history"], dashboard["exchange_rate"], plan.navigate)

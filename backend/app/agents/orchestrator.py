@@ -11,7 +11,7 @@ from functools import lru_cache
 from typing import Iterator
 
 from app.agents.tools import TOOL_DECLARATIONS, execute_tool
-from app.agents import model_agent
+from app.agents import model_agent, network_answers
 from app.agents.conversation import apply_decision, query
 from app.core.config import settings
 
@@ -181,7 +181,9 @@ def _responses(question: str, dashboard: dict, stream: bool, scope: str = "month
     traces: list[dict] = []
     metadata = {}
     guarded = bool(_GUARD.search(question))
-    plan = None if guarded else model_agent.decide(question, dashboard, previous_topic, previous_month, previous_targets)
+    # Las preguntas del unifilar van directo a una sola llamada que redacta sobre hechos del plano.
+    network_first = not guarded and bool(dashboard.get("agent_data", {}).get("red_electrica"))         and network_answers.asks_network(question)
+    plan = None if guarded or network_first else         model_agent.decide(question, dashboard, previous_topic, previous_month, previous_targets)
     if guarded:
         mode, model = "security_guardrail", "zeia-policy-guard"
         yield {"type": "delta", "text": "Puedo ayudarte con el consumo y las oportunidades de ahorro de la sede activa."}
@@ -189,6 +191,13 @@ def _responses(question: str, dashboard: dict, stream: bool, scope: str = "month
                     query(question, dashboard, scope, previous_topic, previous_month))) is not None:
         if plan:
             mode, model = "gemini_dynamic", plan[1]
+        if reply["topic"] == "network":
+            data = dashboard.get("agent_data", {})
+            facts = network_answers.facts(data, [reply["period"]] if reply["period"] else [], dashboard["selected_month"])
+            written = model_agent.narrate_network(question, facts, reply["text"]) if facts else None
+            if written:
+                reply = {**reply, "text": written[0]}
+                mode, model = "gemini_grounded", written[1]
         metadata = {key: reply[key] for key in ("topic", "period", "guide", "options")}
         if reply["source"]:
             trace = {"agent": "Analista de energía", "tool": reply["topic"], "args": {},
