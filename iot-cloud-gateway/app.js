@@ -141,9 +141,12 @@ function renderAssignments() {
   rows.replaceChildren(...managerRows.map(manager => {
     const assigned = manager.sites ?? [];
     const row = document.createElement("tr");
-    row.insertCell().textContent = manager.company;
+    const company = row.insertCell();
+    company.className = "company-cell";
+    company.textContent = manager.company;
     const representative = row.insertCell();
     representative.className = "manager-contact";
+    representative.dataset.label = "Gerente";
     const name = document.createElement("strong");
     name.textContent = manager.name;
     const email = document.createElement("span");
@@ -164,7 +167,9 @@ function renderAssignments() {
       locations.append(chip);
     }
     locations.append(action("+ Sede", "table-action", () => openSite(manager.id)));
-    row.insertCell().append(locations);
+    const sitesCell = row.insertCell();
+    sitesCell.dataset.label = "Locales";
+    sitesCell.append(locations);
     const actions = document.createElement("div");
     actions.className = "row-actions";
     if (assigned.length) {
@@ -174,7 +179,9 @@ function renderAssignments() {
       actions.append(link);
     }
     actions.append(action("Editar acceso", "table-action", () => openEdit(manager)));
-    row.insertCell().append(actions);
+    const actionsCell = row.insertCell();
+    actionsCell.dataset.label = "Acciones";
+    actionsCell.append(actions);
     return row;
   }));
   if (!managerRows.length) {
@@ -203,15 +210,29 @@ function renderDocuments({ plan_extension: extension, history_months: months, in
   $("history-summary").hidden = !months.length;
   $("history-state").textContent = monthList(months);
   const expected = [...new Set([...months, ...invoices])].sort();
+  const loaded = expected.filter(month => invoices.includes(month)).length;
+  const progress = $("invoice-progress");
+  progress.hidden = !expected.length;
+  progress.replaceChildren();
+  if (expected.length) {
+    const count = document.createElement("strong");
+    count.textContent = `${loaded} de ${expected.length}`;
+    const meter = document.createElement("span");
+    meter.className = "invoice-meter";
+    meter.style.setProperty("--fill", `${(loaded / expected.length) * 100}%`);
+    progress.append(count, " recibos cargados", meter);
+  }
   const list = $("invoice-list");
   list.replaceChildren(...expected.map(month => {
     const row = document.createElement("li");
+    const ready = invoices.includes(month);
+    row.dataset.state = ready ? "ready" : "pending";
     const label = document.createElement("strong");
     label.textContent = monthList([month]);
     const state = document.createElement("span");
     state.className = "state-chip";
-    state.dataset.state = invoices.includes(month) ? "ready" : "pending";
-    state.textContent = invoices.includes(month) ? "Cargado" : "Pendiente";
+    state.dataset.state = ready ? "ready" : "pending";
+    state.textContent = ready ? "Cargado" : "Pendiente";
     row.append(label, state);
     return row;
   }));
@@ -244,32 +265,88 @@ function renderTelemetry(status) {
   $("telemetry-time").textContent = age ? telemetryClock.format(timestamp) : "—";
   $("telemetry-age").textContent = age || "Pendiente";
   $("link-telemetry").hidden = Boolean(replayConfigured || status.dataset_linked || status.is_live);
-  show("telemetry-spend", status.is_live && Number.isFinite(status.estimated_hourly_pen)
-    ? `Costo estimado del corte · ${soles.format(status.estimated_hourly_pen)}/h` : "");
+  const demand = Number(status.demand_kw);
+  $("telemetry-demand").textContent = Number.isFinite(demand) && (status.is_live || age) ? `${kilowatts.format(demand)} kW` : "—";
+  $("telemetry-cost").textContent = status.is_live && Number.isFinite(status.estimated_hourly_pen)
+    ? `${soles.format(status.estimated_hourly_pen)}/h` : "—";
+}
+
+const kilowatts = new Intl.NumberFormat("es-PE", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+const CATEGORIES = [
+  [/^climatizaci/i, "hvac"], [/^iluminaci/i, "light"], [/^tomacorriente/i, "outlets"],
+  [/^fuerza|^bomba/i, "power"], [/^servicios/i, "services"], [/^seguridad|emergencia/i, "security"],
+];
+const categoryOf = name => CATEGORIES.find(([pattern]) => pattern.test(name ?? ""))?.[1] ?? "other";
+const splitName = reading => {
+  const name = reading.friendly_name || reading.circuit_code || "Punto de medición";
+  const [area, ...rest] = name.split(" · ");
+  return rest.length ? { area, label: rest.join(" · ") } : { area: "", label: name };
+};
+
+function meterRow(reading, scale, received) {
+  const { area, label } = splitName(reading);
+  const kw = Math.max(0, Number(reading.active_kw) || 0);
+  const item = document.createElement("div");
+  item.className = "published-device";
+  item.dataset.category = categoryOf(reading.friendly_name);
+  item.dataset.idle = String(kw < .05);
+  const name = document.createElement("strong");
+  name.textContent = label;
+  if (reading.circuit_code) name.title = reading.circuit_code;
+  const meta = document.createElement("span");
+  const age = readingAge(Date.parse(reading.received_at ?? received ?? ""));
+  meta.textContent = [area, age ? `lectura ${age}` : ""].filter(Boolean).join(" · ") || "Hora de lectura no disponible";
+  const value = document.createElement("b");
+  value.textContent = `${kilowatts.format(kw)} kW`;
+  const bar = document.createElement("i");
+  bar.setAttribute("aria-hidden", "true");
+  bar.style.setProperty("--fill", `${scale > 0 ? Math.max(2, (kw / scale) * 100) : 0}%`);
+  item.append(name, value, meta, bar);
+  return item;
+}
+
+function renderMains(mains, total) {
+  const box = $("telemetry-mains");
+  box.hidden = !mains.length || !(total > 0);
+  if (box.hidden) return;
+  const bar = box.querySelector(".mains-bar");
+  const legend = box.querySelector(".mains-legend");
+  const sorted = [...mains].sort((a, b) => b.active_kw - a.active_kw);
+  bar.replaceChildren(...sorted.map((reading, index) => {
+    const part = document.createElement("span");
+    part.dataset.tone = String(index % 4);
+    part.style.flexGrow = String(Math.max(0, reading.active_kw));
+    return part;
+  }));
+  legend.replaceChildren(...sorted.map((reading, index) => {
+    const row = document.createElement("li");
+    row.dataset.tone = String(index % 4);
+    const code = document.createElement("strong");
+    code.textContent = reading.circuit_code || splitName(reading).label;
+    const share = document.createElement("span");
+    const kw = Math.max(0, reading.active_kw);
+    share.textContent = `${kilowatts.format(kw)} kW · ${Math.round((kw / total) * 100)} %`;
+    row.append(code, share);
+    return row;
+  }));
 }
 
 function renderPublishedDevices(status) {
   const list = $("device-list");
   const overflow = $("device-overflow");
   const readings = (status.latest_readings ?? []).flatMap(floor => floor.readings);
-  const items = readings.map(reading => {
-    const item = document.createElement("p");
-    item.className = "published-device";
-    const label = document.createElement("strong");
-    label.textContent = reading.friendly_name || reading.circuit_code;
-    if (reading.circuit_code) label.title = reading.circuit_code;
-    const lastReading = document.createElement("span");
-    const age = readingAge(Date.parse(reading.received_at ?? status.received_at ?? ""));
-    lastReading.textContent = age ? `Última lectura ${age}` : "Hora de lectura no disponible";
-    item.append(label, lastReading);
-    return item;
-  });
-  const previewSize = 4;
+  const mains = readings.filter(reading => reading.included_in_total);
+  const meters = readings.filter(reading => !reading.included_in_total)
+    .sort((a, b) => (b.active_kw ?? 0) - (a.active_kw ?? 0));
+  renderMains(mains, mains.reduce((sum, reading) => sum + Math.max(0, reading.active_kw ?? 0), 0));
+  const scale = Math.max(0, ...meters.map(reading => reading.active_kw ?? 0));
+  const items = meters.map(reading => meterRow(reading, scale, status.received_at));
+  const previewSize = 6;
   list.replaceChildren(...items.slice(0, previewSize));
   $("device-overflow-list").replaceChildren(...items.slice(previewSize));
   overflow.hidden = items.length <= previewSize;
   if (overflow.hidden) overflow.open = false;
-  $("device-overflow-label").textContent = `Ver los ${items.length} puntos de medición`;
+  $("device-overflow-label").textContent = `Ver los ${items.length} submedidores`;
   if (!items.length) list.textContent = "Los puntos de medición aparecerán cuando se reciban las primeras lecturas.";
 }
 
@@ -360,7 +437,7 @@ async function selectSite() {
   $("plan-upload-panel").open = false;
   $("invoice-results").replaceChildren();
   await refreshConnection({ includeSchedule: true });
-  $("site-title").textContent = "Ficha operativa: " + site.name;
+  $("site-title").textContent = site.name;
   $("site-responsible").textContent = "Responsable: " + manager.name + " (" + manager.company + ")";
   show("context-empty");
   $("site-record").hidden = false;
