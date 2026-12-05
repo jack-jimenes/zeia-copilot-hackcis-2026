@@ -14,7 +14,7 @@ from collections import defaultdict
 
 from app.services.plan_extractor import _plain, normalize_code
 
-NETWORK_VERSION = 1
+NETWORK_VERSION = 2
 
 _TRANSFORMER_LEGEND = re.compile(
     r"TRANSFORMACI[OÓ]N\s+(TR\s*-?\s*\d+)\s*,\s*(\d+(?:[.,]\d+)?)\s*kVA\s*,?\s*(.*)$", re.I)
