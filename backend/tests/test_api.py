@@ -1666,3 +1666,15 @@ def test_montante_y_bands_and_vertical_risers_resolve_without_review(client, man
     em_routes = [route for route in document["conexiones_identificadas"] if route["tablero_id"] == em_board["id"]]
     assigned_floors = {floor_id for route in em_routes for floor_id in route["pisos_ids"]}
     assert assigned_floors == {"nivel:2", "nivel:3", "nivel:100"}
+
+
+def test_curated_cad_map_is_reread_only_when_the_reader_improves():
+    from app.main import CAD_ANALYSIS_VERSION, CAD_TYPES, _cad_needs_refresh
+
+    record = {"plan_type": next(iter(CAD_TYPES.values())), "plan_key": "plano.dwg"}
+    current = {"curated": True, "analysis_version": CAD_ANALYSIS_VERSION, "executive": {}}
+    assert not _cad_needs_refresh(current, record)
+    assert _cad_needs_refresh({**current, "analysis_version": CAD_ANALYSIS_VERSION - 1}, record)
+    assert not _cad_needs_refresh({**current, "analysis_version": CAD_ANALYSIS_VERSION - 1}, {"plan_type": "image"})
+    # Sin el plano original guardado no hay nada que releer: se conserva el mapa cargado.
+    assert not _cad_needs_refresh({**current, "analysis_version": 1}, {**record, "plan_key": None})

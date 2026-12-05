@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from app.services.electrical_network import energy_balance, find, label, map_measurements, path_to
+from app.services.measurement_contract import build_contract
 from app.services.plan_extractor import normalize_code
 
 MONTHS = ("enero", "febrero", "marzo", "abril", "mayo", "junio",
@@ -238,6 +239,22 @@ def _month(data: dict, months: list[str], selected: str | None) -> str | None:
     return max(measured, default=selected or max(history, default=None))
 
 
+def _energy(data: dict, month: str | None) -> dict[str, float]:
+    circuits = data.get("history", {}).get(month or "", {}).get("circuits", {})
+    return {code: stats["energy_kwh"] for code, stats in circuits.items() if "energy_kwh" in stats}
+
+
+def measurement_contract(data: dict, months: list[str] | None = None, selected: str | None = None) -> dict | None:
+    """Puntos de medición ubicados en el unifilar, con alias, estado de verificación y energía sin medir."""
+    network = data.get("red_electrica")
+    if not network:
+        return None
+    points = _points(data)
+    month = _month(data, months or [], selected)
+    return build_contract(network, points, map_measurements(network, points), _energy(data, month),
+                          _period(month) if month else None)
+
+
 def _clean(item: dict, keys: tuple[str, ...]) -> dict:
     return {key: item[key] for key in keys if item.get(key) not in (None, "", [], {})}
 
@@ -265,7 +282,10 @@ def facts(data: dict, months: list[str], selected: str | None) -> dict | None:
                                  **_clean(meter, ("equipo", "transformador_corriente", "interruptor_general"))}
                                 for meter in network.get("medidores_plano", [])],
         "telemetria_en_el_plano": [{"punto": item["nombre"] or item["punto"], "rol": item["rol"],
-                                    "ruta": " > ".join(item.get("ruta") or [])} for item in mapping],
+                                    "ruta": " > ".join(item.get("ruta") or []),
+                                    "verificacion": {"exacta": "confirmado", "transferencia": "confirmado",
+                                                     "parcial": "dudoso"}.get(item.get("coincidencia"), "sin ubicar")}
+                                   for item in mapping],
     }
     plan = network.get("plano")
     if plan:
@@ -282,8 +302,7 @@ def facts(data: dict, months: list[str], selected: str | None) -> dict | None:
                 "tableros_con_detalle_de_circuitos": memory["tableros_con_detalle_de_circuitos"],
             }} if memory else {}),
         }
-    circuits = data.get("history", {}).get(month or "", {}).get("circuits", {})
-    energy = {code: stats["energy_kwh"] for code, stats in circuits.items() if "energy_kwh" in stats}
+    energy = _energy(data, month)
     if month and energy:
         balance = energy_balance(network, mapping, energy)
         result["balance"] = {

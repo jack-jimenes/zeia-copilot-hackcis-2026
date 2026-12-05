@@ -139,7 +139,10 @@ export function buildExecutiveSpend(document: CadExecutive, data: DashboardPaylo
   const boardCode = (board: CadBoard) => board.meter_code ?? codeKey(board.codigo);
   const lineCode = (line: CadConnection) => {
     const target = line.tablero_destino_id ? boards.get(line.tablero_destino_id) : undefined;
-    return line.meter_code ?? (target && incoming.get(target.id)?.length === 1 ? boardCode(target) : null);
+    const source = boards.get(line.tablero_id);
+    // Un circuito no puede medirse con el medidor de su propio tablero: ese medidor suma todas sus salidas.
+    const own = line.meter_code && (!source || line.meter_code !== boardCode(source)) ? line.meter_code : null;
+    return own ?? (target && incoming.get(target.id)?.length === 1 ? boardCode(target) : null);
   };
 
   const fields = ["period", "monthly", "hourly", "offHoursMonthly"] as const;
@@ -205,9 +208,11 @@ export function buildExecutiveSpend(document: CadExecutive, data: DashboardPaylo
     const result: InfrastructureSpend = { period: null, monthly: null, hourly: null, offHoursMonthly: null, source: "design" };
     for (const field of fields) {
       const available = budget[field];
-      if (available !== null) result[field] = Math.max(0, available - (measured?.[field] ?? 0)) * fraction;
+      const remaining = available === null ? 0 : available - (measured?.[field] ?? 0);
+      // Si lo medido ya iguala o supera al tablero, no queda saldo que repartir: es "sin estimar", no S/ 0.
+      if (remaining > 0) result[field] = remaining * fraction;
     }
-    return result;
+    return fields.some(field => result[field] !== null) ? result : null;
   }
 
   const categoryNames: Record<string, string> = {
