@@ -351,3 +351,10 @@ export function uploadInvoicePdf(
 export function formatPEN(value: number): string {
   return `S/ ${Math.round(value).toLocaleString("es-PE")}`;
 }
+
+const reportMonths = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+
+export function formatReportMonth(ym: string, fallback = ym): string {
+  const period = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(ym);
+  return period ? `${reportMonths[Number(period[2]) - 1]} ${period[1]}` : fallback;
+}

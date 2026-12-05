@@ -14,16 +14,17 @@ import {
   Snowflake,
   TrendingUp,
 } from "lucide-react";
-import { formatPEN, postToggleAction } from "@/lib/api";
-import type { InfrastructureTarget } from "@/lib/infrastructure";
+import { formatPEN, formatReportMonth, postToggleAction } from "@/lib/api";
+import { estimatedSpend, type InfrastructureTarget } from "@/lib/infrastructure";
 import type {
   AgentGuide,
   BusinessAreaCard,
   DashboardPayload,
+  ForensicBreakdown,
   HourlyPoint,
   SavingsLedgerItem,
 } from "@/lib/types";
-import { BillVsUsageChart, SpendCompositionChart } from "./DashboardCharts";
+import { BillVsUsageChart, InProgressSpendChart, SpendCompositionChart } from "./DashboardCharts";
 import { InfoTip } from "./InfoTip";
 
 export const number = (value: number, digits = 1) =>
@@ -387,24 +388,55 @@ export function EnergyReport({
 
   if (data.has_invoice === false) {
     const measured = data.historical_metrics;
+    const period = data.selected_month;
+    const reference = months.reduce<ForensicBreakdown | undefined>((latest, row) => {
+      const valid = (row.medidor_kwh > 0 && row.total_bill_pen > 0) || (Number.isFinite(row.kwh_hfp_pen) && row.kwh_hfp_pen > 0);
+      return row.ym < period && valid && (!latest || row.ym > latest.ym) ? row : latest;
+    }, undefined);
+    const referenceRate = reference
+      ? (reference.medidor_kwh > 0 && reference.total_bill_pen > 0 ? reference.total_bill_pen / reference.medidor_kwh : reference.kwh_hfp_pen)
+      : null;
+    const spend = estimatedSpend(referenceRate, measured?.energy_kwh);
+    const [yearNum, monthNum] = period.split("-").map(Number);
+    const monthDays = Number.isFinite(yearNum) && Number.isFinite(monthNum)
+      ? new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate() : 30;
+    const coveredHours = measured?.covered_hours ?? (measured?.measured_minutes ? measured.measured_minutes / 60 : null);
+    const hourlySpend = spend !== null && coveredHours && coveredHours > 0 ? spend / coveredHours : null;
+    const projectedSpend = hourlySpend !== null ? hourlySpend * monthDays * 24 : null;
     return (
       <>
-        <section className="exec-kpis" aria-label="Consumo medido del periodo">
+        <section className="exec-kpis" aria-label="Resumen económico del mes en proceso">
           <article className="kpi-card kpi-card--hero">
-            <p className="kpi-label">Consumo acumulado</p>
-            <strong className="kpi-value">{measured ? `${number(measured.energy_kwh)} kWh` : "Pendiente del primer corte"}</strong>
+            <p className="kpi-label">Gasto acumulado estimado</p>
+            <strong className={spend === null ? "kpi-empty" : "kpi-value"}>
+              {spend !== null ? formatPEN(spend) : measured ? "Sin tarifa de referencia" : "Pendiente del primer corte"}
+            </strong>
+            {spend !== null && reference && <p className="kpi-sub">
+              Hasta el último corte · Tarifa de referencia de {formatReportMonth(reference.ym, reference.label)}
+            </p>}
+          </article>
+          <article className="kpi-card">
+            <p className="kpi-label">Proyección mensual</p>
+            <strong className={projectedSpend === null ? "kpi-empty" : "kpi-value"}>
+              {projectedSpend !== null ? formatPEN(projectedSpend) : "Pendiente de lecturas"}
+            </strong>
+            <p className="kpi-sub">
+              {hourlySpend !== null ? `${formatPEN(hourlySpend)}/h promedio en el período` : "Se calcula con los cortes medidos."}
+            </p>
           </article>
           <article className="kpi-card" data-tour="agent-bill">
             <p className="kpi-label">Factura del mes</p>
             <strong className="kpi-empty">Recibo pendiente</strong>
+            <p className="kpi-sub">Aún no se carga el recibo del período.</p>
           </article>
           <article className="kpi-card" data-tour="agent-reactive">
-            <p className="kpi-label">Reactiva en los alimentadores</p>
-            <strong className="kpi-empty">{measured ? `${number(measured.reactive_kvarh)} kVArh` : "Pendiente del primer corte"}</strong>
+            <p className="kpi-label">Cargo por reactiva</p>
+            <strong className="kpi-empty">Por confirmar</strong>
+            <p className="kpi-sub">Se confirma con el recibo del mes.</p>
           </article>
         </section>
-        <section className="exec-panel agent-evidence" data-tour="bill-panel" aria-label="Historial de facturación">
-          <BillVsUsageChart months={months} selectedYm={current.ym} onSelectMonth={onMonth} usageGuide={usageGuide}/>
+        <section className="exec-panel agent-evidence" data-tour="bill-panel" aria-label="Historial de gasto">
+          <InProgressSpendChart months={months} selectedYm={period} estimatedPen={spend} onSelectMonth={onMonth}/>
         </section>
       </>
     );
@@ -468,7 +500,7 @@ export function EnergyReport({
           <strong className="kpi-value">{formatPEN(current.total_bill_pen)}</strong>
           <p className="kpi-sub">
             {previous
-              ? `vs. ${previous.label} (${formatPEN(previous.total_bill_pen)})`
+              ? `vs. ${formatReportMonth(previous.ym, previous.label)} (${formatPEN(previous.total_bill_pen)})`
               : "Período seleccionado"}
           </p>
           <details className="kpi-conversion no-print">

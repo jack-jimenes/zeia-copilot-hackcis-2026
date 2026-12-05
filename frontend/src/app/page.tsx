@@ -9,6 +9,7 @@ import {
   fetchPortfolio,
   fetchProtectedAsset,
   formatPEN,
+  formatReportMonth,
   getAuthSnapshot,
   parseAuthSession,
   postSimulate,
@@ -38,6 +39,7 @@ import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
 import type { InfrastructureTarget } from "@/lib/infrastructure";
 
 const tc = 3.75;
+const initialReportMonth = "2026-07";
 const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const replayTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
@@ -267,7 +269,15 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchDashboard(tc, selectedMonth, siteId, controller.signal).then(data => {
+    const loadDashboard = async () => {
+      const data = await fetchDashboard(tc, selectedMonth ?? initialReportMonth, siteId, controller.signal);
+      if (!selectedMonth && !data.empty_state && data.selected_month !== initialReportMonth) {
+        const july = data.active_months.filter(item => item.ym.endsWith("-07")).at(-1)?.ym;
+        return fetchDashboard(tc, july, data.site_id || siteId, controller.signal);
+      }
+      return data;
+    };
+    loadDashboard().then(data => {
         if (controller.signal.aborted) return;
         setDashboard(data);
         setDashboardResult({ request: dashboardRequest });
@@ -563,7 +573,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
             <label className="context-control" data-tour="report-period">
               <CalendarDays size={16} aria-hidden="true"/><span className="sr-only">Mes</span>
               <select aria-label="Período" value={dashboard.selected_month} onChange={event => changeContext(dashboard.site_id, event.target.value)}>
-                {dashboard.active_months.map(month => <option key={month.ym} value={month.ym}>{month.label}</option>)}
+                {dashboard.active_months.map(month => <option key={month.ym} value={month.ym}>{formatReportMonth(month.ym, month.label)}</option>)}
               </select>
               <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
             </label>
@@ -658,7 +668,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
         siteId={dashboard.site_id}
         siteName={dashboard.site.branch}
         selectedMonth={dashboard.selected_month}
-        monthLabel={dashboard.current_kpis.label}
+        monthLabel={formatReportMonth(dashboard.selected_month, dashboard.current_kpis.label)}
         onGuide={showAgentGuide}
         guiding={Boolean(agentGuide)}
       />}

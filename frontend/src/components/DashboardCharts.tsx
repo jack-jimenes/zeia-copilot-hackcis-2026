@@ -20,7 +20,7 @@ import {
   type ChartOptions,
 } from "chart.js";
 import { Chart, Doughnut } from "react-chartjs-2";
-import { formatPEN } from "@/lib/api";
+import { formatPEN, formatReportMonth } from "@/lib/api";
 import type {
   AgentGuide,
   BusinessAreaCard,
@@ -92,7 +92,7 @@ export function BillVsUsageChart({
       chart?.update("none");
     };
   }, [focusIndex]);
-  const labels = months.map((m) => m.label);
+  const labels = months.map((m) => formatReportMonth(m.ym, m.label));
   const bills = months.map((m) => Math.round(m.total_bill_pen));
   const seriesLine = months.map((m) =>
     lineMetric === "mwh"
@@ -373,7 +373,7 @@ export function BillVsUsageChart({
                   : "border-[#d6ded5] bg-[#f8faf6] text-[#1c342c] hover:bg-[#e8f0e6]"
               }`}
             >
-              {row.label}
+              {formatReportMonth(row.ym, row.label)}
             </button>
           ))}
         </div>
@@ -382,7 +382,7 @@ export function BillVsUsageChart({
           {previous ? (
             energyChangePct !== null ? (
               <>
-                Frente a {previous.label}: consumo{" "}
+                Frente a {formatReportMonth(previous.ym, previous.label)}: consumo{" "}
                 <strong>
                   {energyChangePct > 0 ? "+" : ""}
                   {formatPct(energyChangePct)} %
@@ -396,7 +396,7 @@ export function BillVsUsageChart({
               </>
             ) : (
               <>
-                Frente a {previous.label}: factura{" "}
+                Frente a {formatReportMonth(previous.ym, previous.label)}: factura{" "}
                 <strong>
                   {billChangePct !== null && billChangePct > 0 ? "+" : ""}
                   {billChangePct !== null ? `${formatPct(billChangePct)} %` : "—"}
@@ -408,6 +408,133 @@ export function BillVsUsageChart({
             "La alerta +30 % requiere datos del mes anterior."
           )}
         </p>
+      </div>
+    </div>
+  );
+}
+
+export function InProgressSpendChart({
+  months,
+  selectedYm,
+  estimatedPen,
+  onSelectMonth,
+}: {
+  months: ForensicBreakdown[];
+  selectedYm: string;
+  estimatedPen: number | null;
+  onSelectMonth: (ym: string) => void;
+}) {
+  const closed = months.filter((row) => row.ym < selectedYm);
+  const currentLabel = formatReportMonth(selectedYm);
+  const labels = [...closed.map((m) => formatReportMonth(m.ym, m.label)), currentLabel];
+  const values = [
+    ...closed.map((m) => Math.round(m.total_bill_pen)),
+    estimatedPen !== null ? Math.round(estimatedPen) : null,
+  ];
+  const barColors = [
+    ...closed.map(() => "#185640"),
+    "rgba(24, 86, 64, 0.32)",
+  ];
+  const borderColors = [
+    ...closed.map(() => "#185640"),
+    "#185640",
+  ];
+
+  const chartData: ChartData<"bar", (number | null)[], string> = {
+    labels,
+    datasets: [
+      {
+        type: "bar",
+        label: "Gasto (S/)",
+        data: values,
+        backgroundColor: barColors,
+        borderColor: borderColors,
+        borderWidth: [...closed.map(() => 0), 2],
+        borderRadius: 6,
+        barPercentage: 0.56,
+      },
+    ],
+  };
+
+  const options: ChartOptions<"bar"> = {
+    responsive: true,
+    maintainAspectRatio: false,
+    onClick: (_event, elements) => {
+      if (!elements.length) return;
+      const target = closed[elements[0].index];
+      if (target) onSelectMonth(target.ym);
+    },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: "#173328",
+        padding: 10,
+        callbacks: {
+          label: (ctx) => {
+            const index = ctx.dataIndex;
+            if (index >= closed.length) {
+              return estimatedPen !== null
+                ? ` Gasto acumulado estimado: ${formatPEN(estimatedPen)}`
+                : " Pendiente de estimación";
+            }
+            return ` Factura cerrada: ${formatPEN(closed[index].total_bill_pen)}`;
+          },
+        },
+      },
+    },
+    scales: {
+      x: { grid: { display: false }, ticks: { color: "#4a5f56", font: { size: 12 } } },
+      y: {
+        beginAtZero: true,
+        grid: { color: "#e8ede7" },
+        ticks: {
+          color: "#4a5f56",
+          font: { size: 11 },
+          callback: (value) => formatPEN(Number(value)),
+        },
+      },
+    },
+  };
+
+  return (
+    <div className="bill-chart-shell">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="panel-title-row">
+            <h2>Gasto acumulado vs. facturas anteriores (S/)</h2>
+          </div>
+          <span className="muted block">
+            {estimatedPen !== null
+              ? `${currentLabel} muestra el gasto estimado hasta el último corte.`
+              : "Haz clic en un mes cerrado para auditar ese período."}
+          </span>
+        </div>
+      </div>
+
+      {closed.length || estimatedPen !== null ? (
+        <div className="mt-3 h-52 w-full" data-tour="agent-consumption">
+          <Chart type="bar" data={chartData} options={options} />
+        </div>
+      ) : <p className="chart-footnote mt-3" data-tour="agent-consumption">Aún no hay importes para mostrar.</p>}
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5 no-print" role="group" aria-label="Elegir mes">
+          {closed.map((row) => (
+            <button
+              key={row.ym}
+              type="button"
+              onClick={() => onSelectMonth(row.ym)}
+              aria-pressed={false}
+              className="rounded-md border border-[#d6ded5] bg-[#f8faf6] px-2.5 py-1 text-xs font-medium text-[#1c342c] transition hover:bg-[#e8f0e6]"
+            >
+              {formatReportMonth(row.ym, row.label)}
+            </button>
+          ))}
+          <span aria-current="true"
+            className="rounded-md border border-[#185640] bg-[#185640] px-2.5 py-1 text-xs font-medium text-white">
+            {currentLabel} · En proceso
+          </span>
+        </div>
       </div>
     </div>
   );

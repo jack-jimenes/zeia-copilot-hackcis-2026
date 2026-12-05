@@ -9,7 +9,7 @@ export const DEMO_TOUR_PENDING_KEY = "zeia_demo_tour_pending";
 const destinations: Record<AgentTarget, [string, string, string]> = {
   period: ["report-period", "Periodo consultado", "Zeia seleccionó el mes que pediste."],
   bill: ["agent-bill", "Total del recibo", "Aquí se muestra el importe facturado para el periodo."],
-  consumption: ["agent-consumption", "Consumo del mes", "El mes consultado está resaltado. El punto de la línea indica la energía medida."],
+  consumption: ["agent-consumption", "Consumo del mes", "El mes consultado está resaltado en el gráfico."],
   reactive: ["agent-reactive", "Cargo por reactiva", "Revisa el exceso facturado y su impacto en el gasto."],
   equipment: ["agent-infrastructure", "Equipo medido", "Este punto del plano está vinculado a las lecturas consultadas."],
   infrastructure: ["agent-infrastructure", "Infraestructura", "Explora pisos y circuitos de la sede."],

@@ -1349,6 +1349,9 @@ def test_salaverry_publishes_september_from_private_history_without_recounting(c
     assert initial["selected_month"] == "2026-09" and not initial["has_invoice"]
     assert initial["historical_metrics"]["energy_kwh"] == 5
     assert {"2026-04", "2026-09"} <= {month["ym"] for month in initial["active_months"]}
+    assert {"ym": "2026-09", "label": "Sep 2026"} in initial["active_months"]
+    april = client.get("/api/dashboard", headers=manager[1], params={"site_id": site, "month": "2026-04"}).json()
+    assert {"ym": "2026-09", "label": "Sep 2026"} in april["active_months"]
 
     now = telemetry_publisher.boundary(datetime.now(timezone.utc))
     telemetry_publisher.publish_datasets(now)

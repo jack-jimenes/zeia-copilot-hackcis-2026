@@ -738,6 +738,17 @@ def _build_savings_ledger(
     return ledger
 
 
+_SHORT_MONTHS = ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic")
+
+
+def _month_label(ym: str, fallback: str | None = None) -> str:
+    if ym and len(ym) == 7 and ym[4] == "-" and ym[:4].isdigit() and ym[5:7].isdigit():
+        month_num = int(ym[5:7])
+        if 1 <= month_num <= 12:
+            return f"{_SHORT_MONTHS[month_num - 1]} {ym[:4]}"
+    return fallback or ym
+
+
 def _reference_breakdown(invoice: dict, base: dict, tc: float) -> dict:
     usd = invoice.get("total_usd", 0)
     pen = invoice.get("total_pen", 0)
@@ -761,7 +772,7 @@ def _reference_breakdown(invoice: dict, base: dict, tc: float) -> dict:
             market += (invoice[price] - base[price]) * invoice[f"{band}_mwh"] * 1.18 * tc
     waste = round(night + peak + reactive, 2)
     return {
-        "ym": invoice.get("ym", ""), "label": invoice.get("label", ""), "total_usd": usd, "total_pen_raw": pen,
+        "ym": invoice.get("ym", ""), "label": _month_label(invoice.get("ym", ""), invoice.get("label", "")), "total_usd": usd, "total_pen_raw": pen,
         "total_bill_pen": total, "base_bill_pen": base_total,
         "base_operativa_pen": round(max(total - max(market, 0) - waste, 0), 2),
         "delta_vs_apr_pen": round(total - base_total, 2), "efecto_mercado_pen": round(market, 2),
@@ -1117,7 +1128,7 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         month = max(periods | invoice_periods)
     historical_only = month in periods and month not in invoice_periods
     if historical_only:
-        label = "Sep 2026" if month == historical_replay.MONTH else month
+        label = _month_label(month)
         invoices = sorted([*invoices, {"ym": month, "label": label}], key=lambda row: row["ym"])
     dashboard = _reference_dashboard(site, invoices, storage.approvals(owner, resolved) if site else {},
                                     _available_sites(sites), tc, month)
@@ -1134,7 +1145,7 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         dashboard["has_invoice"] = False
         dashboard["monthly_forensic"] = [row for row in dashboard["monthly_forensic"] if row["ym"] in invoice_periods]
     labels = {period["ym"]: period["label"] for period in dashboard["active_months"]}
-    dashboard["active_months"] = [{"ym": ym, "label": labels.get(ym, ym)} for ym in sorted(periods | labels.keys())]
+    dashboard["active_months"] = [{"ym": ym, "label": _month_label(ym, labels.get(ym, ym))} for ym in sorted(periods | labels.keys())]
     if site:
         floors = storage.floors(owner, resolved)
         circuits = storage.circuits(owner, resolved)
@@ -1950,7 +1961,7 @@ def get_dashboard_payload(
         "site": site_meta,
         "exchange_rate": tc_val,
         "selected_month": selected_ym,
-        "active_months": [{"ym": i["ym"], "label": i["label"]} for i in invoices],
+        "active_months": [{"ym": i["ym"], "label": _month_label(i["ym"], i.get("label"))} for i in invoices],
         "has_september": has_september,
         "current_kpis": current_forensic,
         "monthly_forensic": monthly_forensic,
