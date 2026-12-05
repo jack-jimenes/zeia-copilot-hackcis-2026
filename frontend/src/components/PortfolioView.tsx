@@ -34,7 +34,7 @@ export function PortfolioView({
   }
 
   const visibleSites = onlyAudited
-    ? portfolio.sites.filter((s) => !s.is_simulated)
+    ? portfolio.sites.filter((s) => !s.is_simulated && s.monthly_bill_pen != null)
     : portfolio.sites;
 
   const k = portfolio.portfolio_kpis;
@@ -56,7 +56,7 @@ export function PortfolioView({
           <p className="mt-1 text-xs text-zinc-500">
             Oportunidad estimada promedio{" "}
             <strong className="font-medium text-rose-600 tabular-nums">
-              {formatPEN(k.reference_monthly_waste_pen)}/mes
+              {k.reference_monthly_waste_pen == null ? "Sin recibos del período" : `${formatPEN(k.reference_monthly_waste_pen)}/mes`}
             </strong>
           </p>
         </article>
@@ -84,10 +84,10 @@ export function PortfolioView({
             </span>
           </div>
           <p className="mt-2 text-2xl font-semibold text-[#0052CC] tabular-nums">
-            {formatPEN(k.projected_300_annual_savings_pen)}
-            <span className="text-sm font-normal text-zinc-400">/año</span>
+            {k.projected_300_annual_savings_pen == null ? "Sin base de cálculo" : <>{formatPEN(k.projected_300_annual_savings_pen)}
+              <span className="text-sm font-normal text-zinc-400">/año</span></>}
           </p>
-          {k.projected_300_low_pen && k.projected_300_high_pen && (
+          {k.projected_300_low_pen != null && k.projected_300_high_pen != null && (
             <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
               Rango por formatos: {formatPEN(k.projected_300_low_pen)} – {formatPEN(k.projected_300_high_pen)}
             </p>
@@ -179,15 +179,15 @@ export function PortfolioView({
                     </span>
                   </td>
                   <td className="px-3 py-3 text-right font-medium text-zinc-800 tabular-nums">
-                    {formatPEN(s.monthly_bill_pen)}
+                    {s.monthly_bill_pen == null ? "Sin recibo" : formatPEN(s.monthly_bill_pen)}
                   </td>
                   <td className="px-3 py-3 text-right tabular-nums">
                     <span className="font-semibold text-rose-600">
-                      {formatPEN(s.recoverable_waste_monthly_pen)}/mes
+                      {s.recoverable_waste_monthly_pen == null ? "Sin estimación" : `${formatPEN(s.recoverable_waste_monthly_pen)}/mes`}
                     </span>
-                    <span className="block text-[10px] text-zinc-500">
+                    {s.waste_pct_of_bill != null && <span className="block text-[10px] text-zinc-500">
                       {s.waste_pct_of_bill}% del recibo
-                    </span>
+                    </span>}
                   </td>
                   <td className="max-w-xs px-3 py-3 text-[11px] text-zinc-600">{s.top_issue}</td>
                   <td className="py-3 pl-3 text-right">

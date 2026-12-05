@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { assignCadElement, fetchProtectedAsset } from "@/lib/api";
-import { buildExecutiveSpend, DEFAULT_EXECUTIVE_RATE, formatInfrastructureSpend, isInfrastructureCircuit, isInfrastructureFloor, type InfrastructureMatcher } from "@/lib/infrastructure";
+import { buildExecutiveSpend, formatInfrastructureSpend, isInfrastructureCircuit, isInfrastructureFloor, type InfrastructureMatcher } from "@/lib/infrastructure";
 import type { CadBoard, CadCategory, CadExecutive, DashboardPayload, SiteUnifilar } from "@/lib/types";
 import { CadFloorPlan } from "./CadFloorPlan";
 import { FloorElevation } from "./FloorElevation";
@@ -15,10 +15,6 @@ const categoryNames: Record<CadCategory, string> = {
   climatizacion: "Climatización", iluminacion: "Iluminación", emergencia: "Iluminación de emergencia",
   tomas: "Tomacorrientes y oficinas", fuerza: "Fuerza y bombas", seguridad: "Seguridad y comunicaciones", reserva: "Reserva",
 };
-
-function money(value: number | null | undefined, unit = "") {
-  return value == null ? "Pendiente de lecturas" : `${formatInfrastructureSpend(value)}${unit}`;
-}
 
 function friendlyName(name: string, category?: CadCategory | null) {
   const clean = name.replace(/\b(?:T(?:TA|[DGFAEP][A-Z]{0,3})\s*-\s*[A-Z0-9]+(?:-[A-Z0-9]+)*|(?:AA|UMA)-\d[\w-]*|\d+x\d+(?:[.,]\d+)?\s*A)\b/gi, "")
@@ -154,7 +150,7 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
-  const [referenceRate, setReferenceRate] = useState(DEFAULT_EXECUTIVE_RATE);
+  const [referenceRate, setReferenceRate] = useState("");
   const [selectedLevelId, setSelectedLevelId] = useState(areaFocus?.floor ?? boardFocus?.floor ?? lineFocus?.floor ?? referenceFloor?.id);
   const [selectedBoardId, setSelectedBoardId] = useState(boardFocus?.id);
   const [selectedEquipmentId, setSelectedEquipmentId] = useState(areaFocus?.area);
@@ -171,7 +167,10 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
       && matchSystem(line.categoria, line.meter_code ?? line.codigo))) : [];
   const audit = document.metricas_auditoria;
   const rack = useMemo(() => buildRackFromCad(document, data), [document, data]);
-  const costs = useMemo(() => buildExecutiveSpend(document, data, referenceRate), [document, data, referenceRate]);
+  const costs = useMemo(() => buildExecutiveSpend(document, data, Number(referenceRate)), [document, data, referenceRate]);
+  function money(value: number | null | undefined, unit = "") {
+    return value == null ? costs.missingCostLabel : `${formatInfrastructureSpend(value)}${unit}`;
+  }
   const floor = document.pisos.find(level => level.id === selectedLevelId)
     ?? matchingFloors.find(level => level.id !== "sin-piso")
     ?? matchingFloors[0]
@@ -233,6 +232,10 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
         {downloading && <ZeiaLoading layout="inline" title="Preparando la evidencia del plano…"/>}
         {downloadError && <p role="status">{downloadError}</p>}
       </>}
+      {costs.acceptsManualRate && <label className="cad-floor-plan-rate">Tarifa manual para estimar el gasto del período
+        <span>S/ <input aria-label="Tarifa manual en soles por kWh" type="number" min="0.0001" step="any"
+          value={referenceRate} onChange={event => setReferenceRate(event.currentTarget.value)}/> /kWh</span>
+      </label>}
       <dl>
         <div><dt>Gasto de la sede en el período</dt><dd>{money(costs.site?.period)}</dd></div>
         <div><dt>Proyección mensual</dt><dd>{money(costs.site?.monthly, "/mes")}</dd></div>
@@ -277,7 +280,7 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
           {!!matchingFloors.length && <p role="status">
             Pisos con coincidencias: {matchingFloors.map(level => level.nombre).join(", ")}.
           </p>}
-          <FloorElevation labelledBy={pickerId} controls={detailId} selected={floor.id}
+          <FloorElevation labelledBy={pickerId} controls={detailId} selected={floor.id} missingCostLabel={costs.missingCostLabel}
             onSelect={id => {
               openFloor(id);
               if (window.matchMedia("(max-width: 760px)").matches) requestAnimationFrame(() => detailStart.current?.focus());
@@ -300,7 +303,6 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
             costs={costs} technical={technical} initialBoardId={selectedBoardId} initialLineId={selectedCircuitId}
             initialEquipmentId={selectedEquipmentId} focusCircuit={areaFocus || boardFocus || lineFocus ? focusCircuit : undefined}
             matchSystem={matchingFloors.includes(floor) ? matchSystem : undefined}
-            referenceRate={referenceRate} onReferenceRate={setReferenceRate}
             onOpenZoom={() => setZoomOpen(true)}/>
         </div>
       </div> : <p className="evidence-panel">El plano aún no registra pisos para recorrer.</p>}

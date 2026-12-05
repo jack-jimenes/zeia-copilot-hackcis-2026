@@ -12,7 +12,7 @@ import json
 import duckdb
 
 from app.services.history_ingest import _gold
-from app.services.iot_stream import LIMA, _alerts, _status
+from app.services.iot_stream import LIMA, _status
 from app.services.storage import storage
 
 MONTH = "2026-09"
@@ -180,7 +180,8 @@ def published_history(owner: str, site: str, parquet_key: str, revision: str, pu
             summary, _, _, _ = _frame(owner, site, parquet_key, published, revision)
         except FileNotFoundError:
             return {"summary": {"months": {}, "floors": {}}, "closed": False}
-    return {"summary": summary, "closed": published == BLOCKS}
+    return {"summary": summary, "closed": published == BLOCKS,
+            "source": {"key": parquet_key, "revision": revision, "cutoff": START + QUARTER * published}}
 
 
 def history_cut(owner: str, site: str, parquet_key: str, revision: str, timestamp: datetime):
@@ -231,7 +232,8 @@ def view(owner: str, site: str, *, now: datetime | None = None) -> dict | None:
     snapshot.update({
         "records_processed": records, "matched_circuits": records,
         "demand_kw": demand, "latest_readings": floors,
-        "active_alerts": _alerts({"history_summary": summary}, cutoff - QUARTER, demand, 0)
-                        if demand is not None and snapshot["is_live"] else [],
+        # Las alertas en vivo salen del detector de anomalías del panel (ver analytics._owned_dashboard).
+        "active_alerts": [],
     })
-    return {"summary": summary, "status": snapshot, "closed": snapshot["replay_finished"]}
+    return {"summary": summary, "status": snapshot, "closed": snapshot["replay_finished"],
+            "source": {"key": parquet_key, "revision": config.get("digest", ""), "cutoff": cutoff}}

@@ -474,8 +474,8 @@ export function InProgressSpendChart({
             const index = ctx.dataIndex;
             if (index >= closed.length) {
               return estimatedPen !== null
-                ? ` Gasto acumulado estimado: ${formatPEN(estimatedPen)}`
-                : " Pendiente de estimación";
+                ? ` Cierre proyectado: ${formatPEN(estimatedPen)}`
+                : " Pendiente de lecturas";
             }
             return ` Factura cerrada: ${formatPEN(closed[index].total_bill_pen)}`;
           },
@@ -501,11 +501,11 @@ export function InProgressSpendChart({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="panel-title-row">
-            <h2>Gasto acumulado vs. facturas anteriores (S/)</h2>
+            <h2>Cierre proyectado vs. facturas anteriores (S/)</h2>
           </div>
           <span className="muted block">
             {estimatedPen !== null
-              ? `${currentLabel} muestra el gasto estimado hasta el último corte.`
+              ? `${currentLabel} muestra el cierre proyectado con la telemetría y la tarifa vigente.`
               : "Haz clic en un mes cerrado para auditar ese período."}
           </span>
         </div>
@@ -571,11 +571,11 @@ export function SpendCompositionChart({
         <div className="panel-header">
           <div>
             <h2>Distribución del gasto mensual</h2>
-            <p>Aún no hay desglose por áreas para esta sede.</p>
+            <p>Aún no hay reparto por áreas para este período.</p>
           </div>
         </div>
         <p className="panel-footnote">
-          El desglose estará disponible cuando la sede tenga un recibo eléctrico.
+          El recibo mide la sede completa: repartirlo por áreas requiere la telemetría por circuito del período.
         </p>
       </section>
     );

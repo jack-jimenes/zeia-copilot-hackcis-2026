@@ -308,6 +308,38 @@ def _stats(kwh: float, night: float, kvarh: float, peak: float, intervals: int, 
             "covered_hours": intervals / 4, "night_hours": night_intervals / 4}
 
 
+def daily_series(con) -> dict[str, list[dict]]:
+    """Resumen por día de la sede: base de la proyección del mes en curso y del siguiente."""
+    columns = {row[0] for row in con.execute("DESCRIBE silver").fetchall()}
+    # La última diferencia del contador puede requerir una lectura del mes siguiente.
+    # El pronóstico previo al mes se entrena con potencias leídas dentro de cada intervalo.
+    sampled = "measured_minutes > 0" if "measured_minutes" in columns else "true"
+    rows = con.execute(f"""
+        WITH site AS (
+            SELECT ts15, sum(avg_kw) AS kw, sum(kwh) AS kwh, sum(kvarh) AS kvarh,
+                   sum(avg_kw) FILTER (WHERE {sampled}) * 0.25 AS sampled_kwh
+            FROM silver WHERE included_in_total GROUP BY ts15
+        )
+        SELECT strftime(ts15, '%Y-%m'), strftime(ts15, '%Y-%m-%d'), CAST(date_part('isodow', ts15) AS INTEGER),
+               sum(kwh),
+               coalesce(sum(kwh) FILTER (WHERE date_part('hour', ts15) BETWEEN 18 AND 22), 0),
+               coalesce(sum(kwh) FILTER (WHERE date_part('hour', ts15) >= 23 OR date_part('hour', ts15) < 7), 0),
+               coalesce(sum(kvarh), 0), max(kw),
+               coalesce(max(kw) FILTER (WHERE date_part('hour', ts15) BETWEEN 18 AND 22), 0),
+               count(*), sum(sampled_kwh), count(sampled_kwh)
+        FROM site GROUP BY 1, 2, 3 ORDER BY 2
+    """).fetchall()
+    days: dict[str, list[dict]] = {}
+    for ym, day, dow, kwh, hp, night, kvarh, peak, peak_hp, intervals, sampled_kwh, sampled_intervals in rows:
+        days.setdefault(ym, []).append({
+            "date": day, "dow": dow, "energy_kwh": round(kwh, 4), "hp_kwh": round(hp, 4),
+            "sampled_kwh": round(sampled_kwh or 0, 4), "sampled_intervals": sampled_intervals,
+            "night_kwh": round(night, 4), "reactive_kvarh": round(kvarh, 4), "peak_kw": round(peak, 4),
+            "peak_hp_kw": round(peak_hp, 4), "intervals": intervals,
+        })
+    return days
+
+
 def _gold(con, *, power_quality: bool = True) -> dict:
     rows = con.execute("""
         WITH levels AS (
@@ -349,6 +381,9 @@ def _gold(con, *, power_quality: bool = True) -> dict:
             month[group][code] = stats
     for ym, hour, kw, kwh in moments:
         months[ym]["hours"].append({"hr": hour, "total_kw": round(kw, 4), "energy_kwh": round(kwh, 4)})
+    for ym, rows_by_day in daily_series(con).items():
+        if ym in months:
+            months[ym]["days"] = rows_by_day
     peak_rows = con.execute("""
         WITH hp AS (
             SELECT strftime(ts15, '%Y-%m') AS ym, ts15,

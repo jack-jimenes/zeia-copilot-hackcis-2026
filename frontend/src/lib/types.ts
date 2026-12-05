@@ -17,8 +17,8 @@ export interface SiteInfo {
   supply_id: string;
   utility: string;
   brg: string;
-  contracted_power_hp_kw: number;
-  contracted_power_hfp_kw: number;
+  contracted_power_hp_kw: number | null;
+  contracted_power_hfp_kw: number | null;
   peak_hours_window: string;
   operating_hours_window: string;
   closed_doors_window: string;
@@ -30,7 +30,20 @@ export interface MonthOption {
   label: string;
 }
 
+export interface PriceEffectLine {
+  key: string;
+  label: string;
+  pen: number;
+}
+
 export interface ForensicBreakdown {
+  estimated?: boolean;
+  base_ym?: string | null;
+  efecto_mercado_detalle?: PriceEffectLine[];
+  kwh_hp_pen?: number;
+  rate_basis?: "marginal" | "promedio";
+  /** true: los montos leídos del recibo cuadran entre sí; false: alguno no cuadra; null: recibo sin detalle. */
+  extraction_ok?: boolean | null;
   reactive_billed_kvarh?: number | null;
   reactive_billed_pen?: number | null;
   ym: string;
@@ -108,7 +121,7 @@ export interface AnomalyItem {
   time_window: string;
   metric_kw: number;
   wasted_kwh: number;
-  est_impact_pen: number;
+  est_impact_pen: number | null;
   title: string;
   business_summary: string;
   action_steps: string;
@@ -126,10 +139,89 @@ export interface ForecastPoint {
 export interface Forecast30d {
   base_ym: string;
   base_label: string;
+  start_date?: string;
   projected_30d_pen: number;
   optimized_30d_pen: number;
   projected_savings_30d_pen: number;
   series: ForecastPoint[];
+}
+
+export interface ProjectionDay {
+  date: string;
+  ym: string;
+  kind: "actual" | "partial" | "projected";
+  kwh: number;
+  energy_pen: number;
+  cum_pen: number;
+}
+
+export interface MonthProjection {
+  ym: string;
+  label: string;
+  days_in_month: number;
+  days_measured: number;
+  as_of: string | null;
+  complete: boolean;
+  actual: { kwh: number; cost_pen: number };
+  kwh: number;
+  hp_kwh: number;
+  night_kwh: number;
+  cost_pen: number;
+  low_pen: number;
+  high_pen: number;
+  energy_pen: number;
+  demand_kw: number;
+  demand_pen: number;
+  fixed_pen: number;
+  reactive_pen: number;
+  reactive_excess_kvarh: number;
+  daily: ProjectionDay[];
+  profile_basis: "dias" | "mensual";
+  profile_days: number;
+}
+
+export interface MonthReconciliation {
+  invoice_pen: number;
+  estimated_pen: number;
+  diff_pen: number;
+  diff_pct: number | null;
+  price_effect_pen: number | null;
+  consumption_diff_pct: number | null;
+  midmonth_projected_pen: number | null;
+  midmonth_diff_pct: number | null;
+  tariff_source_ym: string | null;
+}
+
+export interface MeterForecast {
+  month: string;
+  through_month: string;
+  through_day: string | null;
+  expected_kwh: number;
+  observed_kwh: number | null;
+  days_observed: number;
+  complete: boolean;
+  diff_kwh: number | null;
+}
+
+export interface MonthOutlook {
+  meter_forecast?: MeterForecast | null;
+  next_meter_forecast?: MeterForecast | null;
+  status: "EN_CURSO" | "CERRADO_RECIBO_PENDIENTE" | "CONCILIADO" | "SIN_LECTURAS";
+  month: string;
+  tariff: {
+    /** false: aún no hay recibo con tarifa; la proyección queda en kWh. */
+    priced?: boolean;
+    source_ym: string | null;
+    source_label: string | null;
+    detailed: boolean;
+    hp_rate_pen: number;
+    hfp_rate_pen: number;
+    kw_hp_pen: number;
+    coverage_factor: number;
+  };
+  current: MonthProjection;
+  next: MonthProjection | null;
+  reconciliation: MonthReconciliation | null;
 }
 
 export interface BusinessAreaEquipment {
@@ -184,6 +276,7 @@ export interface SavingsLedgerItem {
   technical_ref: string;
   data_status: string;
   approved: boolean;
+  rate_note?: string;
 }
 
 export interface ProactiveDecision {
@@ -219,14 +312,14 @@ export interface PortfolioSite {
   format: string;
   data_status: string;
   is_simulated: boolean;
-  monthly_bill_pen: number;
-  recoverable_waste_monthly_pen: number;
-  recoverable_waste_annual_pen: number;
-  night_waste_pen: number;
-  peak_waste_pen: number;
-  reactive_waste_pen: number;
-  waste_pct_of_bill: number;
-  covered_pct: number;
+  monthly_bill_pen: number | null;
+  recoverable_waste_monthly_pen: number | null;
+  recoverable_waste_annual_pen: number | null;
+  night_waste_pen: number | null;
+  peak_waste_pen: number | null;
+  reactive_waste_pen: number | null;
+  waste_pct_of_bill: number | null;
+  covered_pct: number | null;
   top_issue: string;
 }
 
@@ -241,11 +334,11 @@ export interface PortfolioPayload {
     audited_sites: number;
     simulated_preview_sites: number;
     chain_scale_reference: number;
-    reference_monthly_waste_pen: number;
-    reference_annual_savings_pen: number;
-    projected_300_annual_savings_pen: number;
-    projected_300_low_pen?: number;
-    projected_300_high_pen?: number;
+    reference_monthly_waste_pen: number | null;
+    reference_annual_savings_pen: number | null;
+    projected_300_annual_savings_pen: number | null;
+    projected_300_low_pen?: number | null;
+    projected_300_high_pen?: number | null;
     archetype_mix?: ArchetypeMixItem[];
   };
   sites: PortfolioSite[];
@@ -275,6 +368,8 @@ export interface ClosedDoorsCircuit {
   area_label: string;
   night_kwh: number;
   night_avg_kw: number;
+  best_night_kw?: number;
+  avoidable_kwh?: number;
   night_share_pct: number;
   est_night_pen: number;
   est_night_usd: number;
@@ -293,6 +388,8 @@ export interface ClosedDoorsAnalysis {
   lighting_high_night: boolean;
   hvac_high_night: boolean;
   high_consumption_circuits: ClosedDoorsCircuit[];
+  nights?: number;
+  method?: string | null;
   summary_text: string;
 }
 
@@ -310,7 +407,7 @@ export interface PeakDemandHPAnalysis {
   window_label: string;
   peak_kw: number;
   peak_timestamp: string | null;
-  contracted_kw: number;
+  contracted_kw: number | null;
   kw_hp_pen: number;
   kw_hp_usd: number;
   est_peak_billing_pen: number;
@@ -318,11 +415,131 @@ export interface PeakDemandHPAnalysis {
   recoverable_peak_kw: number;
   recoverable_peak_pen: number;
   recoverable_peak_usd: number;
+  billed_demand_kw?: number | null;
+  billed_demand_at?: string | null;
+  coincident?: CoincidentLoad | null;
+  basis?: string;
   devices: PeakDeviceItem[];
   impact_explanation: string;
 }
 
+export interface CoincidentLoad {
+  at: string;
+  interval_start: string;
+  site_kw: number;
+  expected_kw: number | null;
+  excess_kw: number | null;
+  circuits: Array<{
+    circuit_id: string;
+    circuit_code: string;
+    name: string;
+    area_id: string | null;
+    kw: number;
+    expected_kw: number | null;
+    excess_kw: number | null;
+  }>;
+}
+
+export interface AnomalyEvent {
+  event_id: string;
+  kind: "exceso" | "caida";
+  circuit_id: string;
+  circuit_code: string;
+  name: string;
+  is_residual: boolean;
+  board_code: string | null;
+  floor_number: number | null;
+  area_id: string | null;
+  start: string;
+  end: string;
+  ym: string;
+  band: "nocturno" | "hora_punta" | "comercial";
+  occurrences: number;
+  windows: Array<{ start: string; end: string }>;
+  duration_min: number;
+  observed_kw: number;
+  expected_kw: number;
+  peak_kw: number;
+  excess_kwh: number;
+  deficit_kwh: number;
+  z_max: number;
+  energy_pen: number | null;
+  demand_pen: number;
+  /** null: no hay recibo con tarifa para valorizar el exceso. */
+  impact_pen: number | null;
+  coincident_hit_kw: number | null;
+  peak_risk_kw: number;
+  rate_source_ym: string | null;
+  ongoing: boolean;
+  holidays: string[];
+  summary: string;
+}
+
+export interface AnomalyMonth {
+  ym: string;
+  events: number;
+  drops: number;
+  excess_kwh: number;
+  impact_pen: number;
+  priced: boolean;
+}
+
+export interface AnomalyReport {
+  annual_highlights?: Record<string, AnomalyEvent>;
+  method: { baseline: string; threshold: string; night: string };
+  month: string;
+  as_of: string | null;
+  live: boolean;
+  events: AnomalyEvent[];
+  ongoing: AnomalyEvent[];
+  watch: Array<{ circuit_id: string; name: string; kw: number; expected_kw: number; at: string }>;
+  months: AnomalyMonth[];
+  data_quality: Array<{ board: string; kind: string; detail: string; ratio?: number; residual_kw?: number }>;
+  circuits_analyzed: number;
+}
+
+export interface BillLine {
+  key: string;
+  label: string;
+  driver: "consumo" | "demanda" | "reactiva" | "fijo" | "regulado" | "sin_detalle";
+  pen: number;
+  share_pct: number;
+  currency: "USD" | "PEN";
+  original: number;
+}
+
+export interface BillBreakdown {
+  ym: string;
+  total_pen: number;
+  detailed: boolean;
+  lines: BillLine[];
+  checks_ok: boolean | null;
+  checks: Array<{ check: string; ok: boolean | null; detail: string }>;
+  coincident_demand: {
+    kw: number | null;
+    at: string | null;
+    max_hp_kw: number | null;
+    max_hp_at: string | null;
+    contracted_kw: number | null;
+  } | null;
+}
+
 export interface DashboardPayload {
+  annual_findings?: {
+    bill_increases: Record<string, NonNullable<DashboardPayload["monthly_change"]> & { month: string }>;
+    september_forecasts: Record<string, MeterForecast>;
+  };
+  monthly_change?: {
+    previous_month: string;
+    bill_delta: number;
+    bill_pct: number | null;
+    kwh_delta: number | null;
+    energy_price_pen: number | null;
+    energy_volume_pen: number | null;
+    night_kw_delta?: number;
+    other_pen: number | null;
+    largest_other?: { label: string; delta: number } | null;
+  } | null;
   empty_state: boolean;
   site_id: string;
   data_status: string;
@@ -349,6 +566,7 @@ export interface DashboardPayload {
   savings_ledger: SavingsLedgerItem[];
   floors: SiteFloor[];
   has_invoice?: boolean;
+  month_outlook?: MonthOutlook | null;
   historical_metrics?: HistoryMetrics;
   historical_circuit_metrics?: Record<string, HistoryMetrics>;
   historical_power_quality?: {
@@ -363,6 +581,8 @@ export interface DashboardPayload {
   circuit_anomalies_30pct?: CircuitAnomaly30Pct[];
   closed_doors_analysis?: ClosedDoorsAnalysis;
   peak_demand_hp?: PeakDemandHPAnalysis;
+  anomaly_report?: AnomalyReport | null;
+  bill_breakdown?: BillBreakdown | null;
 }
 
 export interface HistoryMetrics {
@@ -406,7 +626,7 @@ export interface IotFloorReading {
 export interface IotStatus {
   source?: "historical_replay" | "historical_gateway" | "base_gateway" | "simulated_gateway" | "gateway";
   dataset_linked?: boolean;
-  estimated_hourly_pen?: number;
+  estimated_hourly_pen?: number | null;
   replay_as_of?: string;
   replay_finished?: boolean;
   replay_paused?: boolean;
@@ -420,11 +640,15 @@ export interface IotStatus {
   demand_kw: number | null;
   latest_readings: IotFloorReading[];
   active_alerts: Array<{
-    kind: "peak" | "night";
+    /** anomaly: evento atípico en curso; watch: último corte atípico aún sin completar un evento. */
+    kind: "peak" | "night" | "anomaly" | "watch";
+    event_id?: string;
     title: string;
     message: string;
     observed_kw: number;
     threshold_kw: number;
+    basis?: string;
+    band?: string;
   }>;
 }
 

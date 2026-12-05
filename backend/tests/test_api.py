@@ -232,16 +232,74 @@ def test_default_site_and_portfolio(client, manager, site):
     assert portfolio["portfolio_kpis"]["chain_scale_reference"] == 300
 
 
+def test_reports_without_owner_do_not_load_demo_data(tmp_path, monkeypatch):
+    from app.core import config
+    from app.services.analytics import get_dashboard_payload, get_portfolio_summary
+    from app.services.simulator import run_simulation
+    from app.services.storage import SiteNotFound
+
+    monkeypatch.setattr(config, "ROOT_DIR", tmp_path)
+    settings.data_gold.mkdir(parents=True)
+    settings.docs_dir.mkdir()
+    (settings.docs_dir / "topology_map.json").write_text("{}")
+    (settings.data_gold / "invoices_active.json").write_text('[{"ym":"2026-08","total_pen":1234}]')
+    for name in ("monthly_metrics", "daily_series", "hourly_profile", "pareto_circuits", "anomalies"):
+        (settings.data_gold / f"{name}.parquet").touch()
+
+    assert get_dashboard_payload()["available_sites"] == []
+    assert get_portfolio_summary()["sites"] == []
+    with pytest.raises(SiteNotFound):
+        run_simulation()
+
+
+def test_portfolio_only_uses_invoices_for_the_requested_month(client, manager, site):
+    second = onboard(client, manager[1], with_plan=False, name="Otra sede")
+    response = client.post("/api/invoices/upload", headers=manager[1], data={"site_id": site["site_id"]},
+                           files={"file": ("septiembre.pdf", invoice_pdf("Setiembre 2026", "8000.00"), "application/pdf")})
+    assert response.status_code == 200
+    portfolio = client.get("/api/portfolio?month=2026-09", headers=manager[1]).json()
+    billed, missing = portfolio["sites"]
+    assert billed["site_id"] == site["site_id"] and billed["monthly_bill_pen"] == 8000
+    assert missing["site_id"] == second["site_id"] and missing["monthly_bill_pen"] is None
+    assert missing["recoverable_waste_monthly_pen"] is None
+    assert portfolio["portfolio_kpis"]["audited_sites"] == 1
+    assert portfolio["portfolio_kpis"]["reference_monthly_waste_pen"] == 125
+    empty_month = client.get("/api/portfolio?month=2026-10", headers=manager[1]).json()
+    assert empty_month["portfolio_kpis"]["projected_300_annual_savings_pen"] is None
+
+
+def test_monthly_change_uses_two_consecutive_real_invoices_and_reconciles():
+    from app.services.bill import monthly_change
+
+    base = {"ym": "2026-12", "medidor_kwh": 100, "total_pen": 25, "total_usd": 40,
+            "hp_usd": 10, "hp_mwh": 1, "hfp_usd": 20, "hfp_mwh": 2}
+    current = {**base, "ym": "2027-01", "total_usd": 60, "medidor_kwh": 120, "hp_mwh": 2, "hp_usd": 22}
+    change = monthly_change([current, {**base, "ym": "2026-11", "total_usd": 999}, base], current["ym"], 3.75)
+    assert change["previous_month"] == base["ym"] and change["kwh_delta"] == 20
+    assert change["energy_price_pen"] == 8.85 and change["energy_volume_pen"] == 44.25
+    assert change["other_pen"] == 21.90 and change["bill_delta"] == 75
+    assert monthly_change([current, {**base, "estimated": True}], current["ym"], 3.75) is None
+    assert monthly_change([current, {**base, "ym": "2026-11"}], current["ym"], 3.75) is None
+
+
 def test_reference_math_and_plan_serving(client, manager, site):
     data = dashboard(client, manager)
     assert not data["empty_state"] and data["site_id"] == site["site_id"]
     assert data["current_kpis"]["total_bill_pen"] == 6500
+    assert data["site"]["contracted_power_hp_kw"] is None and data["site"]["contracted_power_hfp_kw"] is None
+    assert data["peak_demand_hp"]["contracted_kw"] is None
     assert data["current_kpis"]["covered_pct"] == 0
     assert data["current_kpis"]["unmetered_pct"] == 100
-    assert len(data["hourly_profile"]) == 24 and len(data["forecast_30d"]["series"]) == 30
-    assert sum(row["share_pct"] for row in data["business_areas"]) == pytest.approx(100)
-    assert sum(row["cost_pen"] for row in data["business_areas"]) == pytest.approx(6500)
-    assert sum(row["monthly_savings_pen"] for row in data["savings_ledger"]) == data["current_kpis"]["desperdicio_total_pen"]
+    # Sin telemetría no se dibuja un perfil horario ni se reparte el recibo por áreas con proporciones supuestas.
+    assert data["hourly_profile"] == [] and data["business_areas"] == []
+    assert len(data["forecast_30d"]["series"]) == 30
+    breakdown = data["bill_breakdown"]
+    assert sum(line["pen"] for line in breakdown["lines"]) == pytest.approx(6500)
+    assert {line["key"]: line["pen"] for line in breakdown["lines"]} == {"reactiva": 125, "resto": 6375}
+    # Lo único cuantificable con el recibo solo es el recargo de reactiva impreso.
+    assert data["current_kpis"]["desperdicio_nocturno_pen"] == 0 == data["current_kpis"]["desperdicio_picos_hp_pen"]
+    assert [row["action_id"] for row in data["savings_ledger"]] == ["ACT_REACTIVA_VENT"]
+    assert sum(row["monthly_savings_pen"] for row in data["savings_ledger"]) == data["current_kpis"]["desperdicio_total_pen"] == 125
     assert data["floor_comparison"] == []
     plan = client.get(data["plan_asset_url"], headers=manager[1])
     assert plan.status_code == 200 and plan.headers["content-type"] == "image/png"
@@ -273,6 +331,9 @@ def test_upload_invoice_month_and_replacement(client, manager, site):
         assert len(payload["dashboard"]["active_months"]) == 2
     prefix = storage.root / "assets" / manager[0]["user"]["id"] / site["site_id"]
     assert len(list(prefix.glob("bill-*.pdf"))) == 2
+    highlight = dashboard(client, manager, site["site_id"])["annual_findings"]["bill_increases"]["2026"]
+    assert highlight["previous_month"] == "2026-08" and highlight["month"] == "2026-09"
+    assert highlight["bill_delta"] == 2500
 
 
 def test_onboard_scanned_invoice_locally(client, manager, monkeypatch):
@@ -1470,7 +1531,8 @@ def test_iot_retry_order_expiry_and_reset(client, manager, monkeypatch):
     payload = iot_block(site_id, "2026-08-01T02:00", [reading("TD-A2", 45)])
     first = client.post("/api/iot/ingest", headers=headers, json=payload)
     assert first.status_code == 200 and first.json()["accepted"]
-    assert first.json()["active_alerts"][0]["kind"] == "night"
+    # Sin histórico ni recibo no hay referencia: no se inventa un umbral de alerta.
+    assert first.json()["active_alerts"] == []
     retry = client.post("/api/iot/ingest", headers=headers, json=payload).json()
     assert not retry["accepted"] and retry["blocks_received"] == retry["records_processed"] == 1
     older = {**payload, "virtual_timestamp": "2026-08-01T01:45"}
@@ -1568,8 +1630,9 @@ def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
     assert inv.status_code == 200, inv.text
 
     # CSV multi-mes con:
-    # - Regla 1: TD-A1 sube de 10 kW (ago) a 20 kW (set) (+100 % > +30 %), TD-A2 se mantiene igual (10 kW -> 10 kW)
-    # - Regla 2: horario 23:00–07:00 incluye 23:15 y 01:00; TD-A1 (Iluminación) y CHILLER-1 (Aire Acondicionado) consumen alto de madrugada
+    # - Regla 1: TD-A1 sube su consumo diario de agosto a septiembre (+30 %), TD-A2 no.
+    # - Regla 2: 14 noches completas (23:00–07:00). TD-A1 (Iluminación) y CHILLER-1 (Aire Acondicionado) quedan
+    #   encendidos las últimas 5 noches: todo lo que excede sus mejores noches es evitable.
     # - Regla 3: Hora Punta 18:00–23:00 tiene pico simultáneo el 2026-09-15 19:30 con CHILLER-1 (120 kW) + TD-A1 (30 kW) + C-003 (15 kW)
     rows = [
         "Fecha,Hora,Punto de Medicion,kW",
@@ -1578,12 +1641,24 @@ def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
         "2026-08-15,19:00,CHILLER-1,40",
         "2026-09-15,12:00,TD-A1,20",
         "2026-09-15,12:00,TD-A2,10",
-        "2026-09-15,23:15,TD-A1,24",
-        "2026-09-15,23:15,CHILLER-1,18",
         "2026-09-15,19:30,CHILLER-1,120",
         "2026-09-15,19:30,TD-A1,30",
         "2026-09-15,19:30,C-003,15",
     ]
+    # Comparar las mismas franjas medidas en ambos meses. El intervalo de otro circuito
+    # no cuenta como una lectura de cero para TD-A1.
+    for night in range(1, 15):
+        start = datetime(2026, 8, night, 23)
+        for step in range(32):
+            stamp = start + timedelta(minutes=15 * step)
+            rows.append(f"{stamp:%Y-%m-%d,%H:%M},TD-A1,2")
+    for night in range(1, 15):
+        start = datetime(2026, 9, night, 23)
+        for step in range(32):
+            stamp = start + timedelta(minutes=15 * step)
+            left_on = night >= 10
+            rows.append(f"{stamp:%Y-%m-%d,%H:%M},TD-A1,{24 if left_on else 2}")
+            rows.append(f"{stamp:%Y-%m-%d,%H:%M},CHILLER-1,{18 if left_on else 1}")
     upload = client.post(
         f"/api/sites/{site_id}/ingest-history",
         headers=headers,
@@ -1601,7 +1676,9 @@ def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
     # Regla 2: Puertas cerradas 23:00 a 07:00 en Iluminación y Aire Acondicionado, en S/ y US$
     closed = dash["closed_doors_analysis"]
     assert closed["window"] == "23:00 a 07:00"
-    assert closed["night_kwh"] == pytest.approx((24 + 18) * 0.25)
+    assert closed["night_kwh"] == pytest.approx(9 * 8 * (2 + 1) + 5 * 8 * (24 + 18))
+    # Mejores noches: 2 kW y 1 kW. Lo evitable es el exceso de las 5 noches encendidas.
+    assert closed["evitable_night_kwh"] == pytest.approx(5 * 8 * ((24 - 2) + (18 - 1)))
     assert closed["lighting_high_night"] is True
     assert closed["hvac_high_night"] is True
     assert closed["cost_pen"] > 0 and closed["cost_usd"] > 0
@@ -1613,7 +1690,9 @@ def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
     assert peak["peak_kw"] == pytest.approx(165.0)
     assert peak["peak_timestamp"] == "2026-09-15 19:30"
     assert [d["circuit_id"] for d in peak["devices"][:3]] == ["chiller1", "tda1", "c003"]
-    assert "5 veces" in peak["impact_explanation"]
+    assert "demanda coincidente" in peak["impact_explanation"]
+    # El recibo genérico no trae la hora de la demanda coincidente: no se inventa un pico evitable.
+    assert peak["recoverable_peak_pen"] == 0
 
     # Agente IA expone las 3 reglas
     chat = client.post(
@@ -1625,7 +1704,7 @@ def test_business_rules_30pct_night_23_07_and_peak_hp_18_23(client, manager):
     answer = chat.json()["answer"]
     assert "23:00" in answer and "US$" in answer and "S/" in answer
     assert "Iluminación" in answer and "Aire Acondicionado" in answer
-    assert "18:00" in answer and "5 veces" in answer and "165.0" in answer
+    assert "18:00" in answer and "165.0" in answer and "5 veces" not in answer
 
 
 def test_montante_y_bands_and_vertical_risers_resolve_without_review(client, manager):
@@ -1666,3 +1745,37 @@ def test_montante_y_bands_and_vertical_risers_resolve_without_review(client, man
     em_routes = [route for route in document["conexiones_identificadas"] if route["tablero_id"] == em_board["id"]]
     assigned_floors = {floor_id for route in em_routes for floor_id in route["pisos_ids"]}
     assert assigned_floors == {"nivel:2", "nivel:3", "nivel:100"}
+
+
+def test_month_in_progress_projects_close_and_suggestions_without_receipt(client, manager):
+    site_id = register_plan(client, manager[1]).json()["site"]["site_id"]
+    rows = ["Fecha,Hora,Punto de Medicion,kW"]
+    day = datetime(2026, 8, 1)
+    while day < datetime(2026, 9, 11):
+        rows.append(f"{day:%Y-%m-%d},{day:%H:%M},TD-A2,10")
+        day += timedelta(minutes=15)
+    upload = client.post(f"/api/sites/{site_id}/ingest-history", headers=manager[1],
+                         files={"file": ("historico.csv", "\n".join(rows) + "\n", "text/csv")})
+    assert upload.status_code == 200, upload.text
+    data = dashboard(client, manager, site_id)
+    assert data["selected_month"] == "2026-09" and data["has_invoice"] is False
+    outlook = data["month_outlook"]
+    assert outlook["status"] == "EN_CURSO" and outlook["tariff"]["source_ym"] == "2026-08"
+    # Recibo de agosto: S/ 6 500, 10 000 kWh, S/ 125 de reactiva → S/ 0.6375/kWh; medido 7 440 kWh.
+    coverage = 10000 / 7440
+    expected = 30 * 240 * coverage * 0.6375 + 125
+    assert outlook["current"]["as_of"] == "2026-09-10"
+    assert outlook["current"]["cost_pen"] == pytest.approx(expected, abs=0.05)
+    assert outlook["next"]["ym"] == "2026-10"
+    assert data["current_kpis"]["estimated"] and data["current_kpis"]["total_bill_pen"] == outlook["current"]["cost_pen"]
+    # Carga constante: ninguna noche supera a las demás ni hay comportamientos atípicos que cobrar.
+    assert data["current_kpis"]["desperdicio_nocturno_pen"] == 0
+    assert data["anomaly_report"]["events"] == []
+    assert [row["action_id"] for row in data["savings_ledger"]] == ["ACT_REACTIVA_VENT"]
+    assert data["forecast_30d"]["start_date"] == "2026-09-11"
+    assert data["peak_demand_hp"]["peak_kw"] == 10
+    assert [row["ym"] for row in data["monthly_forensic"]] == ["2026-08"]
+    reply = client.post("/api/agent/chat", headers=manager[1], json={
+        "question": "¿Cuánto vamos a pagar este mes y el próximo?", "site_id": site_id, "month": "2026-09",
+    }).json()
+    assert "cerraría en" in reply["answer"] and "octubre de 2026" in reply["answer"]

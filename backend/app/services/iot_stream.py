@@ -62,23 +62,40 @@ def iot_status(owner: str, site_id: str, *, verify_owner: bool = True) -> dict:
 
 
 def _alerts(site: dict, timestamp: datetime, demand: float, contracted_kw: float) -> list[dict]:
+    """Alerta solo frente a una referencia facturada o medida; sin referencia no se alerta.
+
+    Hora punta: la potencia contratada del recibo o, si no la imprime, el máximo medido en hora punta.
+    Madrugada: el mayor promedio horario medido entre 23:00 y 07:00 del mes (o del último mes previo con datos).
+    """
     history = site.get("history_summary", {}).get("months", {})
-    profiles = history.get(timestamp.strftime("%Y-%m")) or (history[max(history)] if history else {})
-    hours = [item["total_kw"] for item in profiles.get("hours", []) if item["hr"] >= 23 or item["hr"] < 7]
+    ym = timestamp.strftime("%Y-%m")
+    known = sorted(month for month, values in history.items() if month <= ym and values.get("hours"))
+    profile_ym = known[-1] if known else None
+    profile = history.get(profile_ym, {}) if profile_ym else {}
     if 18 <= timestamp.hour < 23:
-        historical_peak = profiles.get("site", {}).get("peak_kw", 0)
-        reference = max(30, historical_peak * 1.20) if historical_peak else 100
-        limit = contracted_kw if contracted_kw > 0 else reference
+        measured_peak = float((profile.get("peak_hp") or {}).get("peak_kw") or 0)
+        if contracted_kw > 0:
+            limit, basis = contracted_kw, "la potencia contratada del recibo"
+        elif measured_peak > 0:
+            limit, basis = measured_peak, f"el máximo medido en hora punta ({profile_ym})"
+        else:
+            return []
         title, kind = "Demanda inusual en hora punta", "peak"
-        message = "Revisa si varios equipos de alto consumo se encendieron al mismo tiempo."
+        action = "Revisa si varios equipos de alto consumo se encendieron al mismo tiempo."
     elif timestamp.hour >= 23 or timestamp.hour < 7:
-        limit = max(10, mean(hours) * 1.50) if hours else 30
+        night = [item["total_kw"] for item in profile.get("hours", []) if item["hr"] >= 23 or item["hr"] < 7]
+        if not night or max(night) <= 0:
+            return []
+        limit, basis = max(night), f"el mayor promedio horario medido de madrugada ({profile_ym})"
         title, kind = "Consumo inusual de madrugada", "night"
-        message = "Revisa qué equipos permanecieron encendidos con la sede cerrada."
+        action = "Revisa qué equipos permanecieron encendidos con la sede cerrada."
     else:
         return []
+    if demand <= limit:
+        return []
+    message = f"{demand:,.1f} kW frente a {limit:,.1f} kW, {basis}. {action}"
     return [{"kind": kind, "title": title, "message": message, "observed_kw": demand,
-             "threshold_kw": round(limit, 2)}] if demand > limit else []
+             "threshold_kw": round(limit, 2), "basis": basis}]
 
 
 def ingest_iot_block(owner: str, block: IotBlock, *, source: str | None = None) -> dict:
