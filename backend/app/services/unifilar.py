@@ -32,7 +32,7 @@ from app.services.plan_extractor import _CLASSIFIERS, _plain, normalize_code
 
 CAD_TYPES = {".dwg": "application/acad", ".dxf": "application/dxf"}
 logger = logging.getLogger(__name__)
-CAD_ANALYSIS_VERSION = 6
+CAD_ANALYSIS_VERSION = 7
 MAX_SEGMENTS = 100_000
 MAX_LABELS = 1_200
 MAX_ENTITIES = 180_000

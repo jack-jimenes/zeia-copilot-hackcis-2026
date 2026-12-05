@@ -88,10 +88,12 @@ def _extract_axis_segments(space_segments, unit: float):
 def _montante_y_bands(bands: list[tuple], h_segs: list[tuple[float, float, float]]) -> dict | None:
     """Calcula franjas horizontales (Y_min..Y_max) para cada nivel detectado en el montante."""
     by_floor = defaultdict(list)
+    floor_xs = defaultdict(list)
     units = []
     ruler_xs = []
     for mark, floor_id in bands:
         by_floor[floor_id].append(mark.y)
+        floor_xs[floor_id].append(mark.x)
         units.append(mark.height or 1)
         ruler_xs.append(mark.x)
     if len(by_floor) < 2:
@@ -108,7 +110,14 @@ def _montante_y_bands(bands: list[tuple], h_segs: list[tuple[float, float, float
         if (hx2 - hx1) >= max(step * 0.8, unit * 20) and y_lo <= hy <= y_hi
         and hx1 <= x_max and hx2 >= x_min - unit * 20
     ]
-    if dividers:
+    # Las losas del montante arrancan en la columna de títulos de piso. Otras líneas largas a la misma altura
+    # pertenecen a dibujos vecinos (por ejemplo, el esquema de un tablero) y no deben ensanchar las franjas.
+    slabs = [(hx1, hx2, hy) for hx1, hx2, hy in dividers if hx1 <= min(ruler_xs) + unit * 10]
+    if slabs:
+        dividers = slabs
+        x_min = min(x_min, *(hx1 for hx1, _, _ in slabs)) - unit * 4
+        x_max = max(max(ruler_xs), *(hx2 for _, hx2, _ in slabs)) + unit * 10
+    elif dividers:
         x_min = min(x_min, *(hx1 for hx1, _, _ in dividers)) - unit * 4
         x_max = max(x_max, *(hx2 for _, hx2, _ in dividers)) + unit * 4
 
@@ -116,13 +125,22 @@ def _montante_y_bands(bands: list[tuple], h_segs: list[tuple[float, float, float
         hits = [(hx2 - hx1, hy) for hx1, hx2, hy in dividers if low < hy < high]
         return max(hits, key=lambda item: item[0])[1] if hits else default
 
-    boundaries = [pick_divider(ordered[0][0] - step * 1.2, ordered[0][0], ordered[0][0] - step / 2)]
-    for (y1, _), (y2, _) in zip(ordered, ordered[1:]):
+    # Títulos casi a la misma altura (azotea y cuarto de ascensores, por ejemplo) forman una sola fila del
+    # montante; dentro de esa fila el nivel se decide por la columna más cercana, no por unas décimas de altura.
+    rows = []
+    for y, floor_id in ordered:
+        if rows and y - rows[-1][0] < step * 0.3:
+            rows[-1][1].append(floor_id)
+        else:
+            rows.append((y, [floor_id]))
+    boundaries = [pick_divider(rows[0][0] - step * 1.2, rows[0][0], rows[0][0] - step / 2)]
+    for (y1, _), (y2, _) in zip(rows, rows[1:]):
         boundaries.append(pick_divider(y1, y2, (y1 + y2) / 2))
-    boundaries.append(pick_divider(ordered[-1][0], ordered[-1][0] + step * 1.2, ordered[-1][0] + step / 2))
-    ranges = [(boundaries[i], boundaries[i + 1], floor_id) for i, (_, floor_id) in enumerate(ordered)]
+    boundaries.append(pick_divider(rows[-1][0], rows[-1][0] + step * 1.2, rows[-1][0] + step / 2))
+    ranges = [(boundaries[i], boundaries[i + 1], floor_id) for i, (_, floor_ids) in enumerate(rows) for floor_id in floor_ids]
     return {"x_min": x_min, "x_max": x_max, "y_min": boundaries[0], "y_max": boundaries[-1],
-            "step": step, "unit": unit, "bands": ranges}
+            "step": step, "unit": unit, "bands": ranges,
+            "mark_x": {floor_id: median(xs) for floor_id, xs in floor_xs.items()}}
 
 
 def _floor_at(space_band: dict | None, x: float | None, y: float | None) -> str | None:
@@ -130,10 +148,11 @@ def _floor_at(space_band: dict | None, x: float | None, y: float | None) -> str 
         return None
     if not (space_band["x_min"] <= x <= space_band["x_max"] and space_band["y_min"] <= y <= space_band["y_max"]):
         return None
-    for y_min, y_max, floor_id in space_band["bands"]:
-        if y_min <= y <= y_max:
-            return floor_id
-    return None
+    hits = [floor_id for y_min, y_max, floor_id in space_band["bands"] if y_min <= y <= y_max]
+    if len(hits) > 1:
+        marks = space_band.get("mark_x", {})
+        return min(hits, key=lambda floor_id: abs(marks.get(floor_id, x) - x))
+    return hits[0] if hits else None
 
 
 def _vertical_risers(v_segs, h_segs, space_band: dict, headings: list[tuple], canonical: dict, board_pattern):
@@ -292,9 +311,14 @@ def _register_levels(floors, board_floors, layout_index, boards, pattern, segmen
             unit = row.height or 1
             candidates = {f"nivel:{number}" for mark, numbers in declarations if abs(mark.x - row.x) <= unit * 2.5
                           and 0 < row.y - mark.y <= unit * 4 for number in numbers}
-            ranked = sorted((abs(row.y - mark.y) + abs(row.x - mark.x) / 25, floor) for mark, floor in bands
-                            if abs(row.x - mark.x) <= (mark.height or 1) * 130
-                            and abs(row.y - mark.y) <= (mark.height or 1) * 5)
+            near = [(mark, floor) for mark, floor in bands if abs(row.x - mark.x) <= (mark.height or 1) * 130
+                    and abs(row.y - mark.y) <= (mark.height or 1) * 5]
+            ranked = sorted((abs(row.y - mark.y) + abs(row.x - mark.x) / 25, floor) for mark, floor in near)
+            same_row = {floor for mark, floor in near if near and abs(mark.y - min(near, key=lambda item: abs(
+                row.y - item[0].y))[0].y) <= unit * 3}
+            if len(same_row) > 1:
+                # Varios títulos en la misma fila del montante: manda la columna, no unas décimas de altura.
+                ranked = sorted((abs(row.x - mark.x), floor) for mark, floor in near if floor in same_row)
             if ranked and not any(other != ranked[0][1] and score - ranked[0][0] < unit * .5 for score, other in ranked[1:]):
                 candidates.add(ranked[0][1])
             elif not candidates and (band_floor := _floor_at(y_band, row.x, row.y)):

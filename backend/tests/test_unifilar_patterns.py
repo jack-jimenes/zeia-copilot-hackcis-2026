@@ -159,3 +159,22 @@ def test_riser_maps_split_level_titles_and_inherits_floor_to_internal_loads():
     assert len(route["areas_ids"]) == 1
     affected = [area for area in floors["nivel:4"]["areas"] if area["id"] in route["areas_ids"]]
     assert [area["ambiente"] for area in affected] == ["Oficinas"]
+
+
+def test_riser_bands_stop_at_the_slabs_and_split_shared_rows_by_column():
+    from types import SimpleNamespace
+
+    from app.services.cad_executive import _floor_at, _montante_y_bands
+
+    def mark(x, y):
+        return SimpleNamespace(x=x, y=y, height=2)
+
+    bands = [(mark(0, 10), "nivel:1"), (mark(0, 70), "nivel:2"), (mark(0, 130), "nivel:3"),
+             (mark(140, 190), "nivel:100"), (mark(60, 194), "nivel:6")]
+    slabs = [(-2, 220, y) for y in (5, 65, 125, 185)]
+    neighbour = [(400, 700, 100)]  # Esquema de otro tablero dibujado a la misma altura que el montante.
+    band = _montante_y_bands(bands, slabs + neighbour)
+    assert band["x_max"] < 400
+    assert _floor_at(band, 100, 90) == "nivel:2"
+    assert _floor_at(band, 500, 90) is None
+    assert _floor_at(band, 130, 200) == "nivel:100" and _floor_at(band, 50, 200) == "nivel:6"

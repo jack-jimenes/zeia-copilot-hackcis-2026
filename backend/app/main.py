@@ -22,7 +22,7 @@ from postgrest.exceptions import APIError
 from starlette.concurrency import run_in_threadpool
 from storage3.exceptions import StorageApiError
 
-from app.agents import model_agent
+from app.agents import model_agent, network_answers
 from app.agents.orchestrator import chat_executive, stream_chat_executive
 from app.core.config import settings
 from app.services import auth, gateways, historical_replay, telemetry_publisher
@@ -452,7 +452,10 @@ def _chat_dashboard(req: SiteRequest, user: dict, month: str | None = None) -> d
                                       owner_id=user["id"], include_agent_data=True)
     if dashboard["empty_state"]:
         raise HTTPException(404, detail="Selecciona una sede para consultar sus datos.")
-    dashboard["agent_data"]["red_electrica"] = _site_network(user["id"], dashboard.get("site_id"))
+    agent_data = dashboard["agent_data"]
+    agent_data["red_electrica"] = _site_network(user["id"], dashboard.get("site_id"))
+    # Contrato de medición para el agente: alias, estado de cada punto y energía sin medir, armado desde el plano.
+    agent_data["contrato_medicion"] = network_answers.measurement_contract(agent_data, [], dashboard.get("selected_month"))
     return dashboard
 
 
@@ -682,9 +685,13 @@ def _load_cad_topology(key: str, *, fresh: bool = False) -> dict:
 
 
 def _cad_needs_refresh(topology: dict, record: dict) -> bool:
-    return not topology.get("curated") and record.get("plan_type") in CAD_TYPES.values() and (
-        topology.get("analysis_version") != CAD_ANALYSIS_VERSION or "inventory" not in topology or "executive" not in topology
-    )
+    if record.get("plan_type") not in CAD_TYPES.values() or not record.get("plan_key"):
+        return False
+    if topology.get("curated"):
+        # Un mapa curado es una foto del lector en su versión: cuando el lector mejora, se vuelve a leer del plano.
+        return (topology.get("analysis_version") or 0) < CAD_ANALYSIS_VERSION
+    return (topology.get("analysis_version") != CAD_ANALYSIS_VERSION or "inventory" not in topology
+            or "executive" not in topology)
 
 
 def _cad_topology(owner: str, site: str, record: dict) -> dict:
