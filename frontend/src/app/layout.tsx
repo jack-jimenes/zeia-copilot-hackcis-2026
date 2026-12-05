@@ -4,6 +4,7 @@ import "./globals.css";
 import "./infrastructure.css";
 import "./cad-executive.css";
 import "../components/iso/iso.css";
+import "./cad-twin.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",

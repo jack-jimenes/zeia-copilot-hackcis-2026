@@ -1779,3 +1779,15 @@ def test_month_in_progress_projects_close_and_suggestions_without_receipt(client
         "question": "¿Cuánto vamos a pagar este mes y el próximo?", "site_id": site_id, "month": "2026-09",
     }).json()
     assert "cerraría en" in reply["answer"] and "octubre de 2026" in reply["answer"]
+
+
+def test_curated_cad_map_is_reread_only_when_the_reader_improves():
+    from app.main import CAD_ANALYSIS_VERSION, CAD_TYPES, _cad_needs_refresh
+
+    record = {"plan_type": next(iter(CAD_TYPES.values())), "plan_key": "plano.dwg"}
+    current = {"curated": True, "analysis_version": CAD_ANALYSIS_VERSION, "executive": {}}
+    assert not _cad_needs_refresh(current, record)
+    assert _cad_needs_refresh({**current, "analysis_version": CAD_ANALYSIS_VERSION - 1}, record)
+    assert not _cad_needs_refresh({**current, "analysis_version": CAD_ANALYSIS_VERSION - 1}, {"plan_type": "image"})
+    # Sin el plano original guardado no hay nada que releer: se conserva el mapa cargado.
+    assert not _cad_needs_refresh({**current, "analysis_version": 1}, {**record, "plan_key": None})
