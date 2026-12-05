@@ -183,3 +183,29 @@ def test_network_questions_skip_planner_and_fall_back_to_server_reading(network,
 ])
 def test_only_structure_questions_go_to_the_unifilar(question, expected):
     assert network_answers.asks_network(question) is expected
+
+
+def test_measurement_contract_states_aliases_and_unmetered_energy(network):
+    data = {"red_electrica": network, "invoices": [],
+            "catalog": [{"normalized_code": "tgtr1", "friendly_name": "Llave general TG-TR1", "raw_code": "TG-TR1"},
+                        {"normalized_code": "tda1", "friendly_name": "Iluminación",
+                         "raw_code": "Tablero TD-A1 (Alumbrado Primer Piso)"},
+                        {"normalized_code": "ttatr1emergencia", "friendly_name": "Red de emergencia",
+                         "raw_code": "TTA-TR1 Red de emergencia"},
+                        {"normalized_code": "extra", "friendly_name": "Tablero TD-A2 auxiliar", "raw_code": "TD-A2 aux"},
+                        {"normalized_code": "xyz", "friendly_name": "Punto desconocido", "raw_code": "XYZ"}],
+            "history": {"2026-05": {"circuits": {"tgtr1": {"energy_kwh": 100.0}, "tda1": {"energy_kwh": 30.0}}}}}
+    contract = network_answers.measurement_contract(data, [], "2026-05")
+    nodes = {node["meter_id"]: node for node in contract["nodes"]}
+    assert nodes["tgtr1"]["mapping_status"] == "confirmed" and "PM 820" in nodes["tgtr1"]["verification_note"]
+    assert {"tablero general", "llave general"} <= set(nodes["tgtr1"]["aliases"])
+    assert {"alumbrado", "piso 1"} <= set(nodes["tda1"]["aliases"])
+    assert "grupo electrógeno" in nodes["ttatr1emergencia"]["aliases"]
+    assert nodes["extra"]["mapping_status"] == "doubtful"
+    assert nodes["xyz"]["mapping_status"] == "unconfirmed"
+    assert contract["validation_summary"] == {
+        "points": 5, "confirmed": 3, "doubtful": 1, "unconfirmed": 1, "meters_in_plan": 3,
+        "points_with_drawn_meter": 1, "unmetered_pct": 70.0, "period": "mayo de 2026"}
+    board = next(item for item in contract["unmetered_loads"]["boards"] if item["board"] == "TG-TR1")
+    assert board["unmetered_kwh"] == 70 and "TD-A2" in " ".join(board["outputs_without_meter"])
+    assert any(meter["model"] == "PM 820" and meter["meter_id"] == "tgtr1" for meter in contract["meters"])
