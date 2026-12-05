@@ -1,0 +1,124 @@
+/* Gemelo eléctrico del edificio (pestaña Infraestructura). Paleta: los verdes de la cabecera de Zeia. */
+.iso[data-theme="zeia"] {
+  --anatomy-card: #0c2a20; --anatomy-text: #cfe6d6; --anatomy-strong: #f3fbf4; --anatomy-muted: #8fb5a0;
+  --anatomy-paper: #12392c; --anatomy-face: #1a4a39; --anatomy-top: #1d5240;
+  --anatomy-shade-0: #0e3024; --anatomy-shade-1: #113729; --anatomy-shade-2: #143e2f; --anatomy-shade-3: #184535;
+  --anatomy-lit-top: #2a6b51; --anatomy-lit-shade: #1d5541;
+  --anatomy-hi: #dff3e2; --anatomy-mid: #84b199; --anatomy-lo: #4b7d66; --anatomy-faint: #2f5c4a; --anatomy-lit: #bce6aa;
+  --anatomy-halo: #020c08; --anatomy-halo-opacity: .75; --anatomy-dot: #dff3e2;
+  --anatomy-red: #ff8a6b; --anatomy-green: #9be7a6; --anatomy-blue: #8cc8e8;
+  --anatomy-weight: .7px;
+  --twin-glow: #4fae7a;
+  --twin-hvac: #ee8a62; --twin-light: #f3cf6b; --twin-emergency: #ff7a6b; --twin-outlets: #9be7a6;
+  --twin-power: #8cc8e8; --twin-security: #c3b2f2; --twin-reserve: #7c9a8b;
+  position: relative; min-width: 0;
+}
+.cad-twin .iso-figure { margin: 0; }
+.cad-twin .iso-plate {
+  padding: 46px clamp(8px, 2vw, 22px) 44px;
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse at 18% 0%, #2f6e4f55 0, transparent 55%),
+    radial-gradient(ellipse at 90% 100%, #e8835a1c 0, transparent 50%),
+    repeating-linear-gradient(0deg, transparent 0 27px, #e5f4e408 27px 28px),
+    repeating-linear-gradient(90deg, transparent 0 27px, #e5f4e408 27px 28px),
+    linear-gradient(160deg, #0a271e 0%, #103629 100%);
+  box-shadow: 0 0 0 1px #254838, 0 18px 40px #0b241a33;
+}
+.cad-twin .iso-plate-corner { font-size: 10.5px; color: #8fb5a0; }
+.cad-twin .iso-plate-corner[data-corner="fig"] { color: #bce6aa; }
+.cad-twin .iso-plate-corner[data-corner="readout"] {
+  padding: 5px 9px; margin: -5px -9px; border-radius: 99px; color: #f3fbf4; background: #ffffff12;
+  font-size: 11.5px; font-weight: 600; transition: background-color 200ms ease;
+}
+.cad-twin-svg { max-height: min(72svh, 680px); touch-action: manipulation; }
+.cad-twin-aura { pointer-events: none; }
+
+/* Pisos */
+.cad-twin-storey { cursor: pointer; outline: none; }
+.cad-twin-storey .iso-solid > .iso-edge { transition: stroke 200ms ease; }
+.cad-twin-heat { fill: var(--heat); fill-opacity: var(--heat-alpha); stroke: none; pointer-events: none; transition: fill-opacity 300ms ease; }
+.cad-twin-storey[data-focus] .cad-twin-heat { fill-opacity: calc(var(--heat-alpha) + .18); }
+.cad-twin-pending { fill: none; stroke: #8fb5a0; stroke-opacity: .55; stroke-width: 1; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+.cad-twin-storey[data-selected] > .iso-solid:first-child > .iso-edge { stroke: #bce6aa; stroke-width: 1.4; }
+.cad-twin-storey:focus-visible > .iso-solid:first-child > .iso-edge { stroke: #ffffff; stroke-width: 1.6; }
+.cad-twin-storey[data-kind="basement"] { --anatomy-top: #173d30; --anatomy-paper: #0f3326; }
+.cad-twin-led { fill: #9be7a6; filter: drop-shadow(0 0 2px #9be7a6); }
+.cad-twin-storey[data-pending] .cad-twin-led { fill: #7c9a8b; filter: none; }
+.cad-twin-dot { stroke: #0c2a20; stroke-width: .6; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 2.5px currentColor); }
+.cad-twin-unit { animation: cad-twin-pop 320ms cubic-bezier(.32,.72,0,1) both; }
+@keyframes cad-twin-pop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.cad-twin-fan { stroke-width: 1.1; }
+.cad-twin-flow { stroke-width: 1.4; filter: drop-shadow(0 0 2px #9be7a6); }
+.cad-twin-feed { stroke-width: 1.4; }
+.cad-twin-grade { fill: #9be7a6; fill-opacity: .045; stroke: none; pointer-events: none; }
+
+/* Rótulos de cada piso, a la izquierda del edificio */
+.cad-twin-tag { pointer-events: none; transition: opacity 200ms ease; opacity: .62; }
+.cad-twin-tag-lead { stroke: #4b7d66; stroke-width: .8; fill: none; vector-effect: non-scaling-stroke; }
+.cad-twin-tag-name { fill: #dff3e2; font-size: 12.5px; font-weight: 650; letter-spacing: -.01em; }
+.cad-twin-tag-value { fill: #8fb5a0; font-size: 10.5px; font-family: var(--anatomy-mono); font-variant-numeric: tabular-nums; }
+.cad-twin-storey[data-focus] .cad-twin-tag, .cad-twin-storey[data-selected] .cad-twin-tag { opacity: 1; }
+.cad-twin-storey[data-selected] .cad-twin-tag-name { fill: #bce6aa; }
+.cad-twin-storey[data-selected] .cad-twin-tag-lead { stroke: #bce6aa; }
+
+/* Leyenda */
+.cad-twin-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; color: #42594e; font-size: .78rem; }
+.cad-twin-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.cad-twin-swatch { width: 26px; height: 8px; border-radius: 99px; }
+.cad-twin-swatch[data-heat] { background: linear-gradient(90deg, #bce6aa, #ec845c); }
+.cad-twin-swatch[data-flow] { height: 3px; background: repeating-linear-gradient(90deg, #2f8f5b 0 4px, transparent 4px 8px); }
+.cad-twin-chip-dot { width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 0 2px #fff, 0 0 0 3px #d4e0d6; }
+
+/* Distribución: edificio + plano del piso */
+.cad-twin-workspace { grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr); gap: 18px; }
+.cad-twin-panel { position: sticky; top: 12px; display: grid; gap: 12px; min-width: 0; }
+.cad-twin-panel > .status-note { margin: 0; }
+
+/* Lista compacta de pisos */
+.cad-twin-rail { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px; }
+.cad-twin-rail button {
+  position: relative; display: grid; gap: 1px; width: 100%; min-height: 58px; padding: 8px 10px 10px; overflow: hidden;
+  text-align: left; border: 1px solid #d6e2d7; border-radius: 11px; background: #fbfdfa; color: #1c342c;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+.cad-twin-rail button:hover { border-color: #9cc0a8; background: #f1f8f0; }
+.cad-twin-rail button:active { transform: scale(.98); }
+.cad-twin-rail button:focus-visible { outline: 2px solid #235a43; outline-offset: 2px; }
+.cad-twin-rail button[aria-pressed=true] { border-color: #185640; background: #185640; color: #f3fbf4; }
+.cad-twin-rail strong { font-size: .86rem; font-weight: 680; line-height: 1.2; }
+.cad-twin-rail span { font-size: .8rem; font-weight: 620; font-variant-numeric: tabular-nums; }
+.cad-twin-rail span[data-missing] { color: #6a8578; font-weight: 500; }
+.cad-twin-rail small { color: #5b7468; font-size: .72rem; }
+.cad-twin-rail button[aria-pressed=true] span[data-missing], .cad-twin-rail button[aria-pressed=true] small { color: #cce0d3; }
+.cad-twin-rail i { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: linear-gradient(90deg, var(--heat) var(--fill), transparent var(--fill)); }
+
+/* Botón de recorrido en la cabecera */
+.cad-audit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cad-tour-button { border-color: #bce6aa80; }
+.cad-tour-button svg { color: #bce6aa; }
+
+@media (max-width: 1100px) {
+  .cad-twin-workspace { grid-template-columns: minmax(0, 1fr); }
+  .cad-twin-panel { position: static; }
+  .cad-twin-svg { max-height: 62svh; }
+}
+@media (max-width: 640px) {
+  .cad-twin .iso-plate { padding: 40px 4px 52px; border-radius: 15px; }
+  .cad-twin .iso-plate-corner[data-corner="hint"] { bottom: 22px; }
+  .cad-twin .iso-plate-corner[data-corner="title"] { display: none; }
+  .cad-twin-tag-name { font-size: 18px; }
+  .cad-twin-tag-value { font-size: 14.5px; }
+  .cad-twin-rail { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; margin-inline: -2px; }
+  .cad-twin-rail li { flex: 0 0 auto; scroll-snap-align: start; }
+  .cad-twin-rail button { width: 136px; }
+  .cad-audit-actions { width: 100%; }
+  .cad-audit-actions > button { flex: 1 1 auto; justify-content: center; }
+  .cad-twin-legend { font-size: .74rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cad-twin-unit { animation: none; }
+  .cad-twin-heat, .cad-twin-tag { transition: none; }
+}
+.cad-twin-pulses { pointer-events: none; }
+.cad-twin-pulse { fill: #e9ffe6; filter: drop-shadow(0 0 4px #9be7a6) drop-shadow(0 0 9px #4fae7a); }

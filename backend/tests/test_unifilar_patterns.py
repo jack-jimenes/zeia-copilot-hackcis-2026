@@ -178,3 +178,61 @@ def test_riser_bands_stop_at_the_slabs_and_split_shared_rows_by_column():
     assert _floor_at(band, 100, 90) == "nivel:2"
     assert _floor_at(band, 500, 90) is None
     assert _floor_at(band, 130, 200) == "nivel:100" and _floor_at(band, 50, 200) == "nivel:6"
+
+
+def test_loose_labels_resolve_from_title_block_riser_column_named_board_and_network():
+    from types import SimpleNamespace
+
+    from app.services.cad_executive import (
+        _board_below, _board_named, _declared_floor_near, _in_title_block, _network_target,
+    )
+
+    def text(value, x, y, height=1.5, space="Model"):
+        return SimpleNamespace(text=value, x=x, y=y, height=height, space=space)
+
+    # El subtítulo de la lámina junto a PLANO:/ESCALA: no es una carga.
+    fields = [text("PLANO:", 10, 10.1, 0.1), text("ESCALA:", 10.2, 10.05, 0.1)]
+    assert _in_title_block(text("ALUMBRADO", 10.1, 10, 0.1), fields)
+    assert not _in_title_block(text("ALUMBRADO", 90, 10, 0.1), fields)
+
+    # Rótulos del montante: emergencia al tablero de emergencia al pie de su columna, el resto al normal.
+    boards = [(text("TD-ES", 60, 286, 2.5), "TD-ES"), (text("TDE-ES", 99, 286, 2.5), "TDE-ES"),
+              (text("TD-A3", 65, 230, 2.5), "TD-A3")]
+    assert _board_below(text("LUCES EMERGENCIA", 113, 413), boards)[1] == "TDE-ES"
+    assert _board_below(text("ALUMBRADO", 43, 415), boards)[1] == "TD-ES"
+    assert _board_below(text("ALUMBRADO", 43, 200), boards) is None
+    rows = [text("TOMACORRIENTES 4TO. PISO", 40, 293), text("ALUMBRADO", 40, 296)]
+    assert _declared_floor_near(rows[1], rows) == 4
+
+    canonical = {"tgtr1": {"id": "b1", "codigo": "TG-TR1"}, "tfasc1": {"id": "b2", "codigo": "TF-ASC1"},
+                 "tfasc2": {"id": "b3", "codigo": "TF-ASC2"}, "tgtr2": {"id": "b4", "codigo": "TG-TR2"}}
+    assert _board_named("ALUMB. ASC. 1", canonical)["codigo"] == "TF-ASC1"
+    assert _board_named("ASCENSOR 2", canonical)["codigo"] == "TF-ASC2"
+    assert _board_named("ALUMBRADO", canonical) is None
+
+    # Una salida sin destino toma el subtablero que la red eléctrica dedujo, aunque solo la red lo conozca.
+    network = {"tableros": [{"id": "subtdtgtr2", "codigo": "SUBTD-TG-TR2", "nombre": "Subtablero"}],
+               "alimentadores": [{"tablero_origen": "tgtr2", "codigo": "C-8", "destino": "subtdtgtr2",
+                                  "regla": "Única salida libre."}]}
+    target, rule = _network_target(network, canonical["tgtr2"], "C-8", canonical)
+    assert target["codigo"] == "SUBTD-TG-TR2" and rule == "Única salida libre." and "subtdtgtr2" in canonical
+    assert _network_target(network, canonical["tgtr2"], "C-9", canonical) is None
+
+
+def test_executive_keeps_loads_with_incomplete_coordinates_for_review():
+    from app.services.cad_executive import build_executive
+    from app.services.cad_extraction import CadText
+    from app.services.unifilar import _BOARD
+
+    def row(handle, name, y):
+        return CadText(handle, name, 40, y, 0, "0", 0, None, 1.5, "TEXT", "Model", handle, (), False)
+
+    rows = [row("1", "TD-ES", 286), row("2", "ALUMBRADO", 296), row("3", "6° PISO", None),
+            row("4", "4° PISO", 298), row("5", "BOMBAS", None)]
+    executive = build_executive({"boards": [], "outlets": [], "inventory": []}, rows, [], _BOARD, {})
+
+    route, = executive["conexiones_identificadas"]
+    assert route["pisos_ids"] == ["nivel:4"]
+    pending, = executive["por_revisar"]
+    assert pending["texto"] == "BOMBAS"
+    assert pending["coordenadas"] == {"x": 40, "y": None}
