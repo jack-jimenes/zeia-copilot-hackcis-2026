@@ -24,6 +24,53 @@ const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 const SESSION_KEY = "zeia_auth_session";
 const SESSION_EVENT = "zeia-auth-change";
 
+export interface AgentMemoryContext {
+  session_id?: string;
+  site_id?: string;
+  site_name?: string;
+  active_periods?: string[];
+  active_month?: string | null;
+  active_equipment?: string[];
+  active_boards?: string[];
+  active_area?: string | null;
+  last_topic?: string | null;
+  last_domain?: string | null;
+  last_metric?: string | null;
+  last_targets?: string[];
+  pending_clarification?: {
+    missing_slot: string;
+    intended_topic: string;
+    original_question: string;
+  } | null;
+}
+
+export type AgentRequest = {
+  question: string;
+  tc: number;
+  month: string;
+  site_id?: string;
+  scope?: AgentScope;
+  session_id?: string;
+  gemini_api_key?: string;
+  previous_topic?: AgentTopic | string;
+  previous_month?: string;
+  previous_targets?: NonNullable<AgentTurn["guide"]>["targets"];
+};
+
+export type AgentSuggestionsRequest = Pick<
+  AgentRequest,
+  "tc" | "month" | "site_id" | "gemini_api_key"
+>;
+
+export type AgentDoneMeta = AgentTurn & {
+  mode: string;
+  model: string;
+  tool_trace: ToolTraceStep[];
+  latency_ms: number;
+  session_id?: string;
+  memory?: AgentMemoryContext;
+};
+
 export function getAuthSnapshot(): string | null {
   return typeof window === "undefined" ? null : window.localStorage.getItem(SESSION_KEY);
 }
@@ -94,6 +141,23 @@ function jsonBody(body: object): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
+function agentJsonInit(
+  body: { gemini_api_key?: string },
+  signal?: AbortSignal,
+): RequestInit {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (body.gemini_api_key?.trim()) {
+    headers["X-Gemini-Api-Key"] = body.gemini_api_key.trim();
+  }
+  return {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  };
+}
+
 export function postRegister(body: { name: string; company: string; email: string; password: string }) {
   return request<AuthSession>("/api/auth/register", jsonBody(body), false);
 }
@@ -155,33 +219,21 @@ export function postSimulate(body: {
   });
 }
 
-type AgentRequest = {
-  question: string;
-  tc: number;
-  month: string;
-  site_id?: string;
-  scope?: AgentScope;
-  previous_topic?: AgentTopic;
-  previous_month?: string;
-  previous_targets?: NonNullable<AgentTurn["guide"]>["targets"];
-};
-
-export function fetchAgentSuggestions(body: Pick<AgentRequest, "tc" | "month" | "site_id">, signal: AbortSignal) {
-  return request<{ questions: string[]; status?: "ready" | "budget" | "unavailable" }>("/api/agent/suggestions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
+export function fetchAgentSuggestions(body: AgentSuggestionsRequest, signal: AbortSignal) {
+  return request<{ questions: string[]; status?: "ready" | "budget" | "unavailable" }>(
+    "/api/agent/suggestions",
+    agentJsonInit(body, signal),
+  );
 }
 
-export function postAgentChat(body: AgentRequest, signal?: AbortSignal): Promise<ChatResponse> {
-  return request<ChatResponse>("/api/agent/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
+export function postAgentChat(
+  body: AgentRequest,
+  signal?: AbortSignal,
+): Promise<ChatResponse & { session_id?: string; memory?: AgentMemoryContext }> {
+  return request<ChatResponse & { session_id?: string; memory?: AgentMemoryContext }>(
+    "/api/agent/chat",
+    agentJsonInit(body, signal),
+  );
 }
 
 export async function streamAgentChat(
@@ -189,22 +241,11 @@ export async function streamAgentChat(
   handlers: {
     onTrace: (step: ToolTraceStep) => void;
     onDelta: (text: string) => void;
-    onDone: (meta: AgentTurn & {
-      mode: string;
-      model: string;
-      tool_trace: ToolTraceStep[];
-      latency_ms: number;
-    }) => void;
+    onDone: (meta: AgentDoneMeta) => void;
   },
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await apiFetch("/api/agent/chat/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    cache: "no-store",
-    signal,
-  });
+  const res = await apiFetch("/api/agent/chat/stream", agentJsonInit(body, signal));
   if (res.status === 401) throw await responseError(res);
   if (!res.ok || !res.body) {
     const fallback = await postAgentChat(body, signal);
@@ -225,7 +266,7 @@ export async function streamAgentChat(
     if (ev.type === "trace") handlers.onTrace(ev.step);
     else if (ev.type === "delta") handlers.onDelta(ev.text);
     else if (ev.type === "done") {
-      handlers.onDone(ev);
+      handlers.onDone(ev as AgentDoneMeta);
       return;
     }
   }
