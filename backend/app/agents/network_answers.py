@@ -5,6 +5,8 @@ import re
 import unicodedata
 
 from app.services.electrical_network import energy_balance, find, label, map_measurements, path_to
+from app.services.measurement_contract import build_contract
+from app.services.plan_extractor import normalize_code
 
 MONTHS = ("enero", "febrero", "marzo", "abril", "mayo", "junio",
           "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
@@ -21,8 +23,22 @@ def _words(text: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(ch))
 
 
+# Preguntas de consumo, costo o eventos van al motor analítico aunque nombren un tablero.
+_DATA = re.compile(r"consum|kwh|gast|soles|costo|factur|recibo|evento|anomal|alarma|pico|demanda|proyec|ahorr|apag|"
+                   r"noche|reactiv|tarifa|subio|bajo|aumento|disminu|compar")
+_DOCUMENTS = (r"memoria de calculo|cuadros? de cargas|excel|objetos? pegad|imagen(?:es)? (?:del|en el) plano|"
+              r"secciones del plano|que (?:contiene|trae|hay en) el plano|leyenda del plano|tablas? (?:del|pegadas)")
+_ALWAYS = re.compile(r"unifilar|diagrama|topolog|balance de energia|doble conteo|puntos? (?:principal(?:es)? )?de medicion|"
+                     + _DOCUMENTS)
+
+
 def asks_network(question: str) -> bool:
-    return bool(_ASKS.search(_words(question)))
+    words = _words(question)
+    return bool(_ALWAYS.search(words) or (_ASKS.search(words) and not _DATA.search(words)))
+
+
+def is_data_question(question: str) -> bool:
+    return bool(_DATA.search(_words(question)))
 
 
 def _period(ym: str) -> str:
@@ -124,7 +140,16 @@ def _path(network: dict, question: str, mapping: list[dict]) -> str | None:
     else:
         node = nodes[identity]
         chain = [label(network, item) for item in path_to(network, identity)]
-        text = f"**{label(network, identity)}** se alimenta así: " + " → ".join(chain) + "."
+        if len(chain) > 1:
+            text = f"**{label(network, identity)}** se alimenta así: " + " → ".join(chain) + "."
+        else:
+            text = f"El dibujo no muestra de dónde se alimenta **{label(network, identity)}**."
+            memory = ((network.get("plano") or {}).get("memoria_calculo") or {}).get("comparacion", [])
+            hint = next((item for item in memory if item["estado"] == "origen sugerido"
+                         and normalize_code(re.sub(r"\(.*", "", item["destino"])) == identity), None)
+            if hint:
+                text += (f" La memoria de cálculo pegada en el plano lo ubica como salida de "
+                         f"{label(network, hint['tablero_origen'])} ({hint['kw_memoria']:g} kW); está por confirmar.")
         if node.get("via"):
             text += f" Llega por {node['via']}."
         if node.get("regla"):
@@ -173,6 +198,36 @@ def _balance(network: dict, mapping: list[dict], data: dict, month: str) -> str:
     return "\n".join(lines)
 
 
+def _documents(network: dict) -> str:
+    plan = network.get("plano")
+    if not plan:
+        return "Este plano se procesó antes de indexar sus secciones y objetos pegados; vuelve a subirlo para revisarlos."
+    lines = []
+    summary = plan["resumen_secciones"]
+    relevant = [item["titulo"] for item in plan["secciones"] if item["relevancia"] == "alta"]
+    lines.append(f"**El plano tiene {sum(summary.values())} secciones con título**: {summary.get('alta', 0)} definen la red "
+                 f"eléctrica ({', '.join(dict.fromkeys(relevant[:6]))}), {summary.get('media', 0)} ayudan a interpretarla "
+                 f"(leyendas, notas, control) y {summary.get('baja', 0)} son de obra civil o comunicaciones y no se interpretan.")
+    pasted = plan["resumen_objetos"]
+    if pasted:
+        lines.append("**Objetos pegados:** " + ", ".join(f"{count} {kind.replace('_', ' ')}" for kind, count in pasted.items()) + ".")
+    memory = plan.get("memoria_calculo")
+    if memory:
+        counts = memory["resumen"]
+        lines.append(f"**Memoria de cálculo en Excel** (guardada el {memory['guardado']}, {memory['hojas']} hojas): "
+                     f"de {sum(counts.values())} salidas comparadas con el dibujo, {counts.get('coincide', 0)} coinciden "
+                     f"(±5 %), {counts.get('difiere', 0)} difieren y {counts.get('solo en la memoria', 0)} sólo están en el Excel. "
+                     "Cuando difieren, manda el dibujo.")
+        biggest = sorted((item for item in memory["comparacion"] if item.get("diferencia_pct") is not None),
+                         key=lambda item: -abs(item["diferencia_pct"]))[:3]
+        for item in biggest:
+            lines.append(f"- {item['destino']}: plano {item['kw_plano']:g} kW, memoria {item['kw_memoria']:g} kW "
+                         f"({item['diferencia_pct']:+.1f} %).")
+        for warning in memory["advertencias"]:
+            lines.append(f"Ojo: {warning}")
+    return "\n".join(lines)
+
+
 def _month(data: dict, months: list[str], selected: str | None) -> str | None:
     """Mes pedido; si no se pidió y el mes activo no tiene lecturas por punto, el último que sí tenga."""
     if months:
@@ -182,6 +237,22 @@ def _month(data: dict, months: list[str], selected: str | None) -> str | None:
     if selected and selected in measured:
         return selected
     return max(measured, default=selected or max(history, default=None))
+
+
+def _energy(data: dict, month: str | None) -> dict[str, float]:
+    circuits = data.get("history", {}).get(month or "", {}).get("circuits", {})
+    return {code: stats["energy_kwh"] for code, stats in circuits.items() if "energy_kwh" in stats}
+
+
+def measurement_contract(data: dict, months: list[str] | None = None, selected: str | None = None) -> dict | None:
+    """Puntos de medición ubicados en el unifilar, con alias, estado de verificación y energía sin medir."""
+    network = data.get("red_electrica")
+    if not network:
+        return None
+    points = _points(data)
+    month = _month(data, months or [], selected)
+    return build_contract(network, points, map_measurements(network, points), _energy(data, month),
+                          _period(month) if month else None)
 
 
 def _clean(item: dict, keys: tuple[str, ...]) -> dict:
@@ -211,10 +282,27 @@ def facts(data: dict, months: list[str], selected: str | None) -> dict | None:
                                  **_clean(meter, ("equipo", "transformador_corriente", "interruptor_general"))}
                                 for meter in network.get("medidores_plano", [])],
         "telemetria_en_el_plano": [{"punto": item["nombre"] or item["punto"], "rol": item["rol"],
-                                    "ruta": " > ".join(item.get("ruta") or [])} for item in mapping],
+                                    "ruta": " > ".join(item.get("ruta") or []),
+                                    "verificacion": {"exacta": "confirmado", "transferencia": "confirmado",
+                                                     "parcial": "dudoso"}.get(item.get("coincidencia"), "sin ubicar")}
+                                   for item in mapping],
     }
-    circuits = data.get("history", {}).get(month or "", {}).get("circuits", {})
-    energy = {code: stats["energy_kwh"] for code, stats in circuits.items() if "energy_kwh" in stats}
+    plan = network.get("plano")
+    if plan:
+        memory = plan.get("memoria_calculo")
+        result["plano"] = {
+            "secciones": [f"{item['titulo']} ({item['relevancia']}, {item['lectura']})" for item in plan["secciones"]],
+            "objetos_pegados": plan["resumen_objetos"],
+            **({"memoria_calculo": {
+                "guardado": memory["guardado"], "encabezado": memory["encabezado"], "advertencias": memory["advertencias"],
+                "resumen": memory["resumen"],
+                "comparacion_con_el_dibujo": [_clean(item, ("tablero_origen", "destino", "salida_plano", "kw_plano",
+                                                            "kw_memoria", "diferencia_pct", "estado", "nota"))
+                                              for item in memory["comparacion"]],
+                "tableros_con_detalle_de_circuitos": memory["tableros_con_detalle_de_circuitos"],
+            }} if memory else {}),
+        }
+    energy = _energy(data, month)
     if month and energy:
         balance = energy_balance(network, mapping, energy)
         result["balance"] = {
@@ -238,6 +326,8 @@ def answer(question: str, data: dict, months: list[str], selected: str | None) -
     words = _words(question)
     mapping = map_measurements(network, _points(data))
     month = _month(data, months, selected)
+    if re.search(_DOCUMENTS, words):
+        return _reply(_documents(network))
     if re.search(r"balance|cuadra|doble conteo|duplic|suma de|total de la sede|cobertura", words):
         if not month:
             return _reply("No hay un periodo con lecturas para hacer el balance.")

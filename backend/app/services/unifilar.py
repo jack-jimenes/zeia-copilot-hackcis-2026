@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import gzip
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -26,10 +27,12 @@ from app.services.cad_executive import build_executive
 from app.services.cad_extraction import archive, extract_text, is_note, nearest_panel, segment
 from app.services.cad_translation import apply_manager_copy
 from app.services.electrical_network import build_network
+from app.services.plan_sections import plan_index
 from app.services.plan_extractor import _CLASSIFIERS, _plain, normalize_code
 
 CAD_TYPES = {".dwg": "application/acad", ".dxf": "application/dxf"}
-CAD_ANALYSIS_VERSION = 5
+logger = logging.getLogger(__name__)
+CAD_ANALYSIS_VERSION = 8
 MAX_SEGMENTS = 100_000
 MAX_LABELS = 1_200
 MAX_ENTITIES = 180_000
@@ -590,11 +593,17 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
     rows = extract_text(doc)
     circuit_rows = [row for row in rows if not is_note(row.text)]
     islands = segment(circuit_rows, _BOARD)
-    executive = build_executive(topology, circuit_rows, islands, _BOARD, frames, segments=layout_segments)
+    # La red eléctrica va primero: el mapa por piso usa sus destinos deducidos para no dejar salidas sin destino.
+    network = build_network(topology, rows)
+    executive = build_executive(topology, circuit_rows, islands, _BOARD, frames, segments=layout_segments,
+                                network=network)
     if save_evidence:
         save_evidence(gzip.compress(json.dumps(archive(doc, rows, islands), ensure_ascii=False).encode("utf-8"), compresslevel=3))
     apply_manager_copy(executive, islands)
-    network = build_network(topology, rows)
+    try:
+        network["plano"] = plan_index(doc, rows, network)
+    except Exception:  # El índice es complementario: un plano raro no debe impedir la red eléctrica.
+        logger.exception("No se pudo indexar las secciones y objetos pegados del plano.")
     executive["red_electrica"] = network
     topology["red_electrica"] = network
     topology["executive"] = executive

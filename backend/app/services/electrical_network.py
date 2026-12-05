@@ -14,7 +14,7 @@ from collections import defaultdict
 
 from app.services.plan_extractor import _plain, normalize_code
 
-NETWORK_VERSION = 1
+NETWORK_VERSION = 2
 
 _TRANSFORMER_LEGEND = re.compile(
     r"TRANSFORMACI[OÓ]N\s+(TR\s*-?\s*\d+)\s*,\s*(\d+(?:[.,]\d+)?)\s*kVA\s*,?\s*(.*)$", re.I)
@@ -426,22 +426,22 @@ def map_measurements(network: dict, points: list[dict]) -> list[dict]:
     for point in points:
         code = normalize_code(point.get("code") or "")
         names = [code, *(normalize_code(point.get(key) or "") for key in ("name", "raw"))]
-        target = None
+        target, match = None, None
         transfer = next((node_id for node_id, node in nodes.items() if node.get("tipo") == "transferencia"
                          and any(normalize_code(node["codigo"]) in name or name.startswith("tta") for name in names)), None)
         if transfer and any("emergencia" in name for name in names):
-            target = ("entrada_emergencia", transfer)
+            target, match = ("entrada_emergencia", transfer), "transferencia"
         elif transfer and any("normal" in name for name in names):
-            target = ("entrada_normal", transfer)
+            target, match = ("entrada_normal", transfer), "transferencia"
         if target is None:
             for alias, kind, identity in aliases:
                 if len(alias) >= 3 and any(alias == name for name in names):
-                    target = (kind, identity)
+                    target, match = (kind, identity), "exacta"
                     break
         if target is None:
             for alias, kind, identity in aliases:
                 if len(alias) >= 4 and any(alias in name for name in names if name):
-                    target = (kind, identity)
+                    target, match = (kind, identity), "parcial"
                     break
         if target is None:
             result.append({"punto": point.get("code"), "nombre": point.get("name"), "elemento": None,
@@ -460,7 +460,7 @@ def map_measurements(network: dict, points: list[dict]) -> list[dict]:
             role = "submedidor"
         result.append({
             "punto": point.get("code"), "nombre": point.get("name"), "tipo": kind,
-            "elemento": identity, "tablero": node_id, "rol": role,
+            "elemento": identity, "tablero": node_id, "rol": role, "coincidencia": match,
             "nivel": max(len(path_to(network, node_id)) - 1, 0),
             "ruta": [label(network, item) for item in path_to(network, node_id)] + (
                 [feeders[identity]["codigo"]] if kind == "alimentador" else []),

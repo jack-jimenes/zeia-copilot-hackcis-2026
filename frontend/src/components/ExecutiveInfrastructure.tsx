@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Cable, ChartNoAxesCombined, Clock3, Layers3, Route, ScanLine, SlidersHorizontal, Wallet } from "lucide-react";
 import { assignCadElement, fetchProtectedAsset } from "@/lib/api";
 import { buildExecutiveSpend, formatInfrastructureSpend, isInfrastructureCircuit, isInfrastructureFloor, type InfrastructureMatcher } from "@/lib/infrastructure";
 import type { CadBoard, CadCategory, CadExecutive, DashboardPayload, SiteUnifilar } from "@/lib/types";
 import { CadFloorPlan } from "./CadFloorPlan";
-import { FloorElevation } from "./FloorElevation";
+import { BuildingTwin, TwinFloorRail, type TwinLevel } from "./BuildingTwin";
 import { FloorZoomModal } from "./FloorZoomModal";
+import { startInfrastructureTour } from "./GuidedTour";
 import { NodeLocatorBar } from "./NodeLocatorBar";
 import { SingleLineExplorer } from "./SingleLineExplorer";
 import { ZeiaLoading } from "./ZeiaLoading";
@@ -187,6 +188,21 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
     return () => cancelAnimationFrame(frame);
   }, [focusFloorLabel]);
 
+  const twinLevels: TwinLevel[] = document.pisos.map(level => {
+    const total = costs.floors.get(level.id);
+    return { floor: level, monthly: total?.spend?.monthly ?? null, reserves: total?.reserves ?? 0 };
+  });
+
+  function chooseFloor(id: string) {
+    openFloor(id);
+    if (window.matchMedia("(max-width: 1100px)").matches) {
+      requestAnimationFrame(() => {
+        detailStart.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        detailStart.current?.focus({ preventScroll: true });
+      });
+    }
+  }
+
   function openFloor(id: string, board?: string | null, line?: string | null) {
     setView("floor");
     setSelectedLevelId(id);
@@ -195,22 +211,43 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
     setSelectedCircuitId(line ?? undefined);
   }
 
-  return <div className="space-y-4">
+  return <div className="cad-infrastructure">
     {matchSystem && !matchingFloors.length && <p className="status-note" role="status">
       El plano aún no identifica equipos o circuitos para este sistema.
     </p>}
     <section className="evidence-panel cad-audit" aria-labelledby="cad-audit-title">
-      <div className="unifilar-header">
-        <div><h2 id="cad-audit-title">{document.resumen_gerencial.titulo}</h2></div>
-        <button type="button" className="approval-button" aria-pressed={technical} onClick={() => {
+      <div className="cad-audit-heading">
+        <div>
+          <span className="cad-audit-label"><ScanLine size={16} aria-hidden="true"/> Plano interactivo</span>
+          <h2 id="cad-audit-title">{document.resumen_gerencial.titulo}</h2>
+          <p>Explora los niveles del edificio y el gasto de sus equipos.</p>
+        </div>
+        <div className="cad-audit-actions">
+        <button type="button" className="cad-tech-toggle cad-tour-button" onClick={() => {
+          setView("floor");
+          requestAnimationFrame(() => startInfrastructureTour());
+        }}><Route size={17} aria-hidden="true"/> Recorrido guiado</button>
+        <button type="button" className="cad-tech-toggle" aria-pressed={technical} onClick={() => {
           setTechnical(!technical);
           if (technical) {
             setZoomOpen(false);
             if (view === "distribution") setView("floor");
           }
-        }}>Vista Técnica / Ingeniero</button>
+        }}><SlidersHorizontal size={17} aria-hidden="true"/> Vista técnica</button>
+        </div>
       </div>
-      {technical && <><p>{document.resumen_gerencial.descripcion}</p>
+      <dl className="cad-audit-metrics" data-tour="cad-metrics">
+        <div><dt><Wallet size={16} aria-hidden="true"/> Gasto del período</dt><dd>{money(costs.site?.period)}</dd></div>
+        <div><dt><ChartNoAxesCombined size={16} aria-hidden="true"/> Proyección mensual</dt><dd>{money(costs.site?.monthly)}</dd></div>
+        <div><dt><Clock3 size={16} aria-hidden="true"/> Costo promedio por hora</dt><dd>{money(costs.site?.hourly, "/h")}</dd></div>
+        <div><dt><Cable size={16} aria-hidden="true"/> Líneas disponibles</dt><dd>{audit.circuitos_reserva}</dd>
+          {!!audit.reservas_sin_tablero && <small>{audit.reservas_sin_tablero} con ubicación por confirmar</small>}</div>
+      </dl>
+      {costs.acceptsManualRate && <label className="cad-floor-plan-rate">Tarifa manual para estimar el gasto del período
+        <span>S/ <input aria-label="Tarifa manual en soles por kWh" type="number" min="0.0001" step="any"
+          value={referenceRate} onChange={event => setReferenceRate(event.currentTarget.value)}/> /kWh</span>
+      </label>}
+      {technical && <div className="cad-audit-technical"><p>{document.resumen_gerencial.descripcion}</p>
         {document.resumen_gerencial.contexto && <p>{document.resumen_gerencial.contexto}</p>}
         <button type="button" className="simple-link" disabled={downloading} onClick={async () => {
           setDownloading(true);
@@ -231,28 +268,16 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
         }}>Descargar evidencia CAD</button>
         {downloading && <ZeiaLoading layout="inline" title="Preparando la evidencia del plano…"/>}
         {downloadError && <p role="status">{downloadError}</p>}
-      </>}
-      {costs.acceptsManualRate && <label className="cad-floor-plan-rate">Tarifa manual para estimar el gasto del período
-        <span>S/ <input aria-label="Tarifa manual en soles por kWh" type="number" min="0.0001" step="any"
-          value={referenceRate} onChange={event => setReferenceRate(event.currentTarget.value)}/> /kWh</span>
-      </label>}
-      <dl>
-        <div><dt>Gasto de la sede en el período</dt><dd>{money(costs.site?.period)}</dd></div>
-        <div><dt>Proyección mensual</dt><dd>{money(costs.site?.monthly, "/mes")}</dd></div>
-        <div><dt>Costo promedio por hora</dt><dd>{money(costs.site?.hourly, "/h")}</dd></div>
-        <div><dt>Capacidad libre / expansión</dt><dd>{audit.circuitos_reserva}</dd>
-          <small>Líneas disponibles</small>
-          {!!audit.reservas_sin_tablero && <small> · {audit.reservas_sin_tablero} con ubicación por confirmar</small>}</div>
-      </dl>
-      {quality && (hasRisk || technical) && <aside className="cad-impact cad-quality">
+      </div>}
+    </section>
+    {quality && (hasRisk || technical) && <aside className="cad-impact cad-quality">
         <AlertTriangle size={20} aria-hidden="true"/>
         <div>
           <h3>{hasRisk ? "Riesgo para los equipos en la acometida" : "Calidad de energía en la acometida"}</h3>
           {hasRisk && <p>En la red normal se detectó distorsión eléctrica elevada que puede sobrecalentar equipos sensibles.</p>}
           {technical && <p>THD máximo en red normal · Tensión {quality.voltage_thd_max_pct ?? "—"}% · Corriente {quality.current_thd_max_pct ?? "—"}%</p>}
         </div>
-      </aside>}
-    </section>
+    </aside>}
 
     {technical && <NodeLocatorBar
       rack={rack}
@@ -267,33 +292,26 @@ export function ExecutiveInfrastructure({ topology, data, focusCircuit, focusFlo
       }}
     />}
 
-    <div className="unifilar-filter inventory-switch" role="group" aria-label="Vista de infraestructura">
-      <button type="button" aria-pressed={view === "floor"} onClick={() => setView("floor")}>Por piso</button>
-      {technical && <button type="button" aria-pressed={view === "distribution"} onClick={() => setView("distribution")}>Distribución eléctrica</button>}
-      <button type="button" aria-pressed={view === "review"} onClick={() => setView("review")}>Por revisar <span>{audit.por_revisar}</span></button>
+    <div className="cad-views" role="group" aria-label="Vista de infraestructura" data-tour="cad-views">
+      <button type="button" aria-pressed={view === "floor"} onClick={() => setView("floor")}><Layers3 size={16} aria-hidden="true"/> Por piso</button>
+      {technical && <button type="button" aria-pressed={view === "distribution"} onClick={() => setView("distribution")}><Cable size={16} aria-hidden="true"/> Distribución eléctrica</button>}
+      <button type="button" aria-pressed={view === "review"} onClick={() => setView("review")}><ScanLine size={16} aria-hidden="true"/> Por revisar <span>{audit.por_revisar}</span></button>
     </div>
     {view === "floor" && <section className="cad-building-overview" aria-labelledby="cad-building-title">
       <h2 id="cad-building-title">Gasto por piso</h2>
-      {floor ? <div className="cad-floor-workspace">
-        <section className="evidence-panel cad-floor-selector" aria-labelledby={pickerId}>
-          <h3 id={pickerId}>Selecciona un piso</h3>
-          {!!matchingFloors.length && <p role="status">
+      {floor ? <div className="cad-floor-workspace cad-twin-workspace">
+        <section className="cad-twin-panel" aria-labelledby={pickerId}>
+          <h3 id={pickerId} className="sr-only">Selecciona un piso</h3>
+          {!!matchingFloors.length && <p className="status-note" role="status">
             Pisos con coincidencias: {matchingFloors.map(level => level.nombre).join(", ")}.
           </p>}
-          <FloorElevation labelledBy={pickerId} controls={detailId} selected={floor.id} missingCostLabel={costs.missingCostLabel}
-            onSelect={id => {
-              openFloor(id);
-              if (window.matchMedia("(max-width: 760px)").matches) requestAnimationFrame(() => detailStart.current?.focus());
-            }}
-            levels={document.pisos.map(level => {
-              const total = costs.floors.get(level.id);
-              return {
-                id: level.id, name: level.nombre, order: level.orden,
-                reserves: total?.reserves ?? 0, spend: total?.spend?.monthly,
-              };
-            })}/>
+          <BuildingTwin selected={floor.id} onSelect={chooseFloor} siteMonthly={costs.site?.monthly}
+            levels={twinLevels.filter(level => level.floor.id !== "sin-piso")}
+            unassigned={twinLevels.find(level => level.floor.id === "sin-piso")}/>
+          <TwinFloorRail levels={twinLevels} selected={floor.id} onSelect={chooseFloor} controls={detailId}
+            missingLabel={costs.missingCostLabel}/>
         </section>
-        <div id={detailId} className="cad-floor-selected" role="region" aria-label={`Detalle de ${floor.nombre}`}
+        <div id={detailId} className="cad-floor-selected" role="region" aria-label={`Detalle de ${floor.nombre}`} data-tour="cad-floor-detail"
           tabIndex={-1} ref={detailStart}>
           <span className="sr-only" role="status">{floor.nombre}</span>
           {!!matchingFloors.length && !matchingFloors.includes(floor) && <p className="status-note" role="status">

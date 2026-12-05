@@ -145,3 +145,52 @@ export function startZeiaTour() {
   });
   tour.drive();
 }
+
+/** Recorrido de Infraestructura: del gasto de la sede al equipo dentro del piso. */
+export function startInfrastructureTour() {
+  const candidates = [
+    {
+      element: '[data-tour="cad-metrics"]',
+      popover: { title: "Lo que gasta la sede", description: "Gasto del mes, proyección y costo por hora, calculados con el recibo y las lecturas medidas." },
+    },
+    {
+      element: '[data-tour="cad-twin"]',
+      popover: {
+        title: "Gemelo eléctrico del edificio",
+        description: "Zeia armó este edificio leyendo el plano unifilar. Cada losa es un piso; su brillo va del verde al coral según cuánto gasta.",
+      },
+    },
+    {
+      element: '[data-tour="cad-riser"]',
+      popover: { title: "Montante eléctrico", description: "La energía entra por la acometida y sube por el montante hasta los tableros de cada piso." },
+    },
+    {
+      element: '[data-tour="cad-floors"]',
+      popover: { title: "Elige un piso", description: "Toca un piso en el edificio o en esta lista. Los pisos de arriba se separan para mostrar sus equipos." },
+    },
+    {
+      element: '[data-tour="cad-floor-detail"]',
+      popover: { title: "Plano del piso", description: "Tableros, equipos y su gasto estimado. Toca un equipo para ver de qué tablero se alimenta." },
+    },
+    {
+      element: '[data-tour="cad-views"]',
+      popover: { title: "Por revisar", description: "Lo que el plano no deja claro queda aquí para que alguien lo confirme. Con el lector actual, el plano de Salaverry quedó completo." },
+    },
+  ];
+  const steps = candidates.filter((step) => document.querySelector(step.element));
+  if (!steps.length) return;
+  driver({
+    showProgress: true,
+    animate: true,
+    allowClose: true,
+    smoothScroll: true,
+    stagePadding: 6,
+    stageRadius: 14,
+    nextBtnText: "Siguiente",
+    prevBtnText: "Anterior",
+    doneBtnText: "Listo",
+    progressText: "{{current}} de {{total}}",
+    popoverClass: "zeia-driver-popover",
+    steps,
+  }).drive();
+}
