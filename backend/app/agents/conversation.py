@@ -15,6 +15,7 @@ from app.agents import network_answers
 from app.agents.contracts import (
     PeriodComparisonContract,
     TopologyNodeContract,
+    _mock_salaverry_snapshots,
     get_anomaly_report,
     get_measurement_contract,
     get_month_forecast,
@@ -183,6 +184,12 @@ def _extract_peak_hp_summary(
         or 0.0
     )
     effective_peak_kw = peak_kw or max_hp_kw or coinc_kw
+    if effective_peak_kw <= 0 and use_mock_analytics() and target_ym:
+        snap = _mock_salaverry_snapshots(float(report.get("exchange_rate") or 3.75)).get(target_ym)
+        if snap is not None:
+            max_hp_kw = snap.demanda_max_hp_kw
+            coinc_kw = snap.demanda_coincidente_kw
+            effective_peak_kw = max_hp_kw or coinc_kw
     if effective_peak_kw <= 0:
         return None
 
@@ -212,7 +219,27 @@ def _extract_peak_hp_summary(
 
 def _measurement_warnings(dashboard: dict[str, Any] | None) -> list[str]:
     mc = get_measurement_contract(dashboard)
-    return list(mc.warnings) if mc and mc.warnings else []
+    if mc is None:
+        return []
+    return list(
+        dict.fromkeys([*(mc.warnings or []), *([mc.missing_data_notice] if mc.missing_data_notice else [])])
+    )
+
+
+def _attach_contract_to_reply(reply: dict[str, Any], dashboard: dict[str, Any] | None) -> dict[str, Any]:
+    mc = get_measurement_contract(dashboard)
+    if mc is None:
+        return reply
+    payload = dict(reply.get("tool_payload") or {})
+    payload["contrato_medicion"] = mc.model_dump()
+    alerts = _measurement_warnings(dashboard)
+    if alerts:
+        payload["advertencias_medicion"] = alerts
+    return {**reply, "tool_payload": payload}
+
+
+def _wants_peak_hp(words: str) -> bool:
+    return bool(re.search(r"pico|demanda\s*max|hora\s*punta|\bpeak_demand\b|\bhp\b", words))
 
 
 def _words(question: str) -> str:
@@ -366,10 +393,29 @@ def _format_topology_network_fallback(
     dashboard: dict[str, Any],
     site_name: str,
 ) -> dict[str, Any]:
-    """Responde preguntas estructurales usando `topology_map.json` cuando no hay DWG en `agent_data`."""
+    """Responde preguntas estructurales usando `topology_map.json` y `contrato_medicion` cuando no hay DWG en `agent_data`."""
     topo = get_topology_contract(dashboard)
+    mc = get_measurement_contract(dashboard)
     words = _words(question)
     matched = resolve_topology_entities(question, topo)
+
+    if not topo.nodes and (mc is None or (not mc.nodes and not mc.meters and not mc.missing_points)) and not use_mock_analytics():
+        notice = (
+            (mc.missing_data_notice if mc and mc.missing_data_notice else "")
+            or f"Faltan datos reales del diagrama unifilar o contrato de medición para **{site_name}**."
+        )
+        return _attach_contract_to_reply(
+            _answer(
+                notice,
+                topic="network",
+                period=dashboard.get("selected_month"),
+                source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
+                domain="network",
+                data_origin="insufficient_data",
+                tool_payload={"data_available": False, "missing_data_notice": notice},
+            ),
+            dashboard,
+        )
 
     if matched:
         node = matched[0]
@@ -384,6 +430,8 @@ def _format_topology_network_fallback(
             f"- **Medición CSV:** punto `{node.punto_csv or 'sin punto CSV'}` · estado de asociación **{node.mapping_status}**"
             + (" · incluido en total SUM3." if node.included_in_total else " · subcircuito/overlap (no se suma aparte del total SUM3)."),
         ]
+        if node.aliases:
+            lines.append(f"- **Alias reconocidos:** {', '.join(node.aliases[:8])}.")
         if children:
             lines.append(
                 "- **Salidas dependientes:** "
@@ -392,18 +440,61 @@ def _format_topology_network_fallback(
             )
         if node.verification_note:
             lines.append(f"- **Nota de verificación:** {node.verification_note}")
-        return _answer(
-            "\n".join(lines),
-            topic="network",
-            period=dashboard.get("selected_month"),
-            source="Mapa validado de topología y puntos de medición (Persona 1)",
-            equipment=[node.id],
-            boards=[node.tablero] if node.tablero else [],
-            area=node.area_id,
-            domain="network",
+        if mc is not None and not mc.has_energy_readings:
+            lines.append("- **Lecturas de energía:** aún no hay lecturas de energía disponibles para calcular el balance sin medir.")
+        return _attach_contract_to_reply(
+            _answer(
+                "\n".join(lines),
+                topic="network",
+                period=dashboard.get("selected_month"),
+                source="Contrato de medición y topología validada (Persona 1)",
+                equipment=[node.id],
+                boards=[node.tablero] if node.tablero else [],
+                area=node.area_id,
+                domain="network",
+            ),
+            dashboard,
         )
 
-    if re.search(r"medici|medidor|mide|sin medicion|cobertura|doble conteo|balance", words):
+    if re.search(r"medici|medidor|mide|sin medicion|cobertura|doble conteo|balance|contrato|alias", words):
+        if mc is not None:
+            lines = [f"**Contrato de medición en {site_name}:**"]
+            if mc.measured_points:
+                lines.append(f"- **Puntos medidos ({len(mc.measured_points)}):** {', '.join(mc.measured_points[:8])}.")
+            if mc.confirmed_points or mc.doubtful_points or mc.unconfirmed_points:
+                lines.append(
+                    f"- **Estado de validación:** {len(mc.confirmed_points)} confirmados, "
+                    f"{len(mc.doubtful_points)} dudosos, {len(mc.unconfirmed_points)} sin confirmar."
+                )
+            if mc.doubtful_points:
+                lines.append(f"- **Puntos dudosos por revisar:** {', '.join(mc.doubtful_points[:6])}.")
+            if mc.unconfirmed_points:
+                lines.append(f"- **Puntos sin ubicar en el plano:** {', '.join(mc.unconfirmed_points[:6])}.")
+            if mc.missing_points:
+                lines.append(f"- **Medidores/puntos faltantes sin telemetría:** {', '.join(mc.missing_points[:6])}.")
+            if mc.has_energy_readings:
+                pct_txt = f"{mc.unmetered_pct:.1f}%" if mc.unmetered_pct is not None else "N/D"
+                kwh_txt = f" ({mc.unmetered_kwh:,.0f} kWh)" if mc.unmetered_kwh is not None else ""
+                lines.append(f"- **Energía sin medir:** {pct_txt}{kwh_txt}.")
+                if mc.outputs_without_meter:
+                    lines.append(f"- **Salidas sin medición propia:** {', '.join(mc.outputs_without_meter[:6])}.")
+                if mc.inconsistent_boards:
+                    lines.append(f"- **Tableros inconsistentes (salidas > tablero):** {', '.join(mc.inconsistent_boards)}.")
+            else:
+                lines.append("- **Energía sin medir:** faltan lecturas reales de energía para calcular el balance.")
+            if not mc.nodes and not mc.measured_points and not mc.meters and not mc.missing_points:
+                lines.append("- **Aviso:** no hay puntos de medición registrados en el contrato.")
+            return _attach_contract_to_reply(
+                _answer(
+                    "\n".join(lines),
+                    topic="network",
+                    period=dashboard.get("selected_month"),
+                    source=mc.source or "Contrato de medición (Persona 1)",
+                    domain="network",
+                ),
+                dashboard,
+            )
+
         feeders = [n for n in topo.nodes if n.level == "feeder"]
         overlaps = [n for n in topo.nodes if n.level == "overlap"]
         lines = [
@@ -431,21 +522,50 @@ def _format_topology_network_fallback(
 
     feeders = [n for n in topo.nodes if n.level == "feeder"]
     summary = topo.validation_summary
+    unmetered_note = (
+        f"~{summary.unmetered_share_pct:.1f}% sin submedidor individual."
+        if (mc is None or mc.has_energy_readings)
+        else "sin lecturas de energía disponibles para calcular la energía sin medir."
+    )
     text = (
         f"En **{site_name}**, la red validada cuenta con **{len(topo.nodes)} nodos** organizados bajo "
         f"{len(feeders)} alimentadores principales ("
         + ", ".join(f"**{f.dwg_code}**" for f in feeders)
         + f"). Estado de validación: {summary.confirmed_count} confirmados, "
-        f"{summary.doubtful_count} dudosos, {summary.unconfirmed_count} sin confirmar y "
-        f"~{summary.unmetered_share_pct:.1f}% sin submedidor individual."
+        f"{summary.doubtful_count} dudosos, {summary.unconfirmed_count} sin confirmar y {unmetered_note}"
     )
-    return _answer(
-        text,
-        topic="network",
-        period=dashboard.get("selected_month"),
-        source="Mapa validado de topología y puntos de medición (Persona 1)",
-        domain="network",
+    return _attach_contract_to_reply(
+        _answer(
+            text,
+            topic="network",
+            period=dashboard.get("selected_month"),
+            source="Mapa validado de topología y puntos de medición (Persona 1)",
+            domain="network",
+        ),
+        dashboard,
     )
+
+
+def _comparison_peak_struct(
+    comp: PeriodComparisonContract,
+    dashboard: dict[str, Any] | None = None,
+    load_month=None,
+) -> dict[str, Any]:
+    base_hp = comp.base.demanda_max_hp_kw or comp.base.demanda_coincidente_kw
+    target_hp = comp.target.demanda_max_hp_kw or comp.target.demanda_coincidente_kw
+    dash_peak = _extract_peak_hp_summary(dashboard, comp.target_ym, load_month=load_month) if dashboard else None
+    peak_kw_val = (dash_peak or {}).get("peak_kw") or target_hp
+    return {
+        "window": (dash_peak or {}).get("window") or "18:00 a 23:00",
+        "peak_kw": round(float(peak_kw_val or 0.0), 1),
+        "base_max_hp_kw": round(float(base_hp), 1),
+        "target_max_hp_kw": round(float(target_hp), 1),
+        "base_coincident_kw": round(float(comp.base.demanda_coincidente_kw), 1),
+        "target_coincident_kw": round(float(comp.target.demanda_coincidente_kw), 1),
+        "delta_peak_kw": round(float(comp.delta_peak_kw), 1),
+        "peak_timestamp": (dash_peak or {}).get("peak_timestamp"),
+        "devices": (dash_peak or {}).get("devices") or [],
+    }
 
 
 def _format_comparison_reply(
@@ -461,37 +581,27 @@ def _format_comparison_reply(
             f"Faltan datos reales suficientes en **{site_name}** para comparar "
             f"**{_period(comp.base_ym)}** y **{_period(comp.target_ym)}**."
         )
-        return _answer(
-            notice,
-            topic="comparison",
-            period=comp.target_ym,
-            source=comp.source,
-            periods=[comp.base_ym, comp.target_ym],
-            domain="data",
-            data_origin="insufficient_data",
-            tool_payload={"data_available": False, "missing_data_notice": notice},
+        return _attach_contract_to_reply(
+            _answer(
+                notice,
+                topic="comparison",
+                period=comp.target_ym,
+                source=comp.source,
+                periods=[comp.base_ym, comp.target_ym],
+                domain="data",
+                data_origin="insufficient_data",
+                tool_payload={"data_available": False, "missing_data_notice": notice},
+            ),
+            dashboard,
         )
 
     direction = "subió" if comp.delta_bill_pen > 0 else ("bajó" if comp.delta_bill_pen < 0 else "se mantuvo igual")
     kwh_dir = "aumentó" if comp.delta_kwh > 0 else ("bajó" if comp.delta_kwh < 0 else "se mantuvo igual")
 
-    base_hp = comp.base.demanda_max_hp_kw or comp.base.demanda_coincidente_kw
-    target_hp = comp.target.demanda_max_hp_kw or comp.target.demanda_coincidente_kw
-    dash_peak = _extract_peak_hp_summary(dashboard, comp.target_ym, load_month=load_month) if dashboard else None
-    peak_kw_val = (dash_peak or {}).get("peak_kw") or target_hp
-    peak_ts = (dash_peak or {}).get("peak_timestamp")
-    peak_devs = (dash_peak or {}).get("devices") or []
-    peak_struct = {
-        "window": (dash_peak or {}).get("window") or "18:00 a 23:00",
-        "peak_kw": round(float(peak_kw_val or 0.0), 1),
-        "base_max_hp_kw": round(float(base_hp), 1),
-        "target_max_hp_kw": round(float(target_hp), 1),
-        "base_coincident_kw": round(float(comp.base.demanda_coincidente_kw), 1),
-        "target_coincident_kw": round(float(comp.target.demanda_coincidente_kw), 1),
-        "delta_peak_kw": round(float(comp.delta_peak_kw), 1),
-        "peak_timestamp": peak_ts,
-        "devices": peak_devs,
-    }
+    peak_struct = _comparison_peak_struct(comp, dashboard, load_month=load_month)
+    target_hp = peak_struct["target_max_hp_kw"] or peak_struct["peak_kw"]
+    peak_ts = peak_struct.get("peak_timestamp")
+    peak_devs = peak_struct.get("devices") or []
 
     peak_dev_text = (
         " · responsables: " + ", ".join(f"{d['friendly_name']} ({d['kw']} kW)" for d in peak_devs[:3])
@@ -537,53 +647,63 @@ def _format_comparison_reply(
     top_equip_ids = [d.circuit_id for d in comp.equipment_deltas[:4]]
     top_boards = [d.tablero for d in comp.equipment_deltas[:4] if d.tablero]
     guide = {"kind": "bill", "month": comp.target_ym, "navigate": navigate}
-    return _answer(
-        "\n".join(lines),
-        topic="comparison",
-        period=comp.target_ym,
-        guide=guide,
-        options=[
-            {"label": "¿Por qué cambió?", "question": "¿Por qué cambió?"},
-            {"label": "¿En qué equipo se ve?", "question": "¿En qué equipo se ve?"},
-            {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
-        ],
-        source=comp.source,
-        periods=[comp.base_ym, comp.target_ym],
-        equipment=top_equip_ids,
-        boards=top_boards,
-        metric="bill",
-        domain="data",
-        data_origin=comp.data_origin,
-        peak_demand=peak_struct,
-        tool_payload={
-            "base_ym": comp.base_ym,
-            "target_ym": comp.target_ym,
-            "delta_bill_pen": comp.delta_bill_pen,
-            "delta_kwh": comp.delta_kwh,
-            "peak_demand": peak_struct,
-            "data_origin": comp.data_origin,
-        },
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(lines),
+            topic="comparison",
+            period=comp.target_ym,
+            guide=guide,
+            options=[
+                {"label": "¿Por qué cambió?", "question": "¿Por qué cambió?"},
+                {"label": "¿En qué equipo se ve?", "question": "¿En qué equipo se ve?"},
+                {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
+            ],
+            source=comp.source,
+            periods=[comp.base_ym, comp.target_ym],
+            equipment=top_equip_ids,
+            boards=top_boards,
+            metric="bill",
+            domain="data",
+            data_origin=comp.data_origin,
+            peak_demand=peak_struct,
+            tool_payload={
+                "base_ym": comp.base_ym,
+                "target_ym": comp.target_ym,
+                "delta_bill_pen": comp.delta_bill_pen,
+                "delta_kwh": comp.delta_kwh,
+                "peak_demand": peak_struct,
+                "data_origin": comp.data_origin,
+            },
+        ),
+        dashboard,
     )
 
 
 def _format_cause_reply(
     comp: PeriodComparisonContract,
     site_name: str,
+    *,
+    dashboard: dict[str, Any] | None = None,
+    load_month=None,
+    include_peak_hp: bool = False,
 ) -> dict[str, Any]:
     if not comp.data_available or comp.data_origin == "insufficient_data":
         notice = comp.missing_data_notice or (
             f"Faltan datos reales suficientes en **{site_name}** para explicar la variación entre "
             f"**{_period(comp.base_ym)}** y **{_period(comp.target_ym)}**."
         )
-        return _answer(
-            notice,
-            topic="cause_analysis",
-            period=comp.target_ym,
-            source=comp.source,
-            periods=[comp.base_ym, comp.target_ym],
-            domain="data",
-            data_origin="insufficient_data",
-            tool_payload={"data_available": False, "missing_data_notice": notice},
+        return _attach_contract_to_reply(
+            _answer(
+                notice,
+                topic="cause_analysis",
+                period=comp.target_ym,
+                source=comp.source,
+                periods=[comp.base_ym, comp.target_ym],
+                domain="data",
+                data_origin="insufficient_data",
+                tool_payload={"data_available": False, "missing_data_notice": notice},
+            ),
+            dashboard,
         )
 
     lines = [
@@ -597,6 +717,25 @@ def _format_cause_reply(
             f"{driver.explanation}"
         )
 
+    peak_struct = _comparison_peak_struct(comp, dashboard, load_month=load_month)
+    if include_peak_hp or peak_struct["peak_kw"] > 0:
+        if peak_struct["peak_kw"] > 0:
+            peak_devs = peak_struct.get("devices") or []
+            dev_txt = (
+                " · responsables: " + ", ".join(f"{d['friendly_name']} ({d['kw']} kW)" for d in peak_devs[:3])
+                if peak_devs
+                else ""
+            )
+            ts_txt = f" (corte {peak_struct['peak_timestamp']})" if peak_struct.get("peak_timestamp") else ""
+            if include_peak_hp:
+                lines.append(
+                    f"- **Pico en Hora Punta ({peak_struct['window']}):** **{peak_struct['peak_kw']:,.1f} kW**{ts_txt} "
+                    f"(coincidente {peak_struct['base_coincident_kw']:,.1f} → {peak_struct['target_coincident_kw']:,.1f} kW, "
+                    f"{peak_struct['delta_peak_kw']:+.1f} kW){dev_txt}."
+                )
+        elif include_peak_hp:
+            lines.append("- **Pico en Hora Punta (18:00–23:00):** aún faltan datos reales de pico de demanda para ese período.")
+
     if comp.confirmed_findings:
         lines.append("**Confirmado con recibos y telemetría:** " + " ".join(comp.confirmed_findings[:2]))
     if comp.pending_confirmation:
@@ -604,23 +743,34 @@ def _format_cause_reply(
 
     top_equip_ids = [d.circuit_id for d in comp.equipment_deltas[:4]]
     top_boards = [d.tablero for d in comp.equipment_deltas[:4] if d.tablero]
-    return _answer(
-        "\n".join(lines),
-        topic="cause_analysis",
-        period=comp.target_ym,
-        guide={"kind": "bill", "month": comp.target_ym, "navigate": False},
-        options=[
-            {"label": "¿En qué equipo se ve?", "question": "¿En qué equipo se ve?"},
-            {"label": "¿Qué anomalías hubo?", "question": f"¿Qué anomalías hubo en {_period(comp.target_ym)}?"},
-            {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
-        ],
-        source=comp.source,
-        periods=[comp.base_ym, comp.target_ym],
-        equipment=top_equip_ids,
-        boards=top_boards,
-        metric="cause",
-        domain="data",
-        data_origin=comp.data_origin,
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(lines),
+            topic="cause_analysis",
+            period=comp.target_ym,
+            guide={"kind": "bill", "month": comp.target_ym, "navigate": False},
+            options=[
+                {"label": "¿En qué equipo se ve?", "question": "¿En qué equipo se ve?"},
+                {"label": "¿Qué anomalías hubo?", "question": f"¿Qué anomalías hubo en {_period(comp.target_ym)}?"},
+                {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
+            ],
+            source=comp.source,
+            periods=[comp.base_ym, comp.target_ym],
+            equipment=top_equip_ids,
+            boards=top_boards,
+            metric="cause",
+            domain="data",
+            data_origin=comp.data_origin,
+            peak_demand=peak_struct if peak_struct["peak_kw"] > 0 else None,
+            tool_payload={
+                "base_ym": comp.base_ym,
+                "target_ym": comp.target_ym,
+                "delta_bill_pen": comp.delta_bill_pen,
+                "peak_demand": peak_struct if peak_struct["peak_kw"] > 0 else None,
+                "data_origin": comp.data_origin,
+            },
+        ),
+        dashboard,
     )
 
 
@@ -630,23 +780,30 @@ def _format_equipment_attribution_reply(
     *,
     equipment_filter: list[str] | None = None,
     navigate: bool = False,
+    dashboard: dict[str, Any] | None = None,
+    load_month=None,
+    include_peak_hp: bool = False,
 ) -> dict[str, Any]:
     if not comp.data_available or comp.data_origin == "insufficient_data":
         notice = comp.missing_data_notice or (
             f"Faltan datos reales suficientes en **{site_name}** para atribuir cambios por equipo entre "
             f"**{_period(comp.base_ym)}** y **{_period(comp.target_ym)}**."
         )
-        return _answer(
-            notice,
-            topic="equipment_attribution",
-            period=comp.target_ym,
-            periods=[comp.base_ym, comp.target_ym],
-            source=comp.source,
-            domain="data",
-            data_origin="insufficient_data",
-            tool_payload={"data_available": False, "missing_data_notice": notice},
+        return _attach_contract_to_reply(
+            _answer(
+                notice,
+                topic="equipment_attribution",
+                period=comp.target_ym,
+                periods=[comp.base_ym, comp.target_ym],
+                source=comp.source,
+                domain="data",
+                data_origin="insufficient_data",
+                tool_payload={"data_available": False, "missing_data_notice": notice},
+            ),
+            dashboard,
         )
 
+    peak_struct = _comparison_peak_struct(comp, dashboard, load_month=load_month)
     deltas = list(comp.equipment_deltas)
     if equipment_filter:
         filtered = [d for d in deltas if d.circuit_id in equipment_filter]
@@ -654,16 +811,28 @@ def _format_equipment_attribution_reply(
             deltas = filtered
 
     if not deltas:
-        return _answer(
+        msg = (
             f"En **{site_name}** entre **{_period(comp.base_ym)}** y **{_period(comp.target_ym)}** no hay telemetría "
             "comparable por subcircuito para desagregar el cambio por equipo. "
-            "**Por confirmar:** se requiere la serie 15-min completa de ambos meses para atribuirlo a cada tablero.",
-            topic="equipment_attribution",
-            period=comp.target_ym,
-            periods=[comp.base_ym, comp.target_ym],
-            source=comp.source,
-            domain="data",
-            data_origin=comp.data_origin,
+            "**Por confirmar:** se requiere la serie 15-min completa de ambos meses para atribuirlo a cada tablero."
+        )
+        if include_peak_hp:
+            if peak_struct["peak_kw"] > 0:
+                msg += f" El **pico en Hora Punta ({peak_struct['window']})** fue de **{peak_struct['peak_kw']:,.1f} kW**."
+            else:
+                msg += " En **Hora Punta (18:00–23:00)**, aún faltan datos reales de pico de demanda."
+        return _attach_contract_to_reply(
+            _answer(
+                msg,
+                topic="equipment_attribution",
+                period=comp.target_ym,
+                periods=[comp.base_ym, comp.target_ym],
+                source=comp.source,
+                domain="data",
+                data_origin=comp.data_origin,
+                peak_demand=peak_struct if peak_struct["peak_kw"] > 0 else None,
+            ),
+            dashboard,
         )
 
     lines = [
@@ -689,6 +858,21 @@ def _format_equipment_attribution_reply(
             f"{item.explanation}{status_note}"
         )
 
+    if include_peak_hp:
+        if peak_struct["peak_kw"] > 0:
+            peak_devs = peak_struct.get("devices") or []
+            dev_txt = (
+                " · responsables: " + ", ".join(f"{d['friendly_name']} ({d['kw']} kW)" for d in peak_devs[:3])
+                if peak_devs
+                else ""
+            )
+            lines.append(
+                f"- **Pico en Hora Punta ({peak_struct['window']}):** **{peak_struct['peak_kw']:,.1f} kW** "
+                f"({peak_struct['delta_peak_kw']:+.1f} kW){dev_txt}."
+            )
+        else:
+            lines.append("- **Pico en Hora Punta (18:00–23:00):** aún faltan datos reales de pico de demanda para ese período.")
+
     if comp.target.unmetered_pct > 0:
         lines.append(
             f"**Qué queda por confirmar:** el **{comp.target.unmetered_pct:.1f}%** de la sede no tiene submedidor "
@@ -708,24 +892,34 @@ def _format_equipment_attribution_reply(
         "unit": "kWh",
         "window": f"{_period(comp.base_ym)} a {_period(comp.target_ym)}",
     }
-    return _answer(
-        "\n".join(lines),
-        topic="equipment_attribution",
-        period=comp.target_ym,
-        guide=guide,
-        options=[
-            {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
-            {"label": f"Ver anomalías de {_period(comp.target_ym)}", "question": f"¿Qué anomalías hubo en {_period(comp.target_ym)}?"},
-            {"label": f"¿De dónde se alimenta {top.dwg_code}?", "question": f"¿De dónde se alimenta {top.dwg_code}?"},
-        ],
-        source=comp.source,
-        periods=[comp.base_ym, comp.target_ym],
-        equipment=[d.circuit_id for d in deltas[:4]],
-        boards=[d.tablero for d in deltas[:4] if d.tablero],
-        area=top.area_id,
-        metric="equipment_delta",
-        domain="data",
-        data_origin=comp.data_origin,
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(lines),
+            topic="equipment_attribution",
+            period=comp.target_ym,
+            guide=guide,
+            options=[
+                {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
+                {"label": f"Ver anomalías de {_period(comp.target_ym)}", "question": f"¿Qué anomalías hubo en {_period(comp.target_ym)}?"},
+                {"label": f"¿De dónde se alimenta {top.dwg_code}?", "question": f"¿De dónde se alimenta {top.dwg_code}?"},
+            ],
+            source=comp.source,
+            periods=[comp.base_ym, comp.target_ym],
+            equipment=[d.circuit_id for d in deltas[:4]],
+            boards=[d.tablero for d in deltas[:4] if d.tablero],
+            area=top.area_id,
+            metric="equipment_delta",
+            domain="data",
+            data_origin=comp.data_origin,
+            peak_demand=peak_struct if peak_struct["peak_kw"] > 0 else None,
+            tool_payload={
+                "base_ym": comp.base_ym,
+                "target_ym": comp.target_ym,
+                "peak_demand": peak_struct if peak_struct["peak_kw"] > 0 else None,
+                "data_origin": comp.data_origin,
+            },
+        ),
+        dashboard,
     )
 
 
@@ -785,20 +979,23 @@ def _format_forecast_reply(
     if fc.pending_confirmation:
         lines.append("**Qué queda por confirmar:** " + " ".join(fc.pending_confirmation[:2]))
 
-    return _answer(
-        "\n".join(lines),
-        topic="forecast",
-        period=fc.target_ym,
-        guide={"kind": "opportunities", "month": fc.cutoff_ym, "navigate": False},
-        options=[
-            {"label": "Simular ahorro", "question": "¿Cuánto ahorramos si escalonamos los chillers y apagamos iluminación nocturna?"},
-            {"label": "Ver anomalías recientes", "question": f"¿Qué anomalías hubo en {_period(fc.cutoff_ym)}?"},
-        ],
-        source=fc.source,
-        periods=[fc.target_ym],
-        metric="forecast",
-        domain="data",
-        data_origin=fc.data_origin,
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(lines),
+            topic="forecast",
+            period=fc.target_ym,
+            guide={"kind": "opportunities", "month": fc.cutoff_ym, "navigate": False},
+            options=[
+                {"label": "Simular ahorro", "question": "¿Cuánto ahorramos si escalonamos los chillers y apagamos iluminación nocturna?"},
+                {"label": "Ver anomalías recientes", "question": f"¿Qué anomalías hubo en {_period(fc.cutoff_ym)}?"},
+            ],
+            source=fc.source,
+            periods=[fc.target_ym],
+            metric="forecast",
+            domain="data",
+            data_origin=fc.data_origin,
+        ),
+        dashboard,
     )
 
 
@@ -810,38 +1007,71 @@ def _format_anomalies_reply(
     equipment: str | None = None,
     area_id: str | None = None,
     owner_id: str | None = None,
+    load_month=None,
+    include_peak_hp: bool = False,
 ) -> dict[str, Any]:
     report = get_anomaly_report(ym, dashboard, equipment=equipment, area_id=area_id, owner_id=owner_id)
     if not report.data_available or report.data_origin == "insufficient_data":
         notice = report.missing_data_notice or (
             f"Faltan datos reales suficientes en **{site_name}** para auditar anomalías en **{_period(ym)}**."
         )
-        return _answer(
-            notice,
-            topic="anomalies",
-            period=ym,
-            periods=[ym] if ym else [],
-            area=area_id,
-            equipment=[equipment] if equipment else [],
-            source=report.source,
-            domain="data",
-            data_origin="insufficient_data",
-            tool_payload={"data_available": False, "missing_data_notice": notice},
+        return _attach_contract_to_reply(
+            _answer(
+                notice,
+                topic="anomalies",
+                period=ym,
+                periods=[ym] if ym else [],
+                area=area_id,
+                equipment=[equipment] if equipment else [],
+                source=report.source,
+                domain="data",
+                data_origin="insufficient_data",
+                tool_payload={"data_available": False, "missing_data_notice": notice},
+            ),
+            dashboard,
         )
 
+    peak_info = report.peak_demand_hp or _extract_peak_hp_summary(dashboard, ym, load_month=load_month)
+
     if not report.anomalies:
-        return _answer(
+        msg = (
             f"No se detectaron comportamientos atípicos relevantes en **{site_name}** para **{_period(ym)}** "
-            "con el filtro actual.",
-            topic="anomalies",
-            period=ym,
-            periods=[ym],
-            area=area_id,
-            equipment=[equipment] if equipment else [],
-            source=report.source,
-            domain="data",
-            data_origin=report.data_origin,
-            peak_demand=report.peak_demand_hp,
+            "con el filtro actual."
+        )
+        if include_peak_hp:
+            if peak_info is not None and float(peak_info.get("peak_kw") or 0) > 0:
+                devs = peak_info.get("devices") or []
+                dev_str = (
+                    " · responsables: " + ", ".join(f"{d['friendly_name']} ({d['kw']} kW)" for d in devs[:3])
+                    if devs
+                    else ""
+                )
+                msg += (
+                    f" En **Hora Punta ({peak_info.get('window', '18:00 a 23:00')})**, el pico registrado fue de "
+                    f"**{float(peak_info['peak_kw']):,.1f} kW**{dev_str}."
+                )
+            else:
+                msg += " En **Hora Punta (18:00 a 23:00)**, aún faltan datos reales de pico de demanda para ese período."
+        return _attach_contract_to_reply(
+            _answer(
+                msg,
+                topic="anomalies",
+                period=ym,
+                periods=[ym],
+                area=area_id,
+                equipment=[equipment] if equipment else [],
+                source=report.source,
+                domain="data",
+                data_origin=report.data_origin,
+                peak_demand=peak_info,
+                tool_payload={
+                    "ym": ym,
+                    "total_count": 0,
+                    "peak_demand_hp": peak_info,
+                    "data_origin": report.data_origin,
+                },
+            ),
+            dashboard,
         )
 
     # Asegurar que el pico de Hora Punta nunca quede excluido por truncamiento de la lista
@@ -857,33 +1087,53 @@ def _format_anomalies_reply(
         lines.append(
             f"- **{anom.occurred_at}** — {where}: {anom.title}{impact}. {anom.explanation}"
         )
+    has_peak_in_text = any(a.category == "PICO_HORA_PUNTA" for a in displayed)
+    if include_peak_hp and not has_peak_in_text:
+        if peak_info is not None and float(peak_info.get("peak_kw") or 0) > 0:
+            devs = peak_info.get("devices") or []
+            dev_str = (
+                " · responsables: " + ", ".join(f"{d['friendly_name']} ({d['kw']} kW)" for d in devs[:3])
+                if devs
+                else ""
+            )
+            when = f" el {peak_info['peak_timestamp']}" if peak_info.get("peak_timestamp") else ""
+            lines.append(
+                f"- **Pico en Hora Punta ({peak_info.get('window', '18:00 a 23:00')}):** "
+                f"**{float(peak_info['peak_kw']):,.1f} kW**{when}{dev_str}."
+            )
+        else:
+            lines.append("- **Pico en Hora Punta (18:00 a 23:00):** aún faltan datos reales de pico de demanda para ese período.")
+
     if report.pending_confirmation:
         lines.append("**Qué queda por confirmar:** " + " ".join(report.pending_confirmation[:3]))
 
-    return _answer(
-        "\n".join(lines),
-        topic="anomalies",
-        period=ym,
-        guide={"kind": "anomalies", "month": ym, "navigate": False},
-        options=[
-            {"label": "Compara mayo y junio", "question": "Compara mayo y junio"},
-            {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
-        ],
-        source=report.source,
-        periods=[ym],
-        equipment=[a.circuit_id for a in displayed if a.circuit_id],
-        boards=[a.tablero for a in displayed if a.tablero],
-        area=area_id or (report.anomalies[0].area_id if report.anomalies else None),
-        metric="anomalies",
-        domain="data",
-        data_origin=report.data_origin,
-        peak_demand=report.peak_demand_hp,
-        tool_payload={
-            "ym": ym,
-            "total_count": report.total_count,
-            "peak_demand_hp": report.peak_demand_hp,
-            "data_origin": report.data_origin,
-        },
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(lines),
+            topic="anomalies",
+            period=ym,
+            guide={"kind": "anomalies", "month": ym, "navigate": False},
+            options=[
+                {"label": "Compara mayo y junio", "question": "Compara mayo y junio"},
+                {"label": "¿Qué esperamos para septiembre?", "question": "¿Qué esperamos para septiembre?"},
+            ],
+            source=report.source,
+            periods=[ym],
+            equipment=[a.circuit_id for a in displayed if a.circuit_id],
+            boards=[a.tablero for a in displayed if a.tablero],
+            area=area_id or (report.anomalies[0].area_id if report.anomalies else None),
+            metric="anomalies",
+            domain="data",
+            data_origin=report.data_origin,
+            peak_demand=peak_info,
+            tool_payload={
+                "ym": ym,
+                "total_count": report.total_count,
+                "peak_demand_hp": peak_info,
+                "data_origin": report.data_origin,
+            },
+        ),
+        dashboard,
     )
 
 
@@ -891,11 +1141,17 @@ def _format_combined_incidents_reply(
     dashboard: dict[str, Any],
     site_name: str,
     period: str | None,
+    *,
+    load_month=None,
 ) -> dict[str, Any]:
     """Formatea la consulta combinada de anomalías +30 %, consumo nocturno (23:00-07:00) y pico en Hora Punta (18:00-23:00)."""
     target_ym = str(period or dashboard.get("selected_month") or "")
     closed = dashboard.get("closed_doors_analysis") or {}
-    peak_hp = dashboard.get("peak_demand_hp") or {}
+    peak_hp = dict(dashboard.get("peak_demand_hp") or {})
+    if float(peak_hp.get("peak_kw") or 0) <= 0:
+        fallback_peak = _extract_peak_hp_summary(dashboard, target_ym or None, load_month=load_month)
+        if fallback_peak is not None:
+            peak_hp = fallback_peak
     anomalies_30 = dashboard.get("circuit_anomalies_30pct") or []
     savings_ledger = dashboard.get("savings_ledger") or []
 
@@ -911,15 +1167,18 @@ def _format_combined_incidents_reply(
             f"Faltan datos reales suficientes en **{site_name}** para evaluar anomalías +30 %, "
             f"consumo nocturno y pico en Hora Punta para **{_period(target_ym)}**."
         )
-        return _answer(
-            notice,
-            topic="anomalies",
-            period=target_ym,
-            periods=[target_ym] if target_ym else [],
-            source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
-            domain="data",
-            data_origin="insufficient_data",
-            tool_payload={"data_available": False, "missing_data_notice": notice},
+        return _attach_contract_to_reply(
+            _answer(
+                notice,
+                topic="anomalies",
+                period=target_ym,
+                periods=[target_ym] if target_ym else [],
+                source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
+                domain="data",
+                data_origin="insufficient_data",
+                tool_payload={"data_available": False, "missing_data_notice": notice},
+            ),
+            dashboard,
         )
 
     sections: list[str] = []
@@ -984,23 +1243,26 @@ def _format_combined_incidents_reply(
         "recoverable_peak_usd": round(float(peak_hp.get("recoverable_peak_usd") or 0.0), 2),
         "devices": list(peak_hp.get("devices") or [])[:5],
     }
-    return _answer(
-        "\n".join(sections),
-        topic="anomalies",
-        period=target_ym or None,
-        guide={"kind": "anomalies", "month": target_ym, "navigate": False} if target_ym else None,
-        source="Auditoría de anomalías +30 %, consumo nocturno (23:00–07:00) y Hora Punta (18:00–23:00)",
-        periods=[target_ym] if target_ym else [],
-        equipment=[a["circuit_id"] for a in anomalies_30[:4] if a.get("circuit_id")],
-        metric="anomalies",
-        domain="data",
-        peak_demand=peak_struct,
-        tool_payload={
-            "anomalias_30_pct": anomalies_30,
-            "consumo_nocturno_23_07": closed,
-            "pico_hora_punta_18_23": peak_struct,
-            "advertencias_medicion": warnings,
-        },
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(sections),
+            topic="anomalies",
+            period=target_ym or None,
+            guide={"kind": "anomalies", "month": target_ym, "navigate": False} if target_ym else None,
+            source="Auditoría de anomalías +30 %, consumo nocturno (23:00–07:00) y Hora Punta (18:00–23:00)",
+            periods=[target_ym] if target_ym else [],
+            equipment=[a["circuit_id"] for a in anomalies_30[:4] if a.get("circuit_id")],
+            metric="anomalies",
+            domain="data",
+            peak_demand=peak_struct,
+            tool_payload={
+                "anomalias_30_pct": anomalies_30,
+                "consumo_nocturno_23_07": closed,
+                "pico_hora_punta_18_23": peak_struct,
+                "advertencias_medicion": warnings,
+            },
+        ),
+        dashboard,
     )
 
 
@@ -1035,16 +1297,20 @@ def _enrich_reply_with_peak_hp(
     warnings = _measurement_warnings(dashboard)
     if warnings:
         text += " " + " ".join(warnings[:2])
-    return {
-        **reply,
-        "text": text,
-        "peak_demand": peak_info,
-        "tool_payload": {
-            "period": target_ym,
+    return _attach_contract_to_reply(
+        {
+            **reply,
+            "text": text,
             "peak_demand": peak_info,
-            "advertencias_medicion": warnings,
+            "tool_payload": {
+                **(reply.get("tool_payload") or {}),
+                "period": target_ym,
+                "peak_demand": peak_info,
+                "advertencias_medicion": warnings,
+            },
         },
-    }
+        dashboard,
+    )
 
 
 def _format_topology_entity_reply(
@@ -1073,6 +1339,8 @@ def _format_topology_entity_reply(
         + ".",
         f"- **Medición y validación:** punto CSV `{node.punto_csv or 'sin punto CSV'}` · asociación **{status_map.get(node.mapping_status, node.mapping_status)}**.",
     ]
+    if node.aliases:
+        lines.append(f"- **Alias reconocidos:** {', '.join(node.aliases[:6])}.")
     if metrics:
         lines.append(
             f"- **Lectura en {_period(target_period or '')}:** "
@@ -1091,30 +1359,33 @@ def _format_topology_entity_reply(
     if node.verification_note:
         lines.append(f"- **Nota de verificación:** {node.verification_note}")
 
-    return _answer(
-        "\n".join(lines),
-        topic="equipment",
-        period=target_period,
-        guide={
-            "kind": "equipment",
-            "month": target_period,
-            "circuit": node.id,
-            "label": node.friendly_name,
-            "area": node.area_id,
-            "floor": node.floor_number,
-            "navigate": False,
-        },
-        options=[
-            {"label": "Ver en el unifilar", "question": f"¿De dónde se alimenta {node.dwg_code}?"},
-            {"label": "Compara mayo y junio", "question": "Compara mayo y junio"},
-        ],
-        source="Mapa validado de topología y telemetría de la sede",
-        periods=[target_period] if target_period else [],
-        equipment=[node.id],
-        boards=[node.tablero] if node.tablero else [],
-        area=node.area_id,
-        metric="equipment",
-        domain="data",
+    return _attach_contract_to_reply(
+        _answer(
+            "\n".join(lines),
+            topic="equipment",
+            period=target_period,
+            guide={
+                "kind": "equipment",
+                "month": target_period,
+                "circuit": node.id,
+                "label": node.friendly_name,
+                "area": node.area_id,
+                "floor": node.floor_number,
+                "navigate": False,
+            },
+            options=[
+                {"label": "Ver en el unifilar", "question": f"¿De dónde se alimenta {node.dwg_code}?"},
+                {"label": "Compara mayo y junio", "question": "Compara mayo y junio"},
+            ],
+            source="Mapa validado de topología y telemetría de la sede",
+            periods=[target_period] if target_period else [],
+            equipment=[node.id],
+            boards=[node.tablero] if node.tablero else [],
+            area=node.area_id,
+            metric="equipment",
+            domain="data",
+        ),
+        dashboard,
     )
 
 
@@ -1133,6 +1404,7 @@ def query_contextual(
     """
     data = _ensure_agent_data(dashboard)
     words = _words(question)
+    wants_peak_hp = _wants_peak_hp(words)
     available = _available_months(dashboard, data)
     default_year = (dashboard.get("selected_month") or (available[-1] if available else "2026"))[:4]
     explicit_months = extract_explicit_months(question, default_year)
@@ -1170,7 +1442,7 @@ def query_contextual(
                 dashboard,
                 force_documents=bool(resolved and resolved.is_plan_document_followup and not network_answers.asks_network(question)),
             )
-        if not isinstance(dashboard.get("agent_data"), dict) and topo.nodes:
+        if (not isinstance(dashboard.get("agent_data"), dict) and topo.nodes) or get_measurement_contract(dashboard) is not None:
             return _format_topology_network_fallback(question, dashboard, site_name)
         return None
 
@@ -1185,9 +1457,13 @@ def query_contextual(
                     effective_periods[0], effective_periods[1], dashboard, load_month=load_month, owner_id=owner_id
                 )
                 if resumed_topic == "cause_analysis":
-                    return _format_cause_reply(comp, site_name)
+                    return _format_cause_reply(
+                        comp, site_name, dashboard=dashboard, load_month=load_month, include_peak_hp=wants_peak_hp
+                    )
                 if resumed_topic == "equipment_attribution":
-                    return _format_equipment_attribution_reply(comp, site_name, navigate=guide_request)
+                    return _format_equipment_attribution_reply(
+                        comp, site_name, navigate=guide_request, dashboard=dashboard, load_month=load_month, include_peak_hp=wants_peak_hp
+                    )
                 return _format_comparison_reply(
                     comp, site_name, navigate=guide_request, dashboard=dashboard, load_month=load_month
                 )
@@ -1196,12 +1472,15 @@ def query_contextual(
                     _prev_ym(effective_periods[0]), effective_periods[0], dashboard, load_month=load_month, owner_id=owner_id
                 )
                 return (
-                    _format_cause_reply(comp, site_name)
+                    _format_cause_reply(
+                        comp, site_name, dashboard=dashboard, load_month=load_month, include_peak_hp=wants_peak_hp
+                    )
                     if resumed_topic == "cause_analysis"
                     else _format_comparison_reply(comp, site_name, dashboard=dashboard, load_month=load_month)
                 )
         elif resumed_topic == "equipment" and matched_nodes:
-            return _format_topology_entity_reply(matched_nodes, dashboard, site_name, resolved.primary_month)
+            reply = _format_topology_entity_reply(matched_nodes, dashboard, site_name, resolved.primary_month)
+            return _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month) if wants_peak_hp else reply
 
     # 2. Proyecciones (Turno 4 del jurado: «¿Qué esperamos para septiembre?»)
     if _FORECAST_RE.search(words) or (
@@ -1233,7 +1512,9 @@ def query_contextual(
             comp = get_period_comparison(
                 effective_periods[0], effective_periods[1], dashboard, load_month=load_month, owner_id=owner_id
             )
-            return _format_cause_reply(comp, site_name)
+            return _format_cause_reply(
+                comp, site_name, dashboard=dashboard, load_month=load_month, include_peak_hp=wants_peak_hp
+            )
         if len(effective_periods) == 1:
             target_ym = effective_periods[0]
             base_ym = _prev_ym(target_ym)
@@ -1241,7 +1522,9 @@ def query_contextual(
                 comp = get_period_comparison(
                     base_ym, target_ym, dashboard, load_month=load_month, owner_id=owner_id
                 )
-                return _format_cause_reply(comp, site_name)
+                return _format_cause_reply(
+                    comp, site_name, dashboard=dashboard, load_month=load_month, include_peak_hp=wants_peak_hp
+                )
         clar = build_clarification(
             "periods",
             original_question=question,
@@ -1264,7 +1547,13 @@ def query_contextual(
                 effective_periods[0], effective_periods[1], dashboard, load_month=load_month, owner_id=owner_id
             )
             return _format_equipment_attribution_reply(
-                comp, site_name, equipment_filter=explicit_equipment or None, navigate=guide_request
+                comp,
+                site_name,
+                equipment_filter=explicit_equipment or None,
+                navigate=guide_request,
+                dashboard=dashboard,
+                load_month=load_month,
+                include_peak_hp=wants_peak_hp,
             )
         if len(effective_periods) == 1:
             target_ym = effective_periods[0]
@@ -1274,7 +1563,13 @@ def query_contextual(
                     base_ym, target_ym, dashboard, load_month=load_month, owner_id=owner_id
                 )
                 return _format_equipment_attribution_reply(
-                    comp, site_name, equipment_filter=explicit_equipment or None, navigate=guide_request
+                    comp,
+                    site_name,
+                    equipment_filter=explicit_equipment or None,
+                    navigate=guide_request,
+                    dashboard=dashboard,
+                    load_month=load_month,
+                    include_peak_hp=wants_peak_hp,
                 )
         if dashboard.get("selected_month"):
             return _format_anomalies_reply(
@@ -1284,6 +1579,8 @@ def query_contextual(
                 equipment=effective_equipment[0] if effective_equipment else None,
                 area_id=effective_area,
                 owner_id=owner_id,
+                load_month=load_month,
+                include_peak_hp=wants_peak_hp,
             )
         clar = build_clarification(
             "periods",
@@ -1332,14 +1629,14 @@ def query_contextual(
     # 6. Consulta combinada de anomalías +30 %, consumo nocturno (23:00-07:00) y pico en Hora Punta (18:00-23:00)
     if (
         re.search(r"nocturn|madrugada|puertas cerradas|23:00", words)
-        and re.search(r"hora\s*punta|pico|18:00|demanda|\bhp\b", words)
+        and wants_peak_hp
     ):
         target_ym = (
             effective_periods[-1]
             if effective_periods
             else (resolved.primary_month if resolved and resolved.primary_month else dashboard.get("selected_month"))
         )
-        return _format_combined_incidents_reply(dashboard, site_name, target_ym)
+        return _format_combined_incidents_reply(dashboard, site_name, target_ym, load_month=load_month)
 
     # 6b. Detección de anomalías / eventos / alarmas (con contrato Persona 2)
     if _ANOMALY_RE.search(words):
@@ -1355,6 +1652,8 @@ def query_contextual(
             equipment=effective_equipment[0] if effective_equipment else None,
             area_id=effective_area,
             owner_id=owner_id,
+            load_month=load_month,
+            include_peak_hp=wants_peak_hp,
         )
 
     # 7. Consulta directa por equipo/tablero (explícito o heredado al cambiar de dominio plano -> datos)
@@ -1371,14 +1670,21 @@ def query_contextual(
                 effective_periods[0], effective_periods[1], dashboard, load_month=load_month, owner_id=owner_id
             )
             return _format_equipment_attribution_reply(
-                comp, site_name, equipment_filter=[n.id for n in resolved_nodes], navigate=guide_request
+                comp,
+                site_name,
+                equipment_filter=[n.id for n in resolved_nodes],
+                navigate=guide_request,
+                dashboard=dashboard,
+                load_month=load_month,
+                include_peak_hp=wants_peak_hp,
             )
         target_period = (
             effective_periods[-1]
             if effective_periods
             else (resolved.primary_month if resolved else dashboard.get("selected_month"))
         )
-        return _format_topology_entity_reply(resolved_nodes, dashboard, site_name, target_period)
+        reply = _format_topology_entity_reply(resolved_nodes, dashboard, site_name, target_period)
+        return _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month) if wants_peak_hp else reply
 
     return None
 
@@ -1420,7 +1726,7 @@ def query(
     if network_answers.asks_network(question):
         if data.get("red_electrica"):
             return _network_reply_with_context(question, data, requested, dashboard)
-        if not isinstance(dashboard.get("agent_data"), dict):
+        if not isinstance(dashboard.get("agent_data"), dict) or get_measurement_contract(dashboard) is not None:
             return _format_topology_network_fallback(question, dashboard, _site_label(dashboard, state))
         return network_answers.answer(question, data, requested, dashboard.get("selected_month"))
 
@@ -1450,7 +1756,7 @@ def query(
         clar = build_clarification("metric", original_question=question, intended_topic="bill")
         return _answer(clar.prompt, topic="clarify", options=clar.options, clarification=clar, domain="general")
 
-    wants_peak_hp = bool(re.search(r"pico|demanda\s*max|hora\s*punta|\bpeak_demand\b|\bhp\b", words))
+    wants_peak_hp = _wants_peak_hp(words)
     if (
         re.search(r"\bconsum\w*|\bkwh\b", words)
         and not re.search(r"equipo|circuito|chiller|reactiv", words)
@@ -1472,8 +1778,8 @@ def query(
             bool(requested),
         )
         if wants_peak_hp:
-            reply = _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
-        return reply
+            return _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
+        return _attach_contract_to_reply(reply, dashboard)
 
     if "reactiv" in words:
         topic = "reactive"
@@ -1536,9 +1842,14 @@ def query(
         reply = _billing(topic, chosen, invoices, histories, dashboard["exchange_rate"], guide_request)
         if requested and reply["period"] != dashboard["selected_month"] and not guide_request:
             reply["guide"] = {"kind": "period", "month": reply["period"], "navigate": True}
-        return reply
+        if wants_peak_hp:
+            return _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
+        return _attach_contract_to_reply(reply, dashboard)
     if topic in {"equipment", "equipment_peak", "shutdown"}:
-        return _telemetry(topic, chosen, data, dashboard, guide_request)
+        reply = _telemetry(topic, chosen, data, dashboard, guide_request)
+        if wants_peak_hp and reply.get("peak_demand") is None:
+            return _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
+        return _attach_contract_to_reply(reply, dashboard)
     return None
 
 
@@ -1828,10 +2139,11 @@ def apply_decision(
     if topic == "network" and network_answers.is_data_question(question) and not network_answers.asks_network(question):
         topic = "anomalies" if re.search(r"evento|anomal|alarma", words) else "consumption"
 
+    wants_peak_hp = _wants_peak_hp(words)
     if topic == "network" or network_answers.asks_network(question):
         if data.get("red_electrica"):
             reply = _network_reply_with_context(question, data, requested, dashboard)
-        elif not isinstance(dashboard.get("agent_data"), dict):
+        elif not isinstance(dashboard.get("agent_data"), dict) or get_measurement_contract(dashboard) is not None:
             reply = _format_topology_network_fallback(question, dashboard, _site_label(dashboard, state))
         else:
             reply = network_answers.answer(question, data, requested, active)
@@ -1845,14 +2157,24 @@ def apply_decision(
         )
     elif topic in {"bill", "reactive"}:
         reply = _billing(topic, chosen, invoices, data["history"], dashboard["exchange_rate"], plan.navigate)
+        if wants_peak_hp:
+            reply = _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
+        else:
+            reply = _attach_contract_to_reply(reply, dashboard)
     elif topic == "consumption":
         reply = _consumption(
             chosen, invoices, data["history"], dashboard["exchange_rate"], bool(literal_months and not compare_complete)
         )
-        if re.search(r"pico|demanda\s*max|hora\s*punta|\bpeak_demand\b|\bhp\b", words):
+        if wants_peak_hp:
             reply = _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
+        else:
+            reply = _attach_contract_to_reply(reply, dashboard)
     elif topic in {"equipment", "equipment_peak", "shutdown"}:
         reply = _telemetry(topic, chosen, data, dashboard, plan.navigate, plan.equipment)
+        if wants_peak_hp and reply.get("peak_demand") is None:
+            reply = _enrich_reply_with_peak_hp(reply, dashboard, load_month=load_month)
+        else:
+            reply = _attach_contract_to_reply(reply, dashboard)
     else:
         report = load_month(target) if load_month and target != active else dashboard
         extra_peak = None
@@ -1904,6 +2226,10 @@ def apply_decision(
             domain="data",
             peak_demand=extra_peak,
         )
+        if wants_peak_hp and reply.get("peak_demand") is None and topic in {"night", "anomalies", "savings"}:
+            reply = _enrich_reply_with_peak_hp(reply, report, load_month=load_month)
+        else:
+            reply = _attach_contract_to_reply(reply, report)
 
     guide = reply.get("guide")
     target = reply.get("period") or target

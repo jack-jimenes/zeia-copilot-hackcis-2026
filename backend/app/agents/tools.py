@@ -190,10 +190,13 @@ def _attach_measurement_contract(result: dict[str, Any], dashboard: dict[str, An
     if mc is None:
         return
     result["contrato_medicion"] = mc.model_dump()
-    if mc.warnings:
-        result["advertencias_medicion"] = list(mc.warnings)
+    alerts = list(
+        dict.fromkeys([*(mc.warnings or []), *([mc.missing_data_notice] if mc.missing_data_notice else [])])
+    )
+    if alerts:
+        result["advertencias_medicion"] = alerts
         if isinstance(result.get("pending_confirmation"), list):
-            result["pending_confirmation"] = list(dict.fromkeys([*result["pending_confirmation"], *mc.warnings]))
+            result["pending_confirmation"] = list(dict.fromkeys([*result["pending_confirmation"], *alerts]))
 
 
 def execute_tool(

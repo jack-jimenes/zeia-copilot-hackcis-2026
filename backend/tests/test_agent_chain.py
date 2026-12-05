@@ -774,3 +774,293 @@ def test_combined_query_includes_hora_punta_peak(isolated_env):
     assert "5 veces" in r_rules["answer"]
     assert "582.0" in r_rules["answer"]
     assert r_rules["peak_demand"]["peak_kw"] == 582.0
+
+    # 4) Anomalías + pico en Hora Punta (sin mencionar consumo nocturno)
+    r_anom_hp = chat_executive(
+        "¿Qué anomalías hubo en junio y cuál fue el pico en hora punta?",
+        dash,
+        session_id="combined-anom-hp",
+    )
+    assert r_anom_hp["topic"] == "anomalies"
+    assert "hora punta" in r_anom_hp["answer"].lower()
+    assert "618.0" in r_anom_hp["answer"]
+    assert r_anom_hp["peak_demand"] is not None
+    assert r_anom_hp["peak_demand"]["peak_kw"] == 618.0
+
+    # 5) Variación/causa + pico en Hora Punta
+    r_cause_hp = chat_executive(
+        "¿Por qué cambió entre mayo y junio y cuál fue el pico en hora punta?",
+        dash,
+        session_id="combined-cause-hp",
+    )
+    assert r_cause_hp["topic"] == "cause_analysis"
+    assert "hora punta" in r_cause_hp["answer"].lower()
+    assert "631.0" in r_cause_hp["answer"]
+    assert r_cause_hp["peak_demand"] is not None
+    assert r_cause_hp["peak_demand"]["target_max_hp_kw"] == 631.0
+
+    # 6) Factura + pico en Hora Punta
+    r_bill_hp = chat_executive(
+        "¿Cuánto pagamos en agosto y cuál fue el pico en hora punta?",
+        dash,
+        session_id="combined-bill-hp",
+    )
+    assert r_bill_hp["topic"] == "bill"
+    assert "hora punta" in r_bill_hp["answer"].lower()
+    assert "582.0" in r_bill_hp["answer"]
+    assert r_bill_hp["peak_demand"]["peak_kw"] == 582.0
+
+
+def test_real_contrato_medicion_integration_and_strict_missing_data(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+):
+    """Consume la estructura real de contrato_medicion (alias, nodos, medidores, unmetered_loads) y avisa cuando faltan datos."""
+    real_contract = {
+        "version": 1,
+        "source": "Diagrama unifilar (DWG/DXF) de la sede y puntos de su telemetría",
+        "nodes": [
+            {
+                "id": "tgtr2:c1",
+                "meter_id": "chiller_1",
+                "punto_csv": "Chiller 1",
+                "friendly_name": "Aire Acondicionado Central — Equipo 1",
+                "tablero": "TG-TR2",
+                "role": "submedidor",
+                "path": ["Red de media tensión 22.9 kV", "TR-2 (1250 kVA)", "TG-TR2", "C-1"],
+                "aliases": ["Chiller 1", "CHILLER1", "C-1 de TG-TR2", "enfriadora", "planta de frio"],
+                "mapping_status": "confirmed",
+                "verification_note": "El plano rotula «CHILLER1» en la salida C-1 de TG-TR2.",
+            },
+            {
+                "id": "subtdtgtr2",
+                "meter_id": "subtd_aux",
+                "punto_csv": "SUBTD TG-TR2 (TF-AA1)",
+                "friendly_name": "Auxiliares HVAC",
+                "tablero": "SUBTD-TG-TR2",
+                "role": "submedidor",
+                "path": ["Red de media tensión 22.9 kV", "TR-2 (1250 kVA)", "TG-TR2", "SUBTD-TG-TR2"],
+                "aliases": ["SUBTD TG-TR2", "auxiliares hvac"],
+                "mapping_status": "doubtful",
+                "verification_note": "Se ubicó por coincidencia parcial del nombre; conviene confirmarlo en campo.",
+            },
+            {
+                "id": None,
+                "meter_id": "xyz_csv",
+                "punto_csv": "XYZ Sin Plano",
+                "friendly_name": "Punto sin ubicar XYZ",
+                "tablero": None,
+                "role": "sin ubicar",
+                "path": [],
+                "aliases": ["Punto sin ubicar XYZ", "XYZ Sin Plano"],
+                "mapping_status": "unconfirmed",
+                "verification_note": "No se encontró en el plano.",
+            },
+        ],
+        "meters": [
+            {
+                "meter_id": "tgtr1",
+                "element": "TG-TR1",
+                "model": "PM 820",
+                "ct": "1250/5 A",
+                "main_breaker": "3x1600 A",
+                "in_plan": True,
+                "has_telemetry": True,
+            },
+            {
+                "meter_id": None,
+                "element": "TG-TR2",
+                "model": "PM 820",
+                "ct": "2000/5 A",
+                "main_breaker": None,
+                "in_plan": True,
+                "has_telemetry": False,
+            },
+        ],
+        "unmetered_loads": {
+            "period": "julio de 2026",
+            "site_total_kwh": 10011,
+            "unmetered_kwh": 3500,
+            "unmetered_pct": 35.0,
+            "method": "Por cada tablero medido: su energía menos la de sus salidas medidas.",
+            "boards": [
+                {
+                    "board": "TG-TR2",
+                    "energy_kwh": 5977,
+                    "measured_outputs_kwh": 4056,
+                    "unmetered_kwh": 1921,
+                    "unmetered_pct": 32.1,
+                    "outputs_without_meter": ["C-3 → TF-BAHP"],
+                    "status": "parcial",
+                },
+                {
+                    "board": "TG-TR1",
+                    "energy_kwh": 3000,
+                    "measured_outputs_kwh": 3400,
+                    "unmetered_kwh": 0,
+                    "unmetered_pct": 0.0,
+                    "outputs_without_meter": [],
+                    "status": "inconsistente",
+                },
+            ],
+        },
+        "validation_summary": {
+            "points": 3,
+            "confirmed": 1,
+            "doubtful": 1,
+            "unconfirmed": 1,
+            "meters_in_plan": 2,
+            "points_with_drawn_meter": 1,
+            "unmetered_pct": 35.0,
+            "period": "julio de 2026",
+        },
+    }
+
+    dash = {
+        "site_id": "sede_contrato",
+        "selected_month": "2026-07",
+        "exchange_rate": 3.75,
+        "site": {"branch": "Sede Contrato Real"},
+        "monthly_forensic": [],
+        "active_months": [],
+        "agent_data": {
+            "invoices": [
+                {"ym": "2026-06", "total_pen": 15000.0, "total_usd": 0.0, "medidor_kwh": 10000.0},
+                {"ym": "2026-07", "total_pen": 15800.0, "total_usd": 0.0, "medidor_kwh": 10011.0},
+            ],
+            "history": {},
+            "catalog": [],
+            "contrato_medicion": real_contract,
+        },
+    }
+
+    monkeypatch.setenv("USE_MOCK_ANALYTICS", "false")
+    mc = get_measurement_contract(dash)
+    assert mc is not None
+    assert mc.present is True
+    assert mc.unmetered_pct == 35.0
+    assert mc.unmetered_kwh == 3500.0
+    assert mc.has_energy_readings is True
+    assert mc.has_gaps is True
+    assert "Aire Acondicionado Central — Equipo 1" in mc.confirmed_points
+    assert "Auxiliares HVAC" in mc.doubtful_points
+    assert "Punto sin ubicar XYZ" in mc.unconfirmed_points
+    assert "TG-TR2" in mc.missing_points
+    assert "C-3 → TF-BAHP" in mc.outputs_without_meter
+    assert "TG-TR1" in mc.inconsistent_boards
+    assert "enfriadora" in mc.aliases_by_point["chiller_1"]
+    assert any("dudoso" in w.lower() for w in mc.warnings)
+    assert any("inconsistente" in w.lower() for w in mc.warnings)
+    assert any("sin medir" in w.lower() for w in mc.warnings)
+
+    topo = get_topology_contract(dash)
+    assert topo.validation_summary.confirmed_count == 1
+    assert topo.validation_summary.doubtful_count == 1
+    assert topo.validation_summary.unconfirmed_count == 1
+    assert topo.validation_summary.unmetered_share_pct == 35.0
+    matched_alias = resolve_topology_entities("¿Cómo estuvo C-1 de TG-TR2?", topo)
+    assert matched_alias and matched_alias[0].id == "chiller_1"
+    matched_enfriadora = resolve_topology_entities("Revisa la enfriadora", topo)
+    assert matched_enfriadora and matched_enfriadora[0].id == "chiller_1"
+
+    tool_res, _ = execute_tool("compare_periods", {"base_ym": "2026-06", "target_ym": "2026-07"}, dash)
+    assert tool_res["contrato_medicion"]["unmetered_kwh"] == 3500.0
+    assert tool_res["contrato_medicion"]["inconsistent_boards"] == ["TG-TR1"]
+    assert any("TG-TR1" in w for w in tool_res["advertencias_medicion"])
+
+    net_reply = chat_executive("¿Qué puntos de medición y cuánta energía sin medir hay?", dash, session_id="mc-net")
+    assert net_reply["topic"] == "network"
+    assert "35.0%" in net_reply["answer"]
+    assert "3,500 kWh" in net_reply["answer"]
+    assert "TG-TR1" in net_reply["answer"]
+
+    # Caso sin lecturas de energía ni puntos reales en contrato_medicion cuando USE_MOCK_ANALYTICS=false
+    dash_no_readings = {
+        "site_id": "salaverry",
+        "selected_month": "2026-07",
+        "exchange_rate": 3.75,
+        "site": {"branch": "Sede Sin Lecturas"},
+        "monthly_forensic": [],
+        "active_months": [],
+        "agent_data": {
+            "invoices": [],
+            "history": {},
+            "catalog": [],
+            "contrato_medicion": {
+                "version": 1,
+                "source": "Diagrama unifilar (DWG/DXF) de la sede y puntos de su telemetría",
+                "nodes": [],
+                "meters": [],
+                "unmetered_loads": None,
+                "validation_summary": {
+                    "points": 0,
+                    "confirmed": 0,
+                    "doubtful": 0,
+                    "unconfirmed": 0,
+                    "meters_in_plan": 0,
+                    "points_with_drawn_meter": 0,
+                    "unmetered_pct": None,
+                    "period": None,
+                },
+            },
+        },
+    }
+    mc_empty = get_measurement_contract(dash_no_readings)
+    assert mc_empty is not None
+    assert mc_empty.has_energy_readings is False
+    assert mc_empty.unmetered_pct is None
+    assert mc_empty.has_gaps is True
+    assert "faltan lecturas" in mc_empty.missing_data_notice.lower()
+
+    topo_empty = get_topology_contract(dash_no_readings)
+    assert topo_empty.validation_summary.unmetered_share_pct == 0.0
+
+    missing_reply = chat_executive(
+        "¿Qué se mide y cuánta energía sin medir hay?",
+        dash_no_readings,
+        session_id="mc-empty",
+    )
+    assert "faltan lecturas" in missing_reply["answer"].lower() or "no hay puntos" in missing_reply["answer"].lower()
+    assert "16.2%" not in missing_reply["answer"]
+
+
+def test_gemini_sanitizes_tool_result_strings_case_insensitively(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+):
+    """Sanitiza también valores dentro de resultados de herramientas (incluyendo mayúsculas como Salaverry)."""
+    dash = _salaverry_dashboard()
+    captured: list[Any] = []
+
+    def fake_client(_key: str):
+        def create(**kwargs):
+            captured.append(kwargs)
+            if len(captured) == 1:
+                return SimpleNamespace(
+                    id="inter-1",
+                    steps=[
+                        SimpleNamespace(
+                            type="function_call",
+                            id="call-1",
+                            name="compare_periods",
+                            arguments={"base_ym": "2026-05", "target_ym": "2026-06"},
+                        )
+                    ],
+                )
+            return SimpleNamespace(steps=[], output_text="Comparativa validada de la sede activa.")
+
+        return SimpleNamespace(interactions=SimpleNamespace(create=create))
+
+    monkeypatch.setattr(orchestrator, "_genai_client", fake_client)
+    monkeypatch.setattr(settings, "GEMINI_DYNAMIC_AGENT", False)
+
+    res = chat_executive(
+        "Resumen general de factura",
+        dash,
+        session_id="sess-priv-99",
+        user_id="usr-priv-88",
+        api_key="req-key-sanitize",
+    )
+    assert res["mode"] == "gemini"
+    outbound = json.dumps(captured, ensure_ascii=False)
+    assert "salaverry" not in outbound.lower()
+    assert "usr-priv-88" not in outbound
+    assert "sess-priv-99" not in outbound
