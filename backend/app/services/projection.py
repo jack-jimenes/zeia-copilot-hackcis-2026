@@ -379,3 +379,88 @@ def estimated_invoice(outlook: dict | None, invoices: list[dict]) -> dict | None
         "hp_mwh": round(current["hp_kwh"] / 1000, 4), "hfp_mwh": round((current["kwh"] - current["hp_kwh"]) / 1000, 4),
         "estimated": True,
     }
+
+
+MIN_PROGRESS_DAYS = 7
+MIN_CIRCUIT_CHANGE_PCT = 10.0
+
+
+def previous_ym(ym: str) -> str:
+    year, month = int(ym[:4]), int(ym[5:7])
+    return f"{year - (month == 1)}-{(month - 2) % 12 + 1:02d}"
+
+
+def _pct(value: float, base: float) -> float | None:
+    return round(100 * value / base, 1) if base else None
+
+
+def _circuit_changes(months: dict, month: str, previous: str, catalogue: list[dict], limit: int = 3) -> list[dict]:
+    """Equipos cuyo consumo diario promedio más cambió frente al mes anterior (sin tableros que agrupan a otros)."""
+    parents = {row.get("parent_code") for row in catalogue if row.get("parent_code")}
+    names = {row["normalized_code"]: row for row in catalogue}
+    before = months.get(previous, {}).get("circuits", {})
+    rows = []
+    for code, stats in months.get(month, {}).get("circuits", {}).items():
+        old = before.get(code)
+        hours = float(stats.get("covered_hours") or 0)
+        old_hours = float((old or {}).get("covered_hours") or 0)
+        if code in parents or hours < 24 * MIN_PROGRESS_DAYS or old_hours < 24 * MIN_PROGRESS_DAYS:
+            continue
+        daily = float(stats.get("energy_kwh") or 0) * 24 / hours
+        old_daily = float(old.get("energy_kwh") or 0) * 24 / old_hours
+        change = _pct(daily - old_daily, old_daily)
+        if max(daily, old_daily) < 1 or change is None or abs(change) < MIN_CIRCUIT_CHANGE_PCT:
+            continue
+        meta = names.get(code, {})
+        rows.append({"circuit_id": code, "friendly_name": meta.get("friendly_name", code), "area_id": meta.get("area_id", ""),
+                     "kwh_day": round(daily, 1), "previous_kwh_day": round(old_daily, 1),
+                     "delta_kwh_day": round(daily - old_daily, 1), "delta_pct": change})
+    return sorted(rows, key=lambda row: abs(row["delta_kwh_day"]), reverse=True)[:limit]
+
+
+def month_progress(months: dict, month: str, tariff: dict, catalogue: list[dict] | None = None) -> dict | None:
+    """Mes sin recibo: los días completos medidos frente a días equivalentes del mes anterior.
+
+    Cada día se compara con el promedio del mismo día de la semana del mes anterior, para no medir un fin de
+    semana contra un día laborable. El efecto en soles usa la tarifa vigente, así que solo refleja el consumo:
+    el efecto del precio, la potencia y los demás cargos se separan cuando llega el recibo.
+    """
+    previous = previous_ym(month)
+
+    def full_days(ym: str) -> list[dict]:
+        days = months.get(ym, {}).get("days", [])
+        return sorted((day for day in days if int(day.get("intervals") or 0) >= DAY_INTERVALS), key=lambda day: day["date"])
+
+    current_days, previous_days = full_days(month), full_days(previous)
+    if len(current_days) < MIN_PROGRESS_DAYS or len(previous_days) < MIN_PROGRESS_DAYS:
+        return None
+    keys = ("energy_kwh", "hp_kwh", "night_kwh")
+
+    def average(days: list[dict]) -> dict:
+        return {key: mean(float(day.get(key) or 0) for day in days) for key in keys}
+
+    typical = average(previous_days)
+    by_dow = {dow: average([day for day in previous_days if int(day["dow"]) == dow])
+              for dow in {int(day["dow"]) for day in previous_days}}
+    measured = {key: sum(float(day.get(key) or 0) for day in current_days) for key in keys}
+    baseline = {key: sum(by_dow.get(int(day["dow"]), typical)[key] for day in current_days) for key in keys}
+    hp = measured["hp_kwh"] - baseline["hp_kwh"]
+    hfp = measured["energy_kwh"] - baseline["energy_kwh"] - hp
+    priced = bool(tariff.get("priced"))
+    coverage = float(tariff.get("coverage_factor") or 1.0)
+    hp_pen = round(hp * coverage * float(tariff.get("hp_rate_pen") or 0), 2) if priced else None
+    hfp_pen = round(hfp * coverage * float(tariff.get("hfp_rate_pen") or 0), 2) if priced else None
+    delta = measured["energy_kwh"] - baseline["energy_kwh"]
+    night = measured["night_kwh"] - baseline["night_kwh"]
+    return {
+        "month": month, "previous_month": previous, "days": len(current_days),
+        "first_day": current_days[0]["date"], "last_day": current_days[-1]["date"],
+        "kwh": round(measured["energy_kwh"], 2), "baseline_kwh": round(baseline["energy_kwh"], 2),
+        "delta_kwh": round(delta, 2), "delta_pct": _pct(delta, baseline["energy_kwh"]),
+        "hp_delta_kwh": round(hp, 2), "hfp_delta_kwh": round(hfp, 2),
+        "night_delta_kwh": round(night, 2), "night_delta_pct": _pct(night, baseline["night_kwh"]),
+        "hp_delta_pen": hp_pen, "hfp_delta_pen": hfp_pen,
+        "delta_pen": round(hp_pen + hfp_pen, 2) if priced else None,
+        "tariff_source_ym": tariff.get("source_ym") if priced else None,
+        "circuits": _circuit_changes(months, month, previous, catalogue or []),
+    }

@@ -468,6 +468,10 @@ def _owned_dashboard(owner: str, site_id: str | None, tc: float, month: str | No
         telemetry["approvals"] = storage.approvals(owner, resolved)
         _apply_history(dashboard, site, floors, circuits=circuits, invoices=invoices, partial_replay=partial_replay,
                        telemetry=telemetry)
+        if historical_only and outlook and outlook["status"] != "SIN_LECTURAS":
+            # Sin recibo, el cambio frente al mes anterior se explica con lo medido día a día.
+            dashboard["month_progress"] = projection.month_progress(
+                months_with_days, dashboard["selected_month"], outlook["tariff"], circuits)
         live = replay["status"] if replay else iot_status(owner, resolved, verify_owner=False)
         if (replay or published) and live.get("is_live"):
             # En vivo, las alertas son las anomalías en curso al último corte, con el mismo método del panel.

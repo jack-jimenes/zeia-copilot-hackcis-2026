@@ -1775,6 +1775,12 @@ def test_month_in_progress_projects_close_and_suggestions_without_receipt(client
     assert data["forecast_30d"]["start_date"] == "2026-09-11"
     assert data["peak_demand_hp"]["peak_kw"] == 10
     assert [row["ym"] for row in data["monthly_forensic"]] == ["2026-08"]
+    # Sin recibo de septiembre, el cambio se explica con los días medidos frente a agosto: carga constante, sin cambio.
+    progress = data["month_progress"]
+    assert progress["previous_month"] == "2026-08" and progress["first_day"] == "2026-09-01"
+    assert progress["days"] == 10 and progress["last_day"] == "2026-09-10"
+    assert progress["delta_kwh"] == pytest.approx(0, abs=0.01) and progress["delta_pen"] == pytest.approx(0, abs=0.01)
+    assert progress["tariff_source_ym"] == "2026-08" and progress["circuits"] == []
     reply = client.post("/api/agent/chat", headers=manager[1], json={
         "question": "¿Cuánto vamos a pagar este mes y el próximo?", "site_id": site_id, "month": "2026-09",
     }).json()

@@ -524,6 +524,36 @@ export interface BillBreakdown {
   } | null;
 }
 
+/** Mes sin recibo: días completos medidos frente a días equivalentes del mes anterior. */
+export interface MonthProgress {
+  month: string;
+  previous_month: string;
+  days: number;
+  first_day: string;
+  last_day: string;
+  kwh: number;
+  baseline_kwh: number;
+  delta_kwh: number;
+  delta_pct: number | null;
+  hp_delta_kwh: number;
+  hfp_delta_kwh: number;
+  night_delta_kwh: number;
+  night_delta_pct: number | null;
+  hp_delta_pen: number | null;
+  hfp_delta_pen: number | null;
+  delta_pen: number | null;
+  tariff_source_ym: string | null;
+  circuits: {
+    circuit_id: string;
+    friendly_name: string;
+    area_id: string;
+    kwh_day: number;
+    previous_kwh_day: number;
+    delta_kwh_day: number;
+    delta_pct: number;
+  }[];
+}
+
 export interface DashboardPayload {
   annual_findings?: {
     bill_increases: Record<string, NonNullable<DashboardPayload["monthly_change"]> & { month: string }>;
@@ -567,6 +597,7 @@ export interface DashboardPayload {
   floors: SiteFloor[];
   has_invoice?: boolean;
   month_outlook?: MonthOutlook | null;
+  month_progress?: MonthProgress | null;
   historical_metrics?: HistoryMetrics;
   historical_circuit_metrics?: Record<string, HistoryMetrics>;
   historical_power_quality?: {
