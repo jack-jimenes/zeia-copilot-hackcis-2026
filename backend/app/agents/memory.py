@@ -8,6 +8,7 @@ envían `previous_topic`, `previous_month` y `previous_targets`.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -18,6 +19,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
+import duckdb
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -130,6 +132,7 @@ class TurnRecord(BaseModel):
 
 
 class ConversationState(BaseModel):
+    user_id: str = "anonymous"
     session_id: str
     site_id: str
     site_name: str = ""
@@ -142,6 +145,7 @@ class ConversationState(BaseModel):
     last_domain: ConversationDomain | None = None
     last_metric: str | None = None
     last_targets: list[str] = Field(default_factory=list)
+    last_tool_payload: dict[str, Any] | None = None
     pending_clarification: PendingClarification | None = None
     turns: list[TurnRecord] = Field(default_factory=list)
     updated_at: float = Field(default_factory=time.time)
@@ -159,13 +163,15 @@ class ConversationState(BaseModel):
         self.last_domain = None
         self.last_metric = None
         self.last_targets = []
+        self.last_tool_payload = None
         self.pending_clarification = None
         self.turns = []
         self.updated_at = time.time()
 
     def to_prompt_context(self) -> dict[str, Any]:
-        """Resumen compacto listo para inyectar al planificador LLM o devolver al cliente."""
+        """Resumen interno y para el cliente de la memoria conversacional."""
         return {
+            "user_id": self.user_id,
             "session_id": self.session_id,
             "site_id": self.site_id,
             "site_name": self.site_name,
@@ -178,6 +184,7 @@ class ConversationState(BaseModel):
             "last_domain": self.last_domain,
             "last_metric": self.last_metric,
             "last_targets": list(self.last_targets),
+            "last_tool_payload": self.last_tool_payload,
             "pending_clarification": (
                 {
                     "missing_slot": self.pending_clarification.missing_slot,
@@ -199,10 +206,37 @@ class ConversationState(BaseModel):
             ],
         }
 
+    def to_llm_context(self) -> dict[str, Any]:
+        """Contexto sanitizado para Gemini: excluye user_id, site_id, session_id y texto crudo."""
+        return {
+            "active_periods": list(self.active_periods),
+            "active_month": self.active_month,
+            "active_equipment": list(self.active_equipment),
+            "active_boards": list(self.active_boards),
+            "active_area": self.active_area,
+            "last_topic": self.last_topic,
+            "last_domain": self.last_domain,
+            "last_metric": self.last_metric,
+            "last_targets": list(self.last_targets),
+            "pending_clarification_slot": (
+                self.pending_clarification.missing_slot if self.pending_clarification else None
+            ),
+            "recent_turns": [
+                {
+                    "topic": t.topic,
+                    "domain": t.domain,
+                    "periods": t.periods,
+                    "equipment": t.equipment[:3],
+                }
+                for t in self.turns[-4:]
+            ],
+        }
+
 
 class ResolvedTurnContext(BaseModel):
     """Contexto ya resuelto para el turno actual fusionando pregunta + memoria previa."""
 
+    user_id: str = "anonymous"
     session_id: str
     site_id: str
     site_name: str
@@ -223,6 +257,18 @@ class ResolvedTurnContext(BaseModel):
     resumed_topic: str | None = None
 
 
+def normalize_user_id(user_id: str | None = None, owner_id: str | None = None) -> str:
+    """Normaliza el identificador de usuario con fallback seguro a 'anonymous'."""
+    raw = user_id if user_id is not None else owner_id
+    cleaned = str(raw or "").strip()[:96]
+    return cleaned or "anonymous"
+
+
+def normalize_site_id(site_id: str | None) -> str:
+    cleaned = str(site_id or "").strip()[:96]
+    return cleaned or "salaverry"
+
+
 class ConversationMemoryStore:
     """Almacén thread-safe con TTL en memoria y persistencia ligera opcional en SQLite."""
 
@@ -237,7 +283,10 @@ class ConversationMemoryStore:
         self._ttl = ttl_seconds
         self._max_turns = max_turns
         self._lock = Lock()
-        self._cache: dict[str, ConversationState] = {}
+        self._cache: dict[tuple[str, str, str], ConversationState] = {}
+
+    def _cache_key(self, user_id: str, site_id: str, session_id: str) -> tuple[str, str, str]:
+        return (normalize_user_id(user_id), normalize_site_id(site_id), session_id)
 
     def _connect(self) -> sqlite3.Connection | None:
         if self._db_path is None:
@@ -245,9 +294,14 @@ class ConversationMemoryStore:
         try:
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
             con = sqlite3.connect(self._db_path, timeout=5)
+            cols = {row[1] for row in con.execute("PRAGMA table_info(sessions)").fetchall()}
+            if cols and not {"user_id", "site_id", "session_id"}.issubset(cols):
+                con.execute("DROP TABLE IF EXISTS sessions")
             con.execute(
                 "CREATE TABLE IF NOT EXISTS sessions ("
-                "session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at REAL NOT NULL)"
+                "user_id TEXT NOT NULL, site_id TEXT NOT NULL, session_id TEXT NOT NULL, "
+                "payload TEXT NOT NULL, updated_at REAL NOT NULL, "
+                "PRIMARY KEY (user_id, site_id, session_id))"
             )
             return con
         except (OSError, sqlite3.Error) as exc:
@@ -255,15 +309,18 @@ class ConversationMemoryStore:
             return None
 
     def _prune_locked(self, now: float) -> None:
-        expired = [sid for sid, st in self._cache.items() if now - st.updated_at > self._ttl]
-        for sid in expired:
-            self._cache.pop(sid, None)
+        expired = [key for key, st in self._cache.items() if now - st.updated_at > self._ttl]
+        for key in expired:
+            self._cache.pop(key, None)
 
-    def _load_locked(self, session_id: str) -> ConversationState | None:
+    def _load_locked(self, user_id: str, site_id: str, session_id: str) -> ConversationState | None:
         now = time.time()
         self._prune_locked(now)
-        cached = self._cache.get(session_id)
+        key = self._cache_key(user_id, site_id, session_id)
+        cached = self._cache.get(key)
         if cached is not None:
+            if cached.user_id != key[0] or cached.site_id != key[1]:
+                return None
             return cached
         con = self._connect()
         if con is None:
@@ -271,33 +328,38 @@ class ConversationMemoryStore:
         try:
             with closing(con):
                 row = con.execute(
-                    "SELECT payload, updated_at FROM sessions WHERE session_id = ?",
-                    [session_id],
+                    "SELECT payload, updated_at FROM sessions "
+                    "WHERE user_id = ? AND site_id = ? AND session_id = ?",
+                    [key[0], key[1], key[2]],
                 ).fetchone()
             if not row:
                 return None
             if now - float(row[1]) > self._ttl:
                 return None
             state = ConversationState.model_validate_json(row[0])
-            self._cache[session_id] = state
+            if state.user_id != key[0] or state.site_id != key[1]:
+                return None
+            self._cache[key] = state
             return state
         except Exception as exc:
             logger.warning("No se pudo deserializar sesión %s: %s", session_id, exc)
             return None
 
-    def _save_locked(self, state: ConversationState) -> None:
+    def _save_locked(self, state: ConversationState, *, record_turn: bool = False) -> None:
         state.updated_at = time.time()
         if len(state.turns) > self._max_turns:
             state.turns = state.turns[-self._max_turns :]
-        self._cache[state.session_id] = state
+        key = self._cache_key(state.user_id, state.site_id, state.session_id)
+        self._cache[key] = state
         con = self._connect()
         if con is None:
             return
         try:
             with closing(con), con:
                 con.execute(
-                    "INSERT OR REPLACE INTO sessions (session_id, payload, updated_at) VALUES (?, ?, ?)",
-                    (state.session_id, state.model_dump_json(), state.updated_at),
+                    "INSERT OR REPLACE INTO sessions (user_id, site_id, session_id, payload, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (key[0], key[1], key[2], state.model_dump_json(), state.updated_at),
                 )
         except (OSError, sqlite3.Error) as exc:
             logger.warning("No se pudo persistir sesión %s: %s", state.session_id, exc)
@@ -313,16 +375,20 @@ class ConversationMemoryStore:
         previous_month: str | None = None,
         previous_targets: list[str] | None = None,
         owner_id: str | None = None,
+        user_id: str | None = None,
     ) -> ConversationState:
-        """Recupera o crea el estado de la conversación, sincronizando cambios de sede y hints legacy."""
-        resolved_sid = resolve_session_id(session_id, site_id=site_id, owner_id=owner_id)
+        """Recupera o crea el estado de la conversación aislado por (user_id, site_id, session_id)."""
+        eff_user = normalize_user_id(user_id, owner_id)
+        eff_site = normalize_site_id(site_id)
+        resolved_sid = resolve_session_id(session_id, site_id=eff_site, user_id=eff_user)
         with self._lock:
-            state = self._load_locked(resolved_sid)
+            state = self._load_locked(eff_user, eff_site, resolved_sid)
             if state is None:
                 state = ConversationState(
+                    user_id=eff_user,
                     session_id=resolved_sid,
-                    site_id=site_id,
-                    site_name=site_name or site_id,
+                    site_id=eff_site,
+                    site_name=site_name or eff_site,
                     active_month=previous_month or selected_month,
                     active_periods=[previous_month] if previous_month else [],
                     last_topic=previous_topic,
@@ -330,9 +396,7 @@ class ConversationMemoryStore:
                     last_targets=list(previous_targets or []),
                 )
             else:
-                if state.site_id != site_id:
-                    state.reset_for_site(site_id, site_name)
-                elif site_name and not state.site_name:
+                if site_name and not state.site_name:
                     state.site_name = site_name
                 if previous_topic and not state.last_topic:
                     state.last_topic = previous_topic
@@ -344,7 +408,7 @@ class ConversationMemoryStore:
                     state.last_targets = list(previous_targets)
                 if not state.active_month and selected_month:
                     state.active_month = selected_month
-            self._save_locked(state)
+            self._save_locked(state, record_turn=False)
             return state.model_copy(deep=True)
 
     def record_turn(
@@ -365,14 +429,22 @@ class ConversationMemoryStore:
         summary: str = "",
         pending_clarification: PendingClarification | None = None,
         clear_clarification: bool = True,
+        owner_id: str | None = None,
+        user_id: str | None = None,
+        last_tool_payload: dict[str, Any] | None = None,
     ) -> ConversationState:
         """Actualiza la memoria al finalizar un turno y devuelve el estado persistido."""
+        eff_user = normalize_user_id(user_id, owner_id)
+        eff_site = normalize_site_id(site_id)
         with self._lock:
-            state = self._load_locked(session_id)
+            state = self._load_locked(eff_user, eff_site, session_id)
             if state is None:
-                state = ConversationState(session_id=session_id, site_id=site_id, site_name=site_name or site_id)
-            elif state.site_id != site_id:
-                state.reset_for_site(site_id, site_name)
+                state = ConversationState(
+                    user_id=eff_user,
+                    session_id=session_id,
+                    site_id=eff_site,
+                    site_name=site_name or eff_site,
+                )
 
             if site_name:
                 state.site_name = site_name
@@ -404,6 +476,8 @@ class ConversationMemoryStore:
                 state.last_metric = metric
             if targets is not None:
                 state.last_targets = list(dict.fromkeys(targets))
+            if last_tool_payload is not None:
+                state.last_tool_payload = dict(last_tool_payload)
 
             if pending_clarification is not None:
                 state.pending_clarification = pending_clarification
@@ -421,18 +495,296 @@ class ConversationMemoryStore:
                     summary=summary[:280],
                 )
             )
-            self._save_locked(state)
+            self._save_locked(state, record_turn=True)
             return state.model_copy(deep=True)
 
-    def clear(self, session_id: str) -> None:
+    def clear(
+        self,
+        session_id: str,
+        *,
+        user_id: str | None = None,
+        owner_id: str | None = None,
+        site_id: str | None = None,
+    ) -> None:
+        eff_user = normalize_user_id(user_id, owner_id)
         with self._lock:
-            self._cache.pop(session_id, None)
+            if site_id is not None:
+                eff_site = normalize_site_id(site_id)
+                self._cache.pop(self._cache_key(eff_user, eff_site, session_id), None)
+            else:
+                for key in [k for k in self._cache if k[0] == eff_user and k[2] == session_id]:
+                    self._cache.pop(key, None)
             con = self._connect()
             if con is not None:
                 try:
                     with closing(con), con:
-                        con.execute("DELETE FROM sessions WHERE session_id = ?", [session_id])
+                        if site_id is not None:
+                            con.execute(
+                                "DELETE FROM sessions WHERE user_id = ? AND site_id = ? AND session_id = ?",
+                                [eff_user, normalize_site_id(site_id), session_id],
+                            )
+                        else:
+                            con.execute(
+                                "DELETE FROM sessions WHERE user_id = ? AND session_id = ?",
+                                [eff_user, session_id],
+                            )
                 except (OSError, sqlite3.Error):
+                    pass
+
+
+class DuckDBConversationMemoryStore(ConversationMemoryStore):
+    """Almacén persistente en DuckDB indexado estrictamente por (user_id, site_id, session_id)."""
+
+    def _ensure_duckdb_schema(self, con: duckdb.DuckDBPyConnection) -> None:
+        sess_cols = {
+            row[0]
+            for row in con.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+                ["agent_sessions"],
+            ).fetchall()
+        }
+        if sess_cols:
+            pk_row = con.execute(
+                "SELECT constraint_column_names FROM duckdb_constraints() "
+                "WHERE table_name = ? AND constraint_type = ?",
+                ["agent_sessions", "PRIMARY KEY"],
+            ).fetchone()
+            pk_cols = tuple(pk_row[0]) if pk_row and pk_row[0] else ()
+            if not {"user_id", "site_id", "session_id", "payload", "updated_at"}.issubset(sess_cols) or pk_cols != (
+                "user_id",
+                "site_id",
+                "session_id",
+            ):
+                migrated: list[tuple[str, str, str, str, float]] = []
+                if {"site_id", "session_id", "payload", "updated_at"}.issubset(sess_cols):
+                    for row in con.execute(
+                        "SELECT site_id, session_id, payload, updated_at FROM agent_sessions"
+                    ).fetchall():
+                        try:
+                            parsed = json.loads(row[2])
+                            uid = normalize_user_id(parsed.get("user_id"))
+                            parsed["user_id"] = uid
+                            migrated.append(
+                                (uid, normalize_site_id(row[0]), str(row[1]), json.dumps(parsed, ensure_ascii=False), float(row[3]))
+                            )
+                        except Exception:
+                            continue
+                con.execute("DROP TABLE agent_sessions")
+                con.execute(
+                    """
+                    CREATE TABLE agent_sessions (
+                        user_id VARCHAR NOT NULL,
+                        site_id VARCHAR NOT NULL,
+                        session_id VARCHAR NOT NULL,
+                        payload VARCHAR NOT NULL,
+                        updated_at DOUBLE NOT NULL,
+                        PRIMARY KEY (user_id, site_id, session_id)
+                    )
+                    """
+                )
+                for item in migrated:
+                    con.execute(
+                        "INSERT OR REPLACE INTO agent_sessions (user_id, site_id, session_id, payload, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        list(item),
+                    )
+        else:
+            con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_sessions (
+                    user_id VARCHAR NOT NULL,
+                    site_id VARCHAR NOT NULL,
+                    session_id VARCHAR NOT NULL,
+                    payload VARCHAR NOT NULL,
+                    updated_at DOUBLE NOT NULL,
+                    PRIMARY KEY (user_id, site_id, session_id)
+                )
+                """
+            )
+
+        turns_cols = {
+            row[0]
+            for row in con.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+                ["agent_turns"],
+            ).fetchall()
+        }
+        expected_turns_cols = {
+            "user_id",
+            "site_id",
+            "session_id",
+            "turn_index",
+            "question",
+            "topic",
+            "domain",
+            "periods_json",
+            "equipment_json",
+            "last_tool_payload_json",
+            "created_at",
+        }
+        if turns_cols and not expected_turns_cols.issubset(turns_cols):
+            con.execute("DROP TABLE agent_turns")
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agent_turns (
+                user_id VARCHAR NOT NULL,
+                site_id VARCHAR NOT NULL,
+                session_id VARCHAR NOT NULL,
+                turn_index INTEGER NOT NULL,
+                question VARCHAR NOT NULL,
+                topic VARCHAR,
+                domain VARCHAR,
+                periods_json VARCHAR,
+                equipment_json VARCHAR,
+                last_tool_payload_json VARCHAR,
+                created_at DOUBLE NOT NULL
+            )
+            """
+        )
+
+    def _open_duckdb(self) -> duckdb.DuckDBPyConnection | None:
+        if self._db_path is None:
+            return None
+        try:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            con = duckdb.connect(str(self._db_path))
+            self._ensure_duckdb_schema(con)
+            return con
+        except Exception as exc:
+            logger.warning("DuckDB de memoria no disponible; operando con caché RAM: %s", exc)
+            return None
+
+    def _load_locked(self, user_id: str, site_id: str, session_id: str) -> ConversationState | None:
+        now = time.time()
+        self._prune_locked(now)
+        key = self._cache_key(user_id, site_id, session_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            if cached.user_id != key[0] or cached.site_id != key[1]:
+                return None
+            return cached
+        con = self._open_duckdb()
+        if con is None:
+            return None
+        try:
+            row = con.execute(
+                "SELECT payload, updated_at FROM agent_sessions "
+                "WHERE user_id = ? AND site_id = ? AND session_id = ?",
+                [key[0], key[1], key[2]],
+            ).fetchone()
+            if not row:
+                return None
+            if now - float(row[1]) > self._ttl:
+                return None
+            state = ConversationState.model_validate_json(row[0])
+            if state.user_id != key[0] or state.site_id != key[1]:
+                return None
+            self._cache[key] = state
+            return state
+        except Exception as exc:
+            logger.warning("No se pudo leer sesión %s desde DuckDB: %s", session_id, exc)
+            return None
+        finally:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    def _save_locked(self, state: ConversationState, *, record_turn: bool = False) -> None:
+        state.updated_at = time.time()
+        if len(state.turns) > self._max_turns:
+            state.turns = state.turns[-self._max_turns :]
+        key = self._cache_key(state.user_id, state.site_id, state.session_id)
+        self._cache[key] = state
+        con = self._open_duckdb()
+        if con is None:
+            return
+        try:
+            con.execute(
+                """
+                INSERT OR REPLACE INTO agent_sessions (user_id, site_id, session_id, payload, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [key[0], key[1], key[2], state.model_dump_json(), state.updated_at],
+            )
+            if record_turn and state.turns:
+                last = state.turns[-1]
+                con.execute(
+                    """
+                    INSERT INTO agent_turns
+                        (user_id, site_id, session_id, turn_index, question, topic, domain,
+                         periods_json, equipment_json, last_tool_payload_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        key[0],
+                        key[1],
+                        key[2],
+                        len(state.turns),
+                        last.question,
+                        last.topic,
+                        last.domain,
+                        json.dumps(last.periods, ensure_ascii=False),
+                        json.dumps(last.equipment, ensure_ascii=False),
+                        json.dumps(state.last_tool_payload, ensure_ascii=False)
+                        if state.last_tool_payload is not None
+                        else None,
+                        last.timestamp,
+                    ],
+                )
+        except Exception as exc:
+            logger.warning("No se pudo persistir sesión %s en DuckDB: %s", state.session_id, exc)
+        finally:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    def clear(
+        self,
+        session_id: str,
+        *,
+        user_id: str | None = None,
+        owner_id: str | None = None,
+        site_id: str | None = None,
+    ) -> None:
+        eff_user = normalize_user_id(user_id, owner_id)
+        with self._lock:
+            if site_id is not None:
+                eff_site = normalize_site_id(site_id)
+                self._cache.pop(self._cache_key(eff_user, eff_site, session_id), None)
+            else:
+                for key in [k for k in self._cache if k[0] == eff_user and k[2] == session_id]:
+                    self._cache.pop(key, None)
+            con = self._open_duckdb()
+            if con is None:
+                return
+            try:
+                if site_id is not None:
+                    eff_site = normalize_site_id(site_id)
+                    con.execute(
+                        "DELETE FROM agent_sessions WHERE user_id = ? AND site_id = ? AND session_id = ?",
+                        [eff_user, eff_site, session_id],
+                    )
+                    con.execute(
+                        "DELETE FROM agent_turns WHERE user_id = ? AND site_id = ? AND session_id = ?",
+                        [eff_user, eff_site, session_id],
+                    )
+                else:
+                    con.execute(
+                        "DELETE FROM agent_sessions WHERE user_id = ? AND session_id = ?",
+                        [eff_user, session_id],
+                    )
+                    con.execute(
+                        "DELETE FROM agent_turns WHERE user_id = ? AND session_id = ?",
+                        [eff_user, session_id],
+                    )
+            except Exception as exc:
+                logger.warning("No se pudo limpiar sesión %s en DuckDB: %s", session_id, exc)
+            finally:
+                try:
+                    con.close()
+                except Exception:
                     pass
 
 
@@ -441,12 +793,13 @@ def resolve_session_id(
     *,
     site_id: str,
     owner_id: str | None = None,
+    user_id: str | None = None,
 ) -> str:
     """Garantiza un identificador estable de sesión incluso para clientes legacy sin session_id."""
     if session_id and session_id.strip():
         return session_id.strip()[:96]
-    owner_tag = (owner_id or "default").strip()[:32]
-    site_tag = (site_id or "salaverry").strip()[:40]
+    owner_tag = normalize_user_id(user_id, owner_id)[:32]
+    site_tag = normalize_site_id(site_id)[:40]
     return f"auto:{owner_tag}:{site_tag}"
 
 
@@ -533,6 +886,7 @@ def resolve_followup_context(
 
     primary_month = periods[-1] if periods else (state.active_month or selected_month)
     return ResolvedTurnContext(
+        user_id=state.user_id,
         session_id=state.session_id,
         site_id=state.site_id,
         site_name=state.site_name or state.site_id,
@@ -608,9 +962,10 @@ def build_clarification(
     )
 
 
-def _default_store() -> ConversationMemoryStore:
-    db_path = settings.STORAGE_DIR / "agent-memory.sqlite3"
-    return ConversationMemoryStore(db_path=db_path, ttl_seconds=3600, max_turns=12)
+def _default_store() -> DuckDBConversationMemoryStore:
+    db_path = settings.STORAGE_DIR / "agent-memory.duckdb"
+    return DuckDBConversationMemoryStore(db_path=db_path, ttl_seconds=3600, max_turns=12)
 
 
-memory_store = _default_store()
+duckdb_memory_store = _default_store()
+memory_store = duckdb_memory_store

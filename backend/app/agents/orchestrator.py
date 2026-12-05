@@ -16,11 +16,7 @@ import logging
 import re
 import time
 import unicodedata
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Iterator
-
-import duckdb
 
 from app.agents import model_agent, network_answers
 from app.agents.contracts import resolve_topology_entities
@@ -33,9 +29,12 @@ from app.agents.conversation import (
 from app.agents.memory import (
     ConversationMemoryStore,
     ConversationState,
+    DuckDBConversationMemoryStore,
     PendingClarification,
+    duckdb_memory_store,
     infer_domain_from_topic,
     infer_question_domain,
+    normalize_user_id,
     resolve_session_id,
 )
 from app.agents.tools import TOOL_DECLARATIONS, execute_tool
@@ -62,157 +61,47 @@ _AREAS = (
 )
 
 
-class DuckDBConversationMemoryStore(ConversationMemoryStore):
-    """Extiende `ConversationMemoryStore` (Parte 1) persistiendo sesiones y auditoría en DuckDB."""
-
-    def __init__(
-        self,
-        *,
-        db_path: Path | None = None,
-        ttl_seconds: int = 3600,
-        max_turns: int = 12,
-    ) -> None:
-        super().__init__(db_path=db_path, ttl_seconds=ttl_seconds, max_turns=max_turns)
-
-    def _open_duckdb(self) -> duckdb.DuckDBPyConnection | None:
-        if self._db_path is None:
-            return None
-        try:
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            con = duckdb.connect(str(self._db_path))
-            con.execute(
-                """
-                CREATE TABLE IF NOT EXISTS agent_sessions (
-                    session_id VARCHAR PRIMARY KEY,
-                    site_id VARCHAR NOT NULL,
-                    payload VARCHAR NOT NULL,
-                    updated_at DOUBLE NOT NULL
-                )
-                """
-            )
-            con.execute(
-                """
-                CREATE TABLE IF NOT EXISTS agent_turn_history (
-                    session_id VARCHAR NOT NULL,
-                    site_id VARCHAR NOT NULL,
-                    question VARCHAR NOT NULL,
-                    topic VARCHAR,
-                    domain VARCHAR,
-                    periods_json VARCHAR,
-                    equipment_json VARCHAR,
-                    created_at DOUBLE NOT NULL
-                )
-                """
-            )
-            con.execute("ALTER TABLE agent_turn_history ADD COLUMN IF NOT EXISTS domain VARCHAR")
-            return con
-        except Exception as exc:
-            logger.warning("DuckDB de memoria no disponible; operando con caché RAM: %s", exc)
-            return None
-
-    def _load_locked(self, session_id: str) -> ConversationState | None:
-        now = time.time()
-        self._prune_locked(now)
-        cached = self._cache.get(session_id)
-        if cached is not None:
-            return cached
-        con = self._open_duckdb()
-        if con is None:
-            return None
-        try:
-            row = con.execute(
-                "SELECT payload, updated_at FROM agent_sessions WHERE session_id = ?",
-                [session_id],
-            ).fetchone()
-            if not row:
-                return None
-            if now - float(row[1]) > self._ttl:
-                return None
-            state = ConversationState.model_validate_json(row[0])
-            self._cache[session_id] = state
-            return state
-        except Exception as exc:
-            logger.warning("No se pudo leer sesión %s desde DuckDB: %s", session_id, exc)
-            return None
-        finally:
-            try:
-                con.close()
-            except Exception:
-                pass
-
-    def _save_locked(self, state: ConversationState) -> None:
-        state.updated_at = time.time()
-        if len(state.turns) > self._max_turns:
-            state.turns = state.turns[-self._max_turns :]
-        self._cache[state.session_id] = state
-        con = self._open_duckdb()
-        if con is None:
-            return
-        try:
-            con.execute(
-                """
-                INSERT OR REPLACE INTO agent_sessions (session_id, site_id, payload, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                [state.session_id, state.site_id, state.model_dump_json(), state.updated_at],
-            )
-            if state.turns:
-                last = state.turns[-1]
-                con.execute(
-                    """
-                    INSERT INTO agent_turn_history
-                        (session_id, site_id, question, topic, domain, periods_json, equipment_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [
-                        state.session_id,
-                        state.site_id,
-                        last.question,
-                        last.topic,
-                        last.domain,
-                        json.dumps(last.periods, ensure_ascii=False),
-                        json.dumps(last.equipment, ensure_ascii=False),
-                        last.timestamp,
-                    ],
-                )
-        except Exception as exc:
-            logger.warning("No se pudo persistir sesión %s en DuckDB: %s", state.session_id, exc)
-        finally:
-            try:
-                con.close()
-            except Exception:
-                pass
-
-    def clear(self, session_id: str) -> None:
-        with self._lock:
-            self._cache.pop(session_id, None)
-            con = self._open_duckdb()
-            if con is None:
-                return
-            try:
-                con.execute("DELETE FROM agent_sessions WHERE session_id = ?", [session_id])
-                con.execute("DELETE FROM agent_turn_history WHERE session_id = ?", [session_id])
-            except Exception as exc:
-                logger.warning("No se pudo limpiar sesión %s en DuckDB: %s", session_id, exc)
-            finally:
-                try:
-                    con.close()
-                except Exception:
-                    pass
-
-
-duckdb_memory_store = DuckDBConversationMemoryStore(
-    db_path=settings.STORAGE_DIR / "agent-memory.duckdb",
-    ttl_seconds=3600,
-    max_turns=12,
-)
-
-
-@lru_cache(maxsize=1)
 def _genai_client(api_key: str):
     from google import genai
 
     return genai.Client(api_key=api_key)
+
+
+_PRIVATE_GEMINI_KEYS = frozenset({"site_id", "owner_id", "user_id", "session_id", "site", "client", "supply_id"})
+
+
+def _sanitize_for_gemini(value: Any, dashboard: dict[str, Any] | None = None) -> Any:
+    """Elimina identificadores internos (site_id, user_id, session_id, nombre privado) antes de enviar a Gemini."""
+    secrets: list[str] = []
+    if isinstance(dashboard, dict):
+        for candidate in (
+            dashboard.get("site_id"),
+            (dashboard.get("site") or {}).get("branch"),
+            (dashboard.get("site") or {}).get("client"),
+            (dashboard.get("site") or {}).get("supply_id"),
+        ):
+            text = str(candidate or "").strip()
+            if len(text) >= 3:
+                secrets.append(text)
+
+    def _clean(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {
+                k: _clean(v)
+                for k, v in obj.items()
+                if str(k) not in _PRIVATE_GEMINI_KEYS
+            }
+        if isinstance(obj, list):
+            return [_clean(item) for item in obj]
+        if isinstance(obj, str):
+            out = obj
+            for secret in secrets:
+                if secret in out:
+                    out = out.replace(secret, "Sede activa")
+            return out
+        return obj
+
+    return _clean(value)
 
 
 def _intent(question: str, state: ConversationState | None = None) -> tuple[str, dict[str, Any]]:
@@ -299,6 +188,8 @@ def _deterministic(name: str, result: dict[str, Any]) -> str:
         )
 
     if name in {"compare_periods", "explain_period_variation"}:
+        if result.get("data_available") is False or result.get("data_origin") == "insufficient_data":
+            return str(result.get("missing_data_notice") or result.get("primary_cause") or "Faltan datos reales suficientes.")
         lines = [
             f"Comparativa {result['base_label']} vs {result['target_label']}: "
             f"variación de factura S/ {result['delta_bill_pen']:+,.2f} ({result['delta_bill_pct']:+.1f}%) y "
@@ -311,6 +202,8 @@ def _deterministic(name: str, result: dict[str, Any]) -> str:
         return "\n".join(line for line in lines if line)
 
     if name == "forecast_month":
+        if result.get("data_available") is False or result.get("data_origin") == "insufficient_data":
+            return str(result.get("missing_data_notice") or "Faltan datos reales suficientes para proyectar ese período.")
         text = (
             f"Proyección para {result['target_label']} (corte {result['cutoff_label']}): "
             f"{result['projected_kwh']:,.0f} kWh y S/ {result['projected_bill_pen']:,.2f}."
@@ -396,22 +289,24 @@ def _gemini(
     memory_context: dict[str, Any] | None = None,
     load_month=None,
     owner_id: str | None = None,
+    api_key: str | None = None,
 ):
-    client = _genai_client(settings.GEMINI_API_KEY)
+    effective_key = (api_key or settings.GEMINI_API_KEY or "").strip()
+    client = _genai_client(effective_key)
     common = {
         "model": settings.GEMINI_MODEL,
         "system_instruction": SYSTEM_PROMPT,
         "tools": TOOL_DECLARATIONS,
         "generation_config": {"max_output_tokens": 450},
     }
-    # La entrada libre se clasifica localmente. Solo salen categorías, memoria resumida y datos agregados.
+    # La entrada libre se clasifica localmente. Solo salen categorías, memoria resumida y datos agregados sin IDs internos.
     prompt = json.dumps(
         {
             "consulta": tool,
             "parametros": args,
-            "sede": (dashboard.get("site") or {}).get("branch") or "Sede activa",
-            "memoria": memory_context or {},
-            "resumen": aggregate,
+            "sede": "Sede activa",
+            "memoria": _sanitize_for_gemini(memory_context or {}, dashboard),
+            "resumen": _sanitize_for_gemini(aggregate, dashboard),
         },
         ensure_ascii=False,
     )
@@ -436,7 +331,7 @@ def _gemini(
                     "type": "function_result",
                     "call_id": call.id,
                     "name": call.name,
-                    "result": json.dumps(result, ensure_ascii=False),
+                    "result": json.dumps(_sanitize_for_gemini(result, dashboard), ensure_ascii=False),
                 }
             )
         if stream and round_num == 1:
@@ -469,7 +364,11 @@ def _persist_turn(
     reply: dict[str, Any] | None,
     fallback_topic: str | None = None,
     fallback_text: str = "",
+    user_id: str | None = None,
+    owner_id: str | None = None,
+    last_tool_payload: dict[str, Any] | None = None,
 ) -> ConversationState:
+    eff_user = normalize_user_id(user_id or state.user_id, owner_id)
     site_id = str(dashboard.get("site_id") or state.site_id or "salaverry")
     site_name = str((dashboard.get("site") or {}).get("branch") or state.site_name or site_id)
     matched_nodes = resolve_topology_entities(question, dashboard=dashboard)
@@ -482,6 +381,12 @@ def _persist_turn(
         periods = list(reply.get("periods") or ([reply["period"]] if reply.get("period") else []))
         equipment = list(reply.get("equipment") or [n.id for n in matched_nodes])
         boards = list(reply.get("boards") or [n.tablero for n in matched_nodes if n.tablero])
+        payload_to_save = (
+            last_tool_payload
+            if last_tool_payload is not None
+            else reply.get("tool_payload")
+            or ({"peak_demand": reply["peak_demand"]} if reply.get("peak_demand") is not None else None)
+        )
         return duckdb_memory_store.record_turn(
             state.session_id,
             site_id=site_id,
@@ -498,6 +403,8 @@ def _persist_turn(
             summary=str(reply.get("text") or fallback_text)[:280],
             pending_clarification=pending,
             clear_clarification=(pending is None),
+            user_id=eff_user,
+            last_tool_payload=payload_to_save,
         )
 
     explicit_months = extract_explicit_months(
@@ -516,6 +423,8 @@ def _persist_turn(
         boards=[n.tablero for n in matched_nodes if n.tablero] or None,
         summary=fallback_text[:280],
         clear_clarification=True,
+        user_id=eff_user,
+        last_tool_payload=last_tool_payload,
     )
 
 
@@ -530,6 +439,8 @@ def _responses(
     load_month=None,
     session_id: str | None = None,
     owner_id: str | None = None,
+    user_id: str | None = None,
+    api_key: str | None = None,
 ) -> Iterator[dict]:
     start = time.perf_counter()
     model = "zeia-verified-engine"
@@ -537,9 +448,10 @@ def _responses(
     traces: list[dict] = []
     metadata: dict[str, Any] = {}
 
+    eff_user_id = normalize_user_id(user_id, owner_id)
     site_id = str(dashboard.get("site_id") or "salaverry")
     site_name = str((dashboard.get("site") or {}).get("branch") or site_id)
-    resolved_sid = resolve_session_id(session_id, site_id=site_id, owner_id=owner_id)
+    resolved_sid = resolve_session_id(session_id, site_id=site_id, user_id=eff_user_id)
     state = duckdb_memory_store.get_or_create(
         resolved_sid,
         site_id=site_id,
@@ -548,7 +460,7 @@ def _responses(
         previous_topic=previous_topic,
         previous_month=previous_month,
         previous_targets=previous_targets,
-        owner_id=owner_id,
+        user_id=eff_user_id,
     )
 
     eff_prev_topic = state.last_topic or previous_topic
@@ -588,11 +500,14 @@ def _responses(
             owner_id=owner_id,
         )
     )
-    plan = (
-        None
-        if guarded or network_first or contextual_reply is not None
-        else model_agent.decide(question, dashboard, eff_prev_topic, eff_prev_month, eff_prev_targets)
-    )
+    if guarded or network_first or contextual_reply is not None:
+        plan = None
+    elif api_key:
+        plan = model_agent.decide(
+            question, dashboard, eff_prev_topic, eff_prev_month, eff_prev_targets, api_key=api_key
+        )
+    else:
+        plan = model_agent.decide(question, dashboard, eff_prev_topic, eff_prev_month, eff_prev_targets)
 
     updated_state = state
 
@@ -633,12 +548,23 @@ def _responses(
                 facts = network_answers.facts(
                     data, [reply["period"]] if reply.get("period") else [], dashboard["selected_month"]
                 )
-                written = model_agent.narrate_network(question, facts, reply["text"]) if facts else None
+                if facts:
+                    written = (
+                        model_agent.narrate_network(question, facts, reply["text"], api_key=api_key)
+                        if api_key
+                        else model_agent.narrate_network(question, facts, reply["text"])
+                    )
+                else:
+                    written = None
                 if written:
                     reply = {**reply, "text": written[0]}
                     mode, model = "gemini_grounded", written[1]
 
         metadata = {key: reply.get(key) for key in ("topic", "period", "guide", "options")}
+        if reply.get("peak_demand") is not None:
+            metadata["peak_demand"] = reply["peak_demand"]
+        if reply.get("data_origin"):
+            metadata["data_origin"] = reply["data_origin"]
         if reply.get("source"):
             trace = {
                 "agent": "Analista de energía",
@@ -657,13 +583,25 @@ def _responses(
             traces.append(trace)
             yield {"type": "trace", "step": trace}
         yield {"type": "delta", "text": reply["text"]}
-        updated_state = _persist_turn(state, question=question, dashboard=dashboard, reply=reply)
+        updated_state = _persist_turn(
+            state,
+            question=question,
+            dashboard=dashboard,
+            reply=reply,
+            user_id=eff_user_id,
+        )
 
     elif scope == "all_invoices":
         msg = "Para todos los recibos puedo comparar el total facturado, el cargo por reactiva o el consumo medido por equipo."
         yield {"type": "delta", "text": msg}
         updated_state = _persist_turn(
-            state, question=question, dashboard=dashboard, reply=None, fallback_topic="help", fallback_text=msg
+            state,
+            question=question,
+            dashboard=dashboard,
+            reply=None,
+            fallback_topic="help",
+            fallback_text=msg,
+            user_id=eff_user_id,
         )
 
     elif not re.search(
@@ -674,7 +612,13 @@ def _responses(
         msg = "Puedo ayudarte a comparar meses, explicar por qué varió el recibo, ubicar qué equipo lo causa, revisar el plano unifilar o proyectar el próximo mes."
         yield {"type": "delta", "text": msg}
         updated_state = _persist_turn(
-            state, question=question, dashboard=dashboard, reply=None, fallback_topic="help", fallback_text=msg
+            state,
+            question=question,
+            dashboard=dashboard,
+            reply=None,
+            fallback_topic="help",
+            fallback_text=msg,
+            user_id=eff_user_id,
         )
 
     else:
@@ -682,9 +626,12 @@ def _responses(
         result, local_trace = execute_tool(
             tool, args, dashboard, load_month=load_month, owner_id=owner_id
         )
+        if result.get("pico_hora_punta_18_23") is not None:
+            metadata["peak_demand"] = result["pico_hora_punta_18_23"]
+        effective_api_key = (api_key or settings.GEMINI_API_KEY or "").strip()
         emitted = False
         collected_chunks: list[str] = []
-        if settings.GEMINI_API_KEY and not settings.GEMINI_DYNAMIC_AGENT:
+        if effective_api_key and not settings.GEMINI_DYNAMIC_AGENT:
             try:
                 answer, events, model_traces = _gemini(
                     dashboard,
@@ -692,9 +639,10 @@ def _responses(
                     args,
                     result,
                     stream,
-                    memory_context=state.to_prompt_context(),
+                    memory_context=state.to_llm_context(),
                     load_month=load_month,
                     owner_id=owner_id,
+                    api_key=effective_api_key,
                 )
                 if answer.strip() or events is not None:
                     traces = model_traces or [local_trace]
@@ -729,6 +677,8 @@ def _responses(
             reply=None,
             fallback_topic=tool,
             fallback_text="".join(collected_chunks),
+            user_id=eff_user_id,
+            last_tool_payload=result,
         )
 
     yield {
@@ -737,6 +687,7 @@ def _responses(
         "model": model,
         "month": dashboard["selected_month"],
         "site_id": site_id,
+        "user_id": updated_state.user_id,
         "session_id": updated_state.session_id,
         "memory": updated_state.to_prompt_context(),
         "tool_trace": traces,
@@ -756,6 +707,8 @@ def chat_executive(
     *,
     session_id: str | None = None,
     owner_id: str | None = None,
+    user_id: str | None = None,
+    api_key: str | None = None,
 ) -> dict:
     answer: list[str] = []
     last_event: dict[str, Any] = {}
@@ -770,6 +723,8 @@ def chat_executive(
         load_month,
         session_id=session_id,
         owner_id=owner_id,
+        user_id=user_id,
+        api_key=api_key,
     ):
         last_event = event
         if event["type"] == "delta":
@@ -788,6 +743,8 @@ def stream_chat_executive(
     *,
     session_id: str | None = None,
     owner_id: str | None = None,
+    user_id: str | None = None,
+    api_key: str | None = None,
 ) -> Iterator[str]:
     for event in _responses(
         question,
@@ -800,5 +757,7 @@ def stream_chat_executive(
         load_month,
         session_id=session_id,
         owner_id=owner_id,
+        user_id=user_id,
+        api_key=api_key,
     ):
         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
