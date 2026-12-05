@@ -15,6 +15,7 @@ from typing import Any
 
 from app.agents.contracts import (
     get_anomaly_report,
+    get_measurement_contract,
     get_month_forecast,
     get_period_comparison,
     get_plan_index_contract,
@@ -182,6 +183,17 @@ def _normalize_equipment_query(text: str) -> str:
         if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", cleaned):
             return canonical
     return text.strip()
+
+
+def _attach_measurement_contract(result: dict[str, Any], dashboard: dict[str, Any]) -> None:
+    mc = get_measurement_contract(dashboard)
+    if mc is None:
+        return
+    result["contrato_medicion"] = mc.model_dump()
+    if mc.warnings:
+        result["advertencias_medicion"] = list(mc.warnings)
+        if isinstance(result.get("pending_confirmation"), list):
+            result["pending_confirmation"] = list(dict.fromkeys([*result["pending_confirmation"], *mc.warnings]))
 
 
 def execute_tool(
@@ -370,9 +382,12 @@ def execute_tool(
         )
         result = comparison.model_dump()
         source = comparison.source
-        status_label = (
-            "MOCK CONTRATO" if comparison.data_origin == "mock_contract" else "VERIFICADO · MOTOR ANALÍTICO"
-        )
+        if not comparison.data_available:
+            status_label = "DATOS INSUFICIENTES · SIN FALLBACK SIMULADO"
+        else:
+            status_label = (
+                "MOCK CONTRATO" if comparison.data_origin == "mock_contract" else "VERIFICADO · MOTOR ANALÍTICO"
+            )
 
     elif name == "get_equipment_variation":
         base_ym, target_ym = _resolve_pair(args, dashboard)
@@ -408,15 +423,20 @@ def execute_tool(
             "unmetered_pct": comparison.target.unmetered_pct,
             "equipment_deltas": [d.model_dump() for d in deltas],
             "pending_confirmation": list(comparison.pending_confirmation),
+            "data_available": comparison.data_available,
+            "missing_data_notice": comparison.missing_data_notice,
             "data_origin": comparison.data_origin,
         }
         source = comparison.source
-        status_label = (
-            "MOCK CONTRATO" if comparison.data_origin == "mock_contract" else "VERIFICADO · TELEMETRÍA POR EQUIPO"
-        )
+        if not comparison.data_available:
+            status_label = "DATOS INSUFICIENTES · SIN FALLBACK SIMULADO"
+        else:
+            status_label = (
+                "MOCK CONTRATO" if comparison.data_origin == "mock_contract" else "VERIFICADO · TELEMETRÍA POR EQUIPO"
+            )
 
     elif name == "detect_anomalies":
-        ym = str(args.get("ym") or dashboard.get("selected_month") or "2026-06")
+        ym = str(args.get("ym") or dashboard.get("selected_month") or "")
         raw_equipment = str(args.get("equipment") or "").strip() or None
         equipment = _normalize_equipment_query(raw_equipment) if raw_equipment else None
         area = args.get("area") if args.get("area") in AREA_LABELS else None
@@ -425,10 +445,13 @@ def execute_tool(
             if matched:
                 equipment = matched[0].id
         safe_args = {k: v for k, v in (("ym", ym), ("equipment", equipment), ("area", area)) if v}
-        report = get_anomaly_report(ym, dashboard, equipment=equipment, area_id=area, owner_id=owner_id)
+        report = get_anomaly_report(ym or None, dashboard, equipment=equipment, area_id=area, owner_id=owner_id)
         result = report.model_dump()
         source = report.source
-        status_label = "MOCK CONTRATO" if report.data_origin == "mock_contract" else "AUDITORÍA DE ANOMALÍAS"
+        if not report.data_available:
+            status_label = "DATOS INSUFICIENTES · SIN FALLBACK SIMULADO"
+        else:
+            status_label = "MOCK CONTRATO" if report.data_origin == "mock_contract" else "AUDITORÍA DE ANOMALÍAS"
 
     elif name == "forecast_month":
         target_ym = str(args.get("target_ym") or "2026-09")
@@ -437,11 +460,14 @@ def execute_tool(
         forecast = get_month_forecast(target_ym, dashboard, cutoff_ym=cutoff_ym, owner_id=owner_id)
         result = forecast.model_dump()
         source = forecast.source
-        status_label = (
-            "PROYECCIÓN · CONTRASTE CON OBSERVADO"
-            if forecast.observed_contrast.available
-            else "PROYECCIÓN · POR CONFIRMAR"
-        )
+        if not forecast.data_available:
+            status_label = "DATOS INSUFICIENTES · SIN FALLBACK SIMULADO"
+        else:
+            status_label = (
+                "PROYECCIÓN · CONTRASTE CON OBSERVADO"
+                if forecast.observed_contrast.available
+                else "PROYECCIÓN · POR CONFIRMAR"
+            )
 
     elif name == "lookup_topology_entity":
         raw_query = str(args.get("query") or "").strip()
@@ -478,6 +504,7 @@ def execute_tool(
     else:
         raise ValueError("Herramienta desconocida.")
 
+    _attach_measurement_contract(result, dashboard)
     result.setdefault("periodo", dashboard.get("selected_month"))
     result["estado"] = status_label
     result["mock_mode"] = use_mock_analytics()

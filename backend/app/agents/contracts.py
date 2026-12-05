@@ -30,7 +30,7 @@ AreaId = Literal["climatizacion", "iluminacion", "ventilacion", "servicios", "no
 DriverCategory = Literal[
     "tariff", "consumption", "demand", "reactive", "operation", "exchange_rate", "other"
 ]
-DataOrigin = Literal["real_analytics", "derived_dashboard", "mock_contract"]
+DataOrigin = Literal["real_analytics", "derived_dashboard", "mock_contract", "insufficient_data"]
 
 _SHORT_MONTHS = (
     "Ene", "Feb", "Mar", "Abr", "May", "Jun",
@@ -461,6 +461,8 @@ class PeriodComparisonContract(BaseModel):
     equipment_deltas: list[EquipmentDelta] = Field(default_factory=list)
     confirmed_findings: list[str] = Field(default_factory=list)
     pending_confirmation: list[str] = Field(default_factory=list)
+    data_available: bool = True
+    missing_data_notice: str = ""
     data_origin: DataOrigin = "real_analytics"
     source: str = "Comparativa de recibos y telemetría"
 
@@ -497,6 +499,9 @@ class AnomalyReportContract(BaseModel):
     anomalies: list[AnomalyRecordContract] = Field(default_factory=list)
     confirmed_summary: str = ""
     pending_confirmation: list[str] = Field(default_factory=list)
+    peak_demand_hp: dict[str, Any] | None = None
+    data_available: bool = True
+    missing_data_notice: str = ""
     data_origin: DataOrigin = "real_analytics"
     source: str = "Auditoría de anomalías energéticas"
 
@@ -534,8 +539,123 @@ class MonthForecastContract(BaseModel):
     risk_drivers: list[str] = Field(default_factory=list)
     observed_contrast: ForecastObservedContrast = Field(default_factory=ForecastObservedContrast)
     pending_confirmation: list[str] = Field(default_factory=list)
+    data_available: bool = True
+    missing_data_notice: str = ""
     data_origin: DataOrigin = "real_analytics"
     source: str = "Proyección mensual de demanda y facturación"
+
+
+class MeasurementContractSummary(BaseModel):
+    present: bool = False
+    measured_points: list[str] = Field(default_factory=list)
+    missing_points: list[str] = Field(default_factory=list)
+    covered_pct: float | None = None
+    unmetered_pct: float | None = None
+    unmetered_kwh: float | None = None
+    has_gaps: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+def _point_label(item: Any) -> str:
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        return str(
+            item.get("name")
+            or item.get("nombre")
+            or item.get("friendly_name")
+            or item.get("punto")
+            or item.get("point")
+            or item.get("codigo")
+            or item.get("code")
+            or item.get("id")
+            or ""
+        ).strip()
+    return str(item or "").strip()
+
+
+def _first_float(raw: dict[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        val = raw.get(key)
+        if isinstance(val, (int, float)):
+            return float(val)
+    return None
+
+
+def get_measurement_contract(dashboard: dict[str, Any] | None) -> MeasurementContractSummary | None:
+    """Lee `dashboard['agent_data']['contrato_medicion']` y genera avisos si faltan puntos o hay energía sin medir."""
+    if not isinstance(dashboard, dict):
+        return None
+    raw = (dashboard.get("agent_data") or {}).get("contrato_medicion")
+    if not isinstance(raw, dict) or not raw:
+        return None
+
+    measured_raw = (
+        raw.get("puntos_medidos")
+        or raw.get("measured_points")
+        or raw.get("puntos")
+        or raw.get("meters")
+        or []
+    )
+    missing_raw = (
+        raw.get("puntos_faltantes")
+        or raw.get("missing_points")
+        or raw.get("sin_medicion")
+        or raw.get("unmetered_points")
+        or raw.get("faltantes")
+        or []
+    )
+    measured = [lbl for lbl in (_point_label(x) for x in measured_raw) if lbl]
+    missing = [lbl for lbl in (_point_label(x) for x in missing_raw) if lbl]
+
+    covered_pct = _first_float(raw, "cobertura_pct", "covered_pct", "coverage_pct")
+    unmetered_pct = _first_float(raw, "energia_sin_medir_pct", "unmetered_pct", "sin_medir_pct", "unmetered_share_pct")
+    unmetered_kwh = _first_float(raw, "energia_sin_medir_kwh", "unmetered_kwh", "sin_medir_kwh")
+    if unmetered_pct is None and covered_pct is not None:
+        unmetered_pct = round(max(0.0, 100.0 - covered_pct), 1)
+    if covered_pct is None and unmetered_pct is not None:
+        covered_pct = round(max(0.0, 100.0 - unmetered_pct), 1)
+
+    warnings: list[str] = []
+    for key in ("advertencias", "warnings", "notas", "observaciones"):
+        val = raw.get(key)
+        if isinstance(val, list):
+            warnings.extend(str(w).strip() for w in val if str(w).strip())
+        elif isinstance(val, str) and val.strip():
+            warnings.append(val.strip())
+
+    if missing:
+        warnings.append(
+            f"Faltan puntos medidos en el contrato de medición ({len(missing)}): {', '.join(missing[:6])}."
+        )
+    if (unmetered_pct is not None and unmetered_pct > 0) or (unmetered_kwh is not None and unmetered_kwh > 0):
+        parts = []
+        if unmetered_kwh is not None and unmetered_kwh > 0:
+            parts.append(f"{unmetered_kwh:,.1f} kWh")
+        if unmetered_pct is not None and unmetered_pct > 0:
+            parts.append(f"{unmetered_pct:.1f}%")
+        warnings.append(
+            f"Existe energía sin medir respecto al medidor principal ({' / '.join(parts)})."
+        )
+
+    dedup_warnings = list(dict.fromkeys(warnings))
+    has_gaps = bool(
+        missing
+        or (unmetered_pct is not None and unmetered_pct > 0)
+        or (unmetered_kwh is not None and unmetered_kwh > 0)
+        or raw.get("has_gaps")
+        or raw.get("incompleto")
+    )
+    return MeasurementContractSummary(
+        present=True,
+        measured_points=measured,
+        missing_points=missing,
+        covered_pct=covered_pct,
+        unmetered_pct=unmetered_pct,
+        unmetered_kwh=unmetered_kwh,
+        has_gaps=has_gaps,
+        warnings=dedup_warnings,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -723,8 +843,8 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
             )
             existing_ids.add(cid)
 
-        # Completar nodos estándar de Salaverry si faltan (ej. chiller_1 cuando solo hay subset en pareto_circuits)
-        if site_id in (None, "", "salaverry"):
+        # Completar nodos estándar de Salaverry solo en modo mock o cuando site_id es explícitamente salaverry
+        if site_id == "salaverry" or (use_mock_analytics() and site_id in (None, "")):
             for item in _FALLBACK_SALAVERRY_NODES:
                 cid = str(item["id"])
                 if cid not in existing_ids:
@@ -810,11 +930,31 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
         if meters_raw
         else _build_default_meters(nodes, site_meta)
     )
+    mc = get_measurement_contract(dashboard)
     unmetered_raw = raw.get("unmetered_loads")
-    unmetered_loads = (
-        [UnmeteredLoadContract.model_validate(u) for u in unmetered_raw]
-        if unmetered_raw
-        else [
+    if unmetered_raw:
+        unmetered_loads = [UnmeteredLoadContract.model_validate(u) for u in unmetered_raw]
+    elif mc is not None:
+        unmetered_loads = [
+            UnmeteredLoadContract(
+                name=f"Punto sin medición: {pt}",
+                estimated_share_pct=0.0,
+                mapping_status="unmetered",
+                verification_note="Reportado como punto faltante en contrato_medicion.",
+            )
+            for pt in mc.missing_points
+        ]
+        if mc.unmetered_pct and mc.unmetered_pct > 0:
+            unmetered_loads.append(
+                UnmeteredLoadContract(
+                    name="Energía sin medir respecto al medidor principal",
+                    estimated_share_pct=round(mc.unmetered_pct, 1),
+                    mapping_status="unmetered",
+                    verification_note="; ".join(mc.warnings) if mc.warnings else "Diferencia según contrato_medicion.",
+                )
+            )
+    elif use_mock_analytics() or site_id == "salaverry":
+        unmetered_loads = [
             UnmeteredLoadContract(
                 name="Cargas auxiliares sin submedidor (ascensores y pérdidas TR-1/TR-2)",
                 estimated_share_pct=16.2,
@@ -822,25 +962,34 @@ def get_topology_contract(dashboard: dict[str, Any] | None = None) -> TopologyMa
                 verification_note=str(site_meta.get("unmetered_share_note") or "Diferencia frente al medidor principal."),
             )
         ]
-    )
+    else:
+        unmetered_loads = []
+
     val_raw = raw.get("validation_summary")
     if val_raw:
         validation_summary = TopologyValidationSummary.model_validate(val_raw)
     else:
+        default_unmetered = (
+            round(mc.unmetered_pct, 1)
+            if mc is not None and mc.unmetered_pct is not None
+            else (16.2 if (use_mock_analytics() or site_id == "salaverry") else 0.0)
+        )
         validation_summary = TopologyValidationSummary(
             confirmed_count=sum(1 for n in nodes if n.mapping_status == "confirmed"),
             doubtful_count=sum(1 for n in nodes if n.mapping_status == "doubtful"),
             unconfirmed_count=sum(1 for n in nodes if n.mapping_status == "unconfirmed"),
-            unmetered_share_pct=16.2,
+            unmetered_share_pct=default_unmetered,
         )
 
     origin: DataOrigin = (
         "real_analytics"
-        if (raw.get("meters") or raw.get("validation_summary") or plan_index is not None)
+        if (raw.get("meters") or raw.get("validation_summary") or plan_index is not None or mc is not None)
         else "derived_dashboard"
     )
-    if use_mock_analytics() and not has_file_nodes and plan_index is None:
+    if use_mock_analytics() and not has_file_nodes and plan_index is None and mc is None:
         origin = "mock_contract"
+    elif not use_mock_analytics() and not nodes and not meters_raw and plan_index is None and mc is None:
+        origin = "insufficient_data"
 
     return TopologyMapContract(
         site=site_meta,
@@ -1659,12 +1808,18 @@ def _derive_comparison_from_dashboard(
     pending = [
         "Confirmar cambios operativos en tienda (horarios extendidos, campañas o mantenimiento nocturno)."
     ]
+    mc = get_measurement_contract(dashboard)
+    if mc is not None and mc.unmetered_pct is not None and target.unmetered_pct == 0:
+        target.unmetered_pct = round(mc.unmetered_pct, 1)
     if target.unmetered_pct > 0:
         pending.append(
             f"El {target.unmetered_pct:.1f}% de la energía del recibo no tiene submedición dedicada por equipo."
         )
+    if mc is not None and mc.warnings:
+        pending.extend(mc.warnings)
     if not equipment_deltas:
         pending.append("Falta telemetría comparable por circuito entre ambos periodos para desagregar el 100% por equipo.")
+    pending = list(dict.fromkeys(pending))
 
     primary = (
         f"Entre {base.label} y {target.label} la factura varió en S/ {delta_bill:+,.2f} ({delta_bill_pct:+.1f}%), "
@@ -1710,7 +1865,45 @@ def _derive_anomalies_from_dashboard(
     equipment: str | None = None,
     area_id: str | None = None,
 ) -> AnomalyReportContract:
-    site_id = str(dashboard.get("site_id") or "salaverry")
+    site_id = str(dashboard.get("site_id") or "")
+    site_label = str((dashboard.get("site") or {}).get("branch") or "la sede activa")
+    agent_data = dashboard.get("agent_data") or {}
+    history = agent_data.get("history") or {}
+    forensic_yms = {str(r.get("ym")) for r in (dashboard.get("monthly_forensic") or []) if r.get("ym")}
+    invoice_yms = {str(inv.get("ym")) for inv in (agent_data.get("invoices") or []) if inv.get("ym")}
+    selected_month = dashboard.get("selected_month")
+    peak_hp = dashboard.get("peak_demand_hp") or {}
+    closed_doors = dashboard.get("closed_doors_analysis") or {}
+    has_selected_data = ym == selected_month and bool(
+        dashboard.get("anomalies")
+        or dashboard.get("circuit_anomalies_30pct")
+        or float(peak_hp.get("peak_kw") or 0) > 0
+        or float(closed_doors.get("night_kwh") or 0) > 0
+        or dashboard.get("pareto_circuits")
+        or ym in forensic_yms
+        or ym in invoice_yms
+    )
+    has_period_data = has_selected_data or ym in history or ym in forensic_yms or ym in invoice_yms
+
+    if not has_period_data:
+        notice = (
+            f"Faltan datos reales suficientes para auditar anomalías en {_month_label(ym)} "
+            f"para {site_label}."
+        )
+        return AnomalyReportContract(
+            site_id=site_id,
+            ym=ym,
+            total_count=0,
+            anomalies=[],
+            confirmed_summary=notice,
+            pending_confirmation=[notice],
+            peak_demand_hp=None,
+            data_available=False,
+            missing_data_notice=notice,
+            data_origin="insufficient_data",
+            source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
+        )
+
     topo = get_topology_contract(dashboard)
     topo_by_id = {n.id: n for n in topo.nodes}
     records: list[AnomalyRecordContract] = []
@@ -1786,8 +1979,56 @@ def _derive_anomalies_from_dashboard(
             )
         )
 
+    peak_kw = float(peak_hp.get("peak_kw") or 0.0)
+    if (
+        ym == selected_month
+        and peak_kw > 0
+        and not any(r.category == "PICO_HORA_PUNTA" for r in records)
+    ):
+        devs = peak_hp.get("devices") or []
+        top_dev = devs[0] if devs else {}
+        top_cid = str(top_dev.get("circuit_id") or "")
+        top_area = str(top_dev.get("area_id") or "climatizacion")
+        if top_area not in ("climatizacion", "iluminacion", "ventilacion", "servicios", "no_medido"):
+            top_area = "climatizacion"
+        if (not equipment or equipment == top_cid or any(d.get("circuit_id") == equipment for d in devs)) and (
+            not area_id or area_id == top_area or any(d.get("area_id") == area_id for d in devs)
+        ):
+            top_names = ", ".join(f"{d['friendly_name']} ({float(d['kw']):,.1f} kW)" for d in devs[:3])
+            records.append(
+                AnomalyRecordContract(
+                    anomaly_id=f"PICO_HP_{ym.replace('-', '')}",
+                    ym=ym,
+                    occurred_at=str(peak_hp.get("peak_timestamp") or ym),
+                    time_window=str(peak_hp.get("window") or "18:00 a 23:00"),
+                    category="PICO_HORA_PUNTA",
+                    severity="CRITICA",
+                    circuit_id=top_cid,
+                    dwg_code=", ".join(str(d.get("circuit_code") or "") for d in devs[:3]),
+                    friendly_name=top_names or "Pico simultáneo en Hora Punta",
+                    tablero="Hora Punta (18:00 a 23:00)",
+                    area_id=top_area,
+                    metric_value=round(peak_kw, 2),
+                    metric_unit="kW",
+                    est_impact_pen=round(float(peak_hp.get("recoverable_peak_pen") or 0.0), 2),
+                    wasted_kwh=round(float(peak_hp.get("recoverable_peak_kw") or 0.0), 1),
+                    title=f"Pico simultáneo en Hora Punta: {peak_kw:,.1f} kW",
+                    explanation=(
+                        str(peak_hp.get("impact_explanation") or "")
+                        or f"Pico máximo en Hora Punta (18:00–23:00) de {peak_kw:,.1f} kW."
+                    ),
+                    recommended_action="Escalonar el arranque de los equipos de mayor carga entre 18:00 y 23:00.",
+                    mapping_status="confirmed",
+                    pending_confirmation="Validar escalonamiento de cargas durante Hora Punta.",
+                )
+            )
+
     records.sort(key=lambda r: -r.est_impact_pen)
     total_pen = sum(r.est_impact_pen for r in records)
+    pending = ["Confirmar eventos operativos en tienda y mediciones sin sensor dedicado."]
+    mc = get_measurement_contract(dashboard)
+    if mc is not None and mc.warnings:
+        pending.extend(mc.warnings)
     return AnomalyReportContract(
         site_id=site_id,
         ym=ym,
@@ -1798,7 +2039,9 @@ def _derive_anomalies_from_dashboard(
             if records
             else f"No se registran anomalías activas en {_month_label(ym)} para el filtro consultado."
         ),
-        pending_confirmation=["Confirmar eventos operativos en tienda y mediciones sin sensor dedicado."],
+        pending_confirmation=list(dict.fromkeys(pending)),
+        peak_demand_hp=dict(peak_hp) if (ym == selected_month and peak_kw > 0) else None,
+        data_available=True,
         data_origin="derived_dashboard",
         source="Auditoría de anomalías del dashboard activo",
     )
@@ -1809,10 +2052,30 @@ def _derive_forecast_from_dashboard(
     cutoff_ym: str,
     dashboard: dict[str, Any],
 ) -> MonthForecastContract | None:
+    tc = float(dashboard.get("exchange_rate") or 3.75)
     forensic = list(dashboard.get("monthly_forensic") or [])
     prior = [row for row in forensic if str(row.get("ym") or "") <= cutoff_ym and float(row.get("medidor_kwh") or 0) > 0]
     if not prior:
+        agent_data = dashboard.get("agent_data") or {}
+        for inv in agent_data.get("invoices") or []:
+            ym = str(inv.get("ym") or "")
+            if not ym or ym > cutoff_ym:
+                continue
+            kwh = float(inv.get("medidor_kwh") or 0.0)
+            bill = round(float(inv.get("total_pen") or 0.0) + float(inv.get("total_usd") or 0.0) * tc, 2)
+            if kwh > 0 or bill > 0:
+                prior.append(
+                    {
+                        "ym": ym,
+                        "medidor_kwh": kwh,
+                        "total_bill_pen": bill,
+                        "demanda_coincidente_kw": float(inv.get("demanda_coincidente_kw") or 0.0),
+                        "desperdicio_total_pen": 0.0,
+                    }
+                )
+    if not prior or not any(float(r.get("medidor_kwh") or 0) > 0 for r in prior):
         return None
+    prior = [r for r in prior if float(r.get("medidor_kwh") or 0) > 0]
     prior.sort(key=lambda r: r["ym"])
     recent = prior[-3:]
     avg_kwh = sum(float(r["medidor_kwh"]) for r in recent) / len(recent)
@@ -1867,8 +2130,15 @@ def _derive_forecast_from_dashboard(
             explanation=f"Aún no existe cierre facturado de {_month_label(target_ym)} para contrastar la proyección.",
         )
 
+    pending = [
+        f"Confirmar tarifa efectiva y factor de potencia real al cierre de {_month_label(target_ym)}."
+    ]
+    mc = get_measurement_contract(dashboard)
+    if mc is not None and mc.warnings:
+        pending.extend(mc.warnings)
+
     return MonthForecastContract(
-        site_id=str(dashboard.get("site_id") or "salaverry"),
+        site_id=str(dashboard.get("site_id") or ""),
         target_ym=target_ym,
         target_label=_month_label(target_ym),
         cutoff_ym=cutoff_ym,
@@ -1892,11 +2162,88 @@ def _derive_forecast_from_dashboard(
             "Consumo residual nocturno (23:00–07:00) en iluminación comercial.",
         ],
         observed_contrast=contrast,
-        pending_confirmation=[
-            f"Confirmar tarifa efectiva y factor de potencia real al cierre de {_month_label(target_ym)}."
-        ],
+        pending_confirmation=list(dict.fromkeys(pending)),
+        data_available=True,
         data_origin="derived_dashboard",
         source=f"Proyección derivada del histórico hasta {_month_label(cutoff_ym)}",
+    )
+
+
+def _insufficient_comparison_contract(
+    base_ym: str,
+    target_ym: str,
+    site_id: str,
+    tc: float,
+    *,
+    site_name: str = "",
+) -> PeriodComparisonContract:
+    label = site_name or "la sede activa"
+    notice = (
+        f"Faltan datos reales suficientes en {label} para comparar "
+        f"{_month_label(base_ym)} y {_month_label(target_ym)} (no hay recibos ni telemetría completa para ambos períodos)."
+    )
+    return PeriodComparisonContract(
+        site_id=site_id,
+        base_ym=base_ym,
+        target_ym=target_ym,
+        base_label=_month_label(base_ym),
+        target_label=_month_label(target_ym),
+        exchange_rate=tc,
+        base=PeriodSnapshot(ym=base_ym, label=_month_label(base_ym), has_invoice=False, has_telemetry=False),
+        target=PeriodSnapshot(ym=target_ym, label=_month_label(target_ym), has_invoice=False, has_telemetry=False),
+        primary_cause=notice,
+        drivers=[],
+        equipment_deltas=[],
+        confirmed_findings=[],
+        pending_confirmation=[notice],
+        data_available=False,
+        missing_data_notice=notice,
+        data_origin="insufficient_data",
+        source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
+    )
+
+
+def _insufficient_forecast_contract(
+    target_ym: str,
+    cutoff_ym: str,
+    site_id: str,
+    *,
+    site_name: str = "",
+) -> MonthForecastContract:
+    label = site_name or "la sede activa"
+    notice = (
+        f"Faltan datos reales históricos suficientes en {label} hasta {_month_label(cutoff_ym)} "
+        f"para proyectar {_month_label(target_ym)}."
+    )
+    return MonthForecastContract(
+        site_id=site_id,
+        target_ym=target_ym,
+        target_label=_month_label(target_ym),
+        cutoff_ym=cutoff_ym,
+        cutoff_label=_month_label(cutoff_ym),
+        method="No disponible: faltan datos reales históricos suficientes.",
+        projected_kwh=0.0,
+        projected_kwh_low=0.0,
+        projected_kwh_high=0.0,
+        projected_bill_pen=0.0,
+        projected_bill_low_pen=0.0,
+        projected_bill_high_pen=0.0,
+        projected_peak_kw=0.0,
+        projected_savings_pen=0.0,
+        optimized_bill_pen=0.0,
+        assumptions=[],
+        risk_drivers=[],
+        observed_contrast=ForecastObservedContrast(
+            available=False,
+            actual_ym=target_ym,
+            status="pending",
+            explanation=notice,
+        ),
+        pending_confirmation=[notice],
+        data_available=False,
+        missing_data_notice=notice,
+        data_origin="insufficient_data",
+        source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
     )
 
 
@@ -1914,28 +2261,30 @@ def get_period_comparison(
     owner_id: str | None = None,
 ) -> PeriodComparisonContract:
     """Obtiene comparativa + análisis de causa + desagregación por equipos según contrato Persona 2."""
-    site_id = str(dashboard.get("site_id") or "salaverry")
+    site_id = str(dashboard.get("site_id") or "")
+    site_name = str((dashboard.get("site") or {}).get("branch") or "")
     tc = float(dashboard.get("exchange_rate") or 3.75)
 
     if base_ym > target_ym:
         base_ym, target_ym = target_ym, base_ym
 
-    if not use_mock_analytics():
-        try:
-            from app.services import analytics as analytics_service
+    if use_mock_analytics():
+        return _mock_period_comparison(base_ym, target_ym, site_id or "salaverry", tc)
 
-            fn = getattr(analytics_service, "compare_periods", None)
-            if callable(fn):
-                raw = fn(base_ym, target_ym, site_id=site_id, tc=tc, owner_id=owner_id)
-                return PeriodComparisonContract.model_validate(raw)
-        except Exception as exc:
-            logger.warning("Fallo al invocar analytics.compare_periods real; usando fallback: %s", exc)
+    try:
+        from app.services import analytics as analytics_service
 
-        derived = _derive_comparison_from_dashboard(base_ym, target_ym, dashboard, load_month=load_month)
-        if derived is not None:
-            return derived
+        fn = getattr(analytics_service, "compare_periods", None)
+        if callable(fn):
+            raw = fn(base_ym, target_ym, site_id=site_id, tc=tc, owner_id=owner_id)
+            return PeriodComparisonContract.model_validate(raw)
+    except Exception as exc:
+        logger.warning("Fallo al invocar analytics.compare_periods real; derivando desde dashboard: %s", exc)
 
-    return _mock_period_comparison(base_ym, target_ym, site_id, tc)
+    derived = _derive_comparison_from_dashboard(base_ym, target_ym, dashboard, load_month=load_month)
+    if derived is not None:
+        return derived
+    return _insufficient_comparison_contract(base_ym, target_ym, site_id, tc, site_name=site_name)
 
 
 def get_anomaly_report(
@@ -1947,40 +2296,55 @@ def get_anomaly_report(
     owner_id: str | None = None,
 ) -> AnomalyReportContract:
     """Obtiene reporte consolidado de anomalías según contrato Persona 2."""
-    site_id = str(dashboard.get("site_id") or "salaverry")
+    site_id = str(dashboard.get("site_id") or "")
     tc = float(dashboard.get("exchange_rate") or 3.75)
-    resolved_ym = ym or str(dashboard.get("selected_month") or "2026-06")
+    resolved_ym = ym or str(dashboard.get("selected_month") or "")
 
-    if not use_mock_analytics():
-        try:
-            from app.services import analytics as analytics_service
+    if use_mock_analytics():
+        report = _mock_anomaly_report(resolved_ym or "2026-06", site_id or "salaverry")
+        if equipment or area_id:
+            filtered = [
+                a for a in report.anomalies
+                if (not equipment or a.circuit_id == equipment)
+                and (not area_id or a.area_id == area_id)
+            ]
+            report = report.model_copy(update={"anomalies": filtered, "total_count": len(filtered)})
+        return report
 
-            fn = getattr(analytics_service, "detect_period_anomalies", None)
-            if callable(fn):
-                raw = fn(ym=resolved_ym, site_id=site_id, tc=tc, owner_id=owner_id)
-                report = AnomalyReportContract.model_validate(raw)
-                if equipment or area_id:
-                    filtered = [
-                        a for a in report.anomalies
-                        if (not equipment or a.circuit_id == equipment)
-                        and (not area_id or a.area_id == area_id)
-                    ]
-                    report = report.model_copy(update={"anomalies": filtered, "total_count": len(filtered)})
-                return report
-        except Exception as exc:
-            logger.warning("Fallo al invocar analytics.detect_period_anomalies real; usando fallback: %s", exc)
+    if not resolved_ym:
+        notice = "Falta indicar o cargar un período válido con datos reales para auditar anomalías."
+        return AnomalyReportContract(
+            site_id=site_id,
+            ym="",
+            total_count=0,
+            anomalies=[],
+            confirmed_summary=notice,
+            pending_confirmation=[notice],
+            data_available=False,
+            missing_data_notice=notice,
+            data_origin="insufficient_data",
+            source="Sin datos reales suficientes (USE_MOCK_ANALYTICS=false)",
+        )
 
-        return _derive_anomalies_from_dashboard(resolved_ym, dashboard, equipment=equipment, area_id=area_id)
+    try:
+        from app.services import analytics as analytics_service
 
-    report = _mock_anomaly_report(resolved_ym, site_id)
-    if equipment or area_id:
-        filtered = [
-            a for a in report.anomalies
-            if (not equipment or a.circuit_id == equipment)
-            and (not area_id or a.area_id == area_id)
-        ]
-        report = report.model_copy(update={"anomalies": filtered, "total_count": len(filtered)})
-    return report
+        fn = getattr(analytics_service, "detect_period_anomalies", None)
+        if callable(fn):
+            raw = fn(ym=resolved_ym, site_id=site_id, tc=tc, owner_id=owner_id)
+            report = AnomalyReportContract.model_validate(raw)
+            if equipment or area_id:
+                filtered = [
+                    a for a in report.anomalies
+                    if (not equipment or a.circuit_id == equipment)
+                    and (not area_id or a.area_id == area_id)
+                ]
+                report = report.model_copy(update={"anomalies": filtered, "total_count": len(filtered)})
+            return report
+    except Exception as exc:
+        logger.warning("Fallo al invocar analytics.detect_period_anomalies real; derivando desde dashboard: %s", exc)
+
+    return _derive_anomalies_from_dashboard(resolved_ym, dashboard, equipment=equipment, area_id=area_id)
 
 
 def get_month_forecast(
@@ -1991,26 +2355,28 @@ def get_month_forecast(
     owner_id: str | None = None,
 ) -> MonthForecastContract:
     """Proyecta un mes objetivo (p. ej. 2026-09 con corte 2026-08) y lo contrasta con lo observado."""
-    site_id = str(dashboard.get("site_id") or "salaverry")
+    site_id = str(dashboard.get("site_id") or "")
+    site_name = str((dashboard.get("site") or {}).get("branch") or "")
     tc = float(dashboard.get("exchange_rate") or 3.75)
     resolved_cutoff = cutoff_ym or _prev_ym(target_ym)
 
-    if not use_mock_analytics():
-        try:
-            from app.services import analytics as analytics_service
+    if use_mock_analytics():
+        has_observed = bool(dashboard.get("has_september")) if target_ym == "2026-09" else False
+        if target_ym == "2026-09" and "has_september" not in dashboard:
+            has_observed = True
+        return _mock_month_forecast(target_ym, resolved_cutoff, site_id or "salaverry", has_observed)
 
-            fn = getattr(analytics_service, "forecast_month", None)
-            if callable(fn):
-                raw = fn(target_ym, cutoff_ym=resolved_cutoff, site_id=site_id, tc=tc, owner_id=owner_id)
-                return MonthForecastContract.model_validate(raw)
-        except Exception as exc:
-            logger.warning("Fallo al invocar analytics.forecast_month real; usando fallback: %s", exc)
+    try:
+        from app.services import analytics as analytics_service
 
-        derived = _derive_forecast_from_dashboard(target_ym, resolved_cutoff, dashboard)
-        if derived is not None:
-            return derived
+        fn = getattr(analytics_service, "forecast_month", None)
+        if callable(fn):
+            raw = fn(target_ym, cutoff_ym=resolved_cutoff, site_id=site_id, tc=tc, owner_id=owner_id)
+            return MonthForecastContract.model_validate(raw)
+    except Exception as exc:
+        logger.warning("Fallo al invocar analytics.forecast_month real; derivando desde dashboard: %s", exc)
 
-    has_observed = bool(dashboard.get("has_september")) if target_ym == "2026-09" else False
-    if use_mock_analytics() and target_ym == "2026-09" and "has_september" not in dashboard:
-        has_observed = True
-    return _mock_month_forecast(target_ym, resolved_cutoff, site_id, has_observed)
+    derived = _derive_forecast_from_dashboard(target_ym, resolved_cutoff, dashboard)
+    if derived is not None:
+        return derived
+    return _insufficient_forecast_contract(target_ym, resolved_cutoff, site_id, site_name=site_name)

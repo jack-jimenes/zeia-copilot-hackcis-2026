@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, suppress
 import json
 import logging
 from pathlib import Path
@@ -43,7 +43,6 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_HISTORY_BYTES = 1024 * 1024 * 1024
 MAX_CAD_BYTES = 25 * 1024 * 1024
 logger = logging.getLogger(__name__)
-_gemini_key_lock = Lock()
 
 
 @asynccontextmanager
@@ -423,36 +422,28 @@ def _extract_gemini_key(request: Request, body_key: str | None) -> str | None:
     return raw or None
 
 
-@contextmanager
-def _request_gemini_key(override_key: str | None):
-    if not override_key:
-        yield
-        return
-    with _gemini_key_lock:
-        previous = settings.GEMINI_API_KEY
-        settings.GEMINI_API_KEY = override_key
-        try:
-            yield
-        finally:
-            settings.GEMINI_API_KEY = previous
+def _agent_user_id(user: dict | None) -> str:
+    return str((user or {}).get("id") or "").strip() or "anonymous"
 
 
 @app.post("/api/agent/chat")
 def api_agent_chat(req: ChatRequest, request: Request, user: CurrentUser) -> dict:
     dashboard = _chat_dashboard(req, user)
-    override_key = _extract_gemini_key(request, req.gemini_api_key)
-    with _request_gemini_key(override_key):
-        return chat_executive(
-            req.question,
-            dashboard,
-            req.scope,
-            req.previous_topic,
-            req.previous_month,
-            req.previous_targets,
-            lambda month: _chat_dashboard(req, user, month),
-            session_id=req.session_id,
-            owner_id=user["id"],
-        )
+    api_key = _extract_gemini_key(request, req.gemini_api_key)
+    user_id = _agent_user_id(user)
+    return chat_executive(
+        req.question,
+        dashboard,
+        req.scope,
+        req.previous_topic,
+        req.previous_month,
+        req.previous_targets,
+        lambda month: _chat_dashboard(req, user, month),
+        session_id=req.session_id,
+        owner_id=user["id"],
+        user_id=user_id,
+        api_key=api_key,
+    )
 
 
 def _chat_dashboard(req: SiteRequest, user: dict, month: str | None = None) -> dict:
@@ -510,21 +501,23 @@ def _build_missing_network(owner: str, site: str, record: dict) -> dict | None:
 @app.post("/api/agent/chat/stream")
 def api_agent_chat_stream(req: ChatRequest, request: Request, user: CurrentUser) -> StreamingResponse:
     dashboard = _chat_dashboard(req, user)
-    override_key = _extract_gemini_key(request, req.gemini_api_key)
+    api_key = _extract_gemini_key(request, req.gemini_api_key)
+    user_id = _agent_user_id(user)
 
     def _stream():
-        with _request_gemini_key(override_key):
-            yield from stream_chat_executive(
-                req.question,
-                dashboard,
-                req.scope,
-                req.previous_topic,
-                req.previous_month,
-                req.previous_targets,
-                lambda month: _chat_dashboard(req, user, month),
-                session_id=req.session_id,
-                owner_id=user["id"],
-            )
+        yield from stream_chat_executive(
+            req.question,
+            dashboard,
+            req.scope,
+            req.previous_topic,
+            req.previous_month,
+            req.previous_targets,
+            lambda month: _chat_dashboard(req, user, month),
+            session_id=req.session_id,
+            owner_id=user["id"],
+            user_id=user_id,
+            api_key=api_key,
+        )
 
     return StreamingResponse(
         _stream(),
@@ -536,9 +529,8 @@ def api_agent_chat_stream(req: ChatRequest, request: Request, user: CurrentUser)
 @app.post("/api/agent/suggestions")
 def api_agent_suggestions(req: AgentSuggestionsRequest, request: Request, user: CurrentUser) -> dict:
     dashboard = _chat_dashboard(req, user)
-    override_key = _extract_gemini_key(request, req.gemini_api_key)
-    with _request_gemini_key(override_key):
-        return model_agent.suggest(dashboard)
+    api_key = _extract_gemini_key(request, req.gemini_api_key)
+    return model_agent.suggest(dashboard, api_key=api_key)
 
 
 @app.get("/api/admin/ai")
