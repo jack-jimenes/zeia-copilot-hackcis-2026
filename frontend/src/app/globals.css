@@ -653,6 +653,17 @@ button.composition-item:hover {
 .threshold-pill.is-alert { background: #fbeae2; color: #9a3412; }
 .threshold-pill.is-neutral { background: #eef2ec; color: var(--quiet); }
 
+/* --- Mes en curso: medido + proyección + conciliación --- */
+.outlook-panel { display: grid; gap: 14px; }
+.outlook-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.outlook-tiles > div { display: grid; gap: 4px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--rule); background: #fbfcfa; }
+.outlook-tiles > div.is-hero { background: #eff4eb; border-color: #d4e3ce; }
+.outlook-tiles small { font-size: 12.5px; color: var(--quiet); }
+.outlook-tiles strong { font-size: 22px; font-weight: 760; color: var(--ink); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.outlook-tiles .is-hero strong { color: var(--green); }
+.outlook-tiles strong.kpi-empty { font-size: 18px; color: var(--quiet); }
+.outlook-tiles span { font-size: 12.5px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+
 /* --- Anticípate a tu factura --- */
 .forecast-card { justify-content: flex-start; gap: 22px; }
 .forecast-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: #e5efde; color: var(--green); font-size: 12px; font-weight: 650; }
@@ -766,8 +777,60 @@ button.composition-item:hover {
 }
 .zeia-tip-popover:popover-open { margin: auto; }
 
+/* --- Qué te cobra el recibo --- */
+.bill-breakdown { margin-top: 18px; gap: 14px; }
+.bill-lines { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; }
+.bill-line-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 14px; }
+.bill-line-head > span { min-width: 0; }
+.bill-line-head small { display: block; font-size: 12px; color: var(--quiet); }
+.bill-line-head strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bill-line-head strong small { display: inline; margin-left: 4px; font-weight: 500; }
+.bill-line-track { display: block; height: 7px; margin-top: 5px; border-radius: 999px; background: #edf1ea; overflow: hidden; }
+.bill-line-track span { display: block; height: 100%; border-radius: 999px; }
+.bill-checks { list-style: disc; padding-left: 18px; color: #9a3412; }
+
+/* --- Comportamientos atípicos --- */
+.anomaly-panel { margin-top: 18px; gap: 14px; }
+.anomaly-live { gap: 5px; }
+.anomaly-ongoing-count { font-size: 13px; font-weight: 600; color: #9a3412; }
+.anomaly-watch { display: grid; gap: 6px; font-size: 13px; }
+.anomaly-watch li { padding: 8px 12px; border-radius: 10px; background: #faf0d6; color: #574920; }
+.anomaly-list { display: grid; gap: 10px; }
+.anomaly-row {
+  display: grid; grid-template-columns: minmax(150px, .8fr) minmax(0, 2fr) minmax(170px, 1fr); gap: 14px;
+  padding: 14px 16px; border-radius: 14px; border: 1px solid #e1e9dd; background: #fbfcfa;
+}
+.anomaly-row.is-ongoing { border-color: #f0b49a; background: #fdf4ef; }
+.anomaly-row.is-drop { background: #f6f8f5; }
+.anomaly-when strong { display: block; font-size: 14px; font-variant-numeric: tabular-nums; }
+.anomaly-when span { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--quiet); }
+.anomaly-badge { font-style: normal; font-weight: 700; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #c96a3b; color: #fff; }
+.anomaly-what { min-width: 0; }
+.anomaly-what strong { font-size: 14.5px; }
+.anomaly-where { display: block; font-size: 12px; color: var(--quiet); margin-top: 1px; }
+.anomaly-what p { margin-top: 6px; font-size: 13px; line-height: 1.45; color: #34483f; }
+.anomaly-impact { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }
+.anomaly-impact strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.anomaly-impact small { font-size: 12px; color: var(--quiet); line-height: 1.35; }
+.anomaly-impact .anomaly-demand { color: #9a3412; }
+.anomaly-impact .op-arrow { margin-top: 4px; }
+.anomaly-more { align-self: flex-start; }
+.anomaly-months small { font-size: 12px; font-weight: 600; color: var(--quiet); }
+.anomaly-months ul { display: grid; gap: 6px; margin-top: 6px; }
+.anomaly-months li { display: grid; grid-template-columns: 90px minmax(0, 1fr) 110px; align-items: center; gap: 10px; font-size: 13px; }
+.anomaly-months li.is-current { font-weight: 700; }
+.anomaly-months li strong { text-align: right; font-variant-numeric: tabular-nums; }
+.anomaly-month-track { display: block; height: 8px; border-radius: 999px; background: #edf1ea; overflow: hidden; }
+.anomaly-month-track span { display: block; height: 100%; background: #c96a3b; border-radius: 999px; }
+.anomaly-method { font-size: 13px; color: var(--quiet); }
+.anomaly-method summary { cursor: pointer; font-weight: 600; padding-block: 4px; }
+.anomaly-method ul { display: grid; gap: 4px; margin-top: 6px; line-height: 1.45; }
+
 /* --- Responsive del rediseño --- */
 @media (max-width: 1020px) {
+  .anomaly-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .anomaly-what { grid-column: 1 / -1; grid-row: 2; }
+  .bill-lines { grid-template-columns: 1fr; }
   .exec-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-card--hero { grid-column: 1 / -1; }
   .report-grid, .patterns-grid { grid-template-columns: 1fr; }
@@ -866,4 +929,102 @@ button.composition-item:hover {
 @media (max-width: 530px) {
   .zeia-agent-panel { inset: 6px 6px 6px auto; width: calc(100% - 12px); }
   .zeia-agent-guiding { inset: auto 6px 6px auto; }
+}
+
+.manager-brief { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 16px; margin: 8px auto 32px; }
+.manager-brief > section { background: #fff; border: 1px solid var(--rule); border-radius: 14px; padding: clamp(16px, 2.2vw, 26px); min-width: 0; }
+.manager-brief > section > h2, .brief-dialog-head h2 { display: flex; gap: 9px; align-items: center; margin: 0 0 12px; font-size: 1.08rem; font-weight: 650; }
+.manager-brief h2 > svg { color: var(--green); flex: none; }
+.manager-brief p { max-width: 72ch; line-height: 1.5; }
+.manager-brief p + p { margin-top: 6px; }
+.manager-brief > .brief-spend-card { background: #e9f2eb; border-color: #c5dacb; display: flex; flex-direction: column; align-items: flex-start; }
+.brief-period { color: #395a4a; margin-top: 2px; font-weight: 550; }
+.brief-balance { margin-top: 2px; font-size: clamp(1.65rem, 3.5vw, 3rem); font-weight: 700; line-height: 1.15; letter-spacing: -.035em; color: var(--green); font-variant-numeric: tabular-nums; }
+.brief-change { margin: 10px 0 6px; display: flex; align-items: baseline; gap: 5px; font-weight: 550; }
+.brief-change svg { flex: none; align-self: flex-start; margin-top: 4px; }
+.brief-muted { color: var(--quiet); font-size: .9rem; }
+.brief-factor-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; margin: 8px 0; }
+.brief-factor-canvas { position: relative; height: 138px; min-width: 0; }
+.brief-factors { display: grid; grid-auto-rows: 46px; align-items: center; }
+.brief-forecast { display: flex; gap: 10px 24px; flex-wrap: wrap; margin: 8px 0; }
+.brief-factors dt, .brief-forecast dt { font-size: .82rem; color: var(--quiet); }
+.brief-factors dd, .brief-forecast dd { font-weight: 650; font-variant-numeric: tabular-nums; }
+.brief-factor-chart .brief-forecast { display: grid; grid-auto-rows: 42px; gap: 0; align-items: center; margin: 0; }
+.brief-forecast-chart { height: 84px; position: relative; }
+.brief-annual-chart { height: 160px; position: relative; }
+.brief-annual-findings { grid-column: 1 / -1; }
+.brief-findings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.brief-findings-grid article { min-width: 0; padding: 14px; background: #f6f7f2; border-radius: 9px; }
+.brief-findings-grid h3 { margin: 0 0 8px; font-size: .95rem; font-weight: 650; }
+.brief-findings-grid article > strong { color: var(--green); font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.brief-findings-grid article > p { font-size: .875rem; }
+@media (max-width: 820px) {
+  .brief-findings-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}
+.brief-check { padding: 9px 12px; background: #f6f7f2; border-radius: 8px; color: #41574c; font-size: .86rem; }
+.manager-brief > .brief-events-card { grid-column: 1 / -1; }
+.manager-brief details { margin-top: 9px; }
+.manager-brief summary, .brief-link { width: fit-content; font-size: .88rem; font-weight: 600; color: var(--green); padding-block: 4px; }
+.brief-link { display: inline-flex; align-items: center; gap: 8px; }
+.brief-link:hover, .manager-brief summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.brief-spend-card > .brief-link { margin-top: auto; padding-top: 12px; }
+.manager-brief details[open] > summary { margin-bottom: 8px; }
+.brief-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; }
+.brief-action > details { grid-column: 1 / -1; margin-top: 0; }
+.brief-action + .brief-action { margin-top: 14px; }
+.brief-action p { color: var(--quiet); font-size: .9rem; margin-top: 3px; }
+.brief-history { display: flex; justify-content: space-between; gap: 12px; width: min(100%, 320px); padding: 7px 8px; border-radius: 6px; color: var(--green); text-align: left; }
+.brief-history:hover, .brief-history[aria-current=true] { background: #e9f2eb; }
+.brief-dialog { position: fixed; inset: 0; margin: auto; padding: clamp(16px, 4vw, 28px); width: min(680px, calc(100% - 24px)); max-height: 88dvh; overflow: auto; border: 1px solid var(--rule); border-radius: 14px; background: white; color: var(--ink); }
+.brief-dialog::backdrop { background: rgb(18 42 33 / .55); }
+.brief-dialog-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.brief-dialog-head button { padding: 6px; border-radius: 8px; }
+.brief-dialog-head button:hover { background: #e9f2eb; }
+.brief-dialog > p { margin-bottom: 8px; color: var(--quiet); font-size: .9rem; }
+.brief-dialog .bill-breakdown { margin-top: 16px; }
+.brief-event-details[open] .anomaly-panel { padding-inline: 0; border: 0; box-shadow: none; }
+.manager-brief--monthly { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+.manager-brief--monthly > section { border-radius: 22px; }
+.manager-brief--monthly > .brief-spend-card,
+.manager-brief--monthly > .brief-forecast-card { grid-column: 1 / -1; }
+.manager-brief--monthly > .brief-spend-card { background: #fff; border-color: var(--rule); align-items: stretch; }
+.brief-monthly-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.1fr) minmax(0, 1fr);
+  grid-template-areas: "usage total change";
+  align-items: center;
+  gap: 14px 20px;
+  padding-block: 12px;
+}
+.brief-monthly-total { grid-area: total; text-align: center; }
+.brief-monthly-total h2 { color: var(--quiet); font-weight: 650; }
+.brief-monthly-total .brief-balance { font-size: clamp(1.75rem, 4.5vw, 3.75rem); overflow-wrap: anywhere; }
+.brief-monthly-usage { grid-area: usage; }
+.brief-monthly-usage > p:last-child { font-weight: 650; }
+.brief-monthly-change { grid-area: change; text-align: right; }
+.brief-monthly-change .brief-change { display: inline-flex; text-align: left; margin: 5px 0 0; }
+.manager-brief--monthly > .brief-action-card { background: #17392e; border-color: #17392e; color: #fff; }
+.brief-action-card h2 > svg { color: #f3d17d; }
+.brief-action-card .brief-action { grid-template-columns: minmax(0, 1fr); }
+.brief-action-card .brief-action strong { font-size: clamp(1.05rem, 2vw, 1.35rem); }
+.brief-action-card .brief-action p { color: #d1e3d9; }
+.brief-action-card summary, .brief-action-card .simple-link { color: #e3f2e9; }
+.brief-action-card .approval-button { width: fit-content; margin-top: 8px; background: #e9f2eb; color: #17392e; }
+.brief-action-card .approval-button[aria-pressed=true] { background: #c5dacb; }
+.manager-brief--monthly > .brief-forecast-card .brief-factor-chart { max-width: 620px; }
+.manager-brief--monthly .brief-factor-canvas,
+.manager-brief--monthly .brief-forecast-chart { min-width: 0; }
+.manager-brief--monthly canvas { max-width: 100%; }
+.manager-brief--monthly .brief-action-card :focus-visible { outline-color: #f3d17d; }
+@media (max-width: 760px) {
+  .manager-brief { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .brief-monthly-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "total total" "usage change";
+  }
+  .brief-monthly-total { text-align: left; }
+}
+@media (max-width: 560px) {
+  .brief-action { display: block; }
+  .brief-action > button { margin: 8px 0 4px; }
 }

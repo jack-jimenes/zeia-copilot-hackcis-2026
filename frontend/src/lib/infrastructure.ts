@@ -43,8 +43,10 @@ export function formatDesignPower(kw: number): string {
 }
 
 export function billedEnergyRate(data: DashboardPayload): number | null {
-  const { ym, medidor_kwh, total_bill_pen } = data.current_kpis;
-  return data.has_invoice !== false && Boolean(ym) && ym === data.selected_month &&
+  const { ym, medidor_kwh, total_bill_pen, estimated } = data.current_kpis;
+  // Sin recibo del mes, vale el recibo proyectado si su tarifa viene de un recibo real.
+  const priced = data.has_invoice === true || (Boolean(estimated) && Boolean(data.month_outlook?.tariff.source_ym));
+  return priced && Boolean(ym) && ym === data.selected_month &&
     Number.isFinite(medidor_kwh) && medidor_kwh > 0 && Number.isFinite(total_bill_pen) && total_bill_pen >= 0
     ? total_bill_pen / medidor_kwh : null;
 }
@@ -83,14 +85,12 @@ function codeKey(value: string) {
   return value.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-export const DEFAULT_EXECUTIVE_RATE = 0.55;
-
-export function buildExecutiveSpend(document: CadExecutive, data: DashboardPayload, referenceRate = DEFAULT_EXECUTIVE_RATE) {
+export function buildExecutiveSpend(document: CadExecutive, data: DashboardPayload, referenceRate: number | null = null) {
   const month = data.selected_month;
   const [year, monthNumber] = month.split("-").map(Number);
   const days = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
   const invoiceRate = billedEnergyRate(data);
-  const rate = invoiceRate ?? (Number.isFinite(referenceRate) && referenceRate > 0 ? referenceRate : DEFAULT_EXECUTIVE_RATE);
+  const rate = invoiceRate ?? (referenceRate !== null && Number.isFinite(referenceRate) && referenceRate > 0 ? referenceRate : null);
   const offPeakRate = data.current_kpis.kwh_hfp_pen;
   const savingsRate = invoiceRate !== null && Number.isFinite(offPeakRate) && offPeakRate > 0 ? offPeakRate : rate;
   const histories = data.historical_circuit_metrics ?? {};
@@ -99,11 +99,11 @@ export function buildExecutiveSpend(document: CadExecutive, data: DashboardPaylo
     : []);
 
   function fromHistory(stats?: HistoryMetrics | null): InfrastructureSpend | null {
-    const period = estimatedSpend(rate, stats?.energy_kwh);
-    if (!stats || period === null) return null;
+    if (!stats || !Number.isFinite(stats.energy_kwh) || stats.energy_kwh < 0) return null;
+    const period = estimatedSpend(rate, stats.energy_kwh);
     const hours = stats.covered_hours ?? days * 24;
     const nightHours = stats.night_hours ?? days * 7;
-    const hourly = hours > 0 ? period / hours : null;
+    const hourly = period !== null && hours > 0 ? period / hours : null;
     const night = estimatedSpend(savingsRate, stats.night_kwh);
     const coverage = stats.interval_minutes && stats.measured_minutes != null
       ? `${stats.measured_minutes.toLocaleString("es-PE")} de ${stats.interval_minutes.toLocaleString("es-PE")} min con lectura` : undefined;
@@ -233,7 +233,9 @@ export function buildExecutiveSpend(document: CadExecutive, data: DashboardPaylo
     }] as const;
   }));
   return {
-    usesReferenceRate: invoiceRate === null,
+    rate,
+    acceptsManualRate: invoiceRate === null,
+    missingCostLabel: rate === null ? "Sin tarifa del período" : "Pendiente de lecturas",
     site,
     floors,
     forLine,

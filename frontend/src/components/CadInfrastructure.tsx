@@ -11,9 +11,11 @@ const icons = {
 };
 
 export function InfrastructureBill({ data }: { data: DashboardPayload }) {
-  const bill = data.has_invoice !== false && data.current_kpis.ym === data.selected_month && data.selected_month;
+  const sameMonth = data.current_kpis.ym === data.selected_month && Boolean(data.selected_month);
+  const bill = data.has_invoice === true && sameMonth;
+  const projected = !bill && Boolean(data.current_kpis.estimated) && billedEnergyRate(data) !== null;
   return <div className="infra-bill">
-    <div><span>Recibo de la sede</span><strong>{bill ? formatInfrastructureSpend(data.current_kpis.total_bill_pen) : "Sin recibo del período"}</strong></div>
+    <div><span>{projected ? "Recibo proyectado" : "Recibo de la sede"}</span><strong>{bill || projected ? formatInfrastructureSpend(data.current_kpis.total_bill_pen) : "Sin recibo del período"}</strong></div>
     <p>El gasto por equipo se estima con lo que mide su circuito y el precio promedio del recibo.</p>
   </div>;
 }
@@ -119,7 +121,7 @@ export function CadInfrastructure({ topology, data, focusCircuit, focusFloorLabe
     {!data.historical_metrics && <section className="evidence-panel unifilar-header" aria-label="Histórico de consumo">
       <p>El gasto por piso y tablero se calcula cuando hay lecturas para el período seleccionado.</p>
     </section>}
-    <ExecutiveInfrastructure topology={{ ...topology, executive: topology.executive }} data={data}
+    <ExecutiveInfrastructure key={`${data.site_id}/${data.selected_month}`} topology={{ ...topology, executive: topology.executive }} data={data}
       focusCircuit={focusCircuit} focusFloorLabel={focusFloorLabel} matchSystem={matchSystem}/>
   </div>;
   return <div className="space-y-4">

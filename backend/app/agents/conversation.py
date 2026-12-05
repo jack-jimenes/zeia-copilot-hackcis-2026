@@ -6,6 +6,7 @@ import unicodedata
 from collections import defaultdict
 
 from app.agents import network_answers
+from app.services.bill import total_pen
 
 MONTHS = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
@@ -65,6 +66,8 @@ def query(question: str, dashboard: dict, scope: str, previous_topic: str | None
         return _answer("Hola. Puedo ayudarte a entender qué cargos mueven el gasto de esta sede.", options=CHOICES)
     if re.search(r"que gasto mas|que es lo que mas (gasto|cuesta)", words) and not re.search(r"equipo|circuito|mes|factur|recibo|kwh|pico", words):
         return _answer("¿Quieres comparar costo en soles, energía consumida o pico de demanda?", options=CHOICES)
+    if re.search(r"proyecc|proyect|cierre|cerrar el mes|vamos a pagar|pagaremos|proximo mes|siguiente mes|mes que viene", words):
+        return _outlook(data.get("outlook"), guide_request)
 
     if (re.search(r"\bconsum\w*|\bkwh\b", words) and not re.search(r"equipo|circuito|chiller|reactiv|pico|demanda", words)
         and (requested or re.search(r"que mes|cuanto consum", words))):
@@ -106,14 +109,48 @@ def query(question: str, dashboard: dict, scope: str, previous_topic: str | None
     if any(period not in periods for period in chosen):
         return _answer(f"La sede no tiene datos disponibles para {_period(next(p for p in chosen if p not in periods))}.")
     if topic in {"reactive", "bill"}:
-        reply = _billing(topic, chosen, invoices, histories, dashboard["exchange_rate"], guide_request)
+        reply = _billing(topic, chosen, invoices, histories, dashboard["exchange_rate"], guide_request,
+                         data.get("outlook"))
         if requested and reply["period"] != dashboard["selected_month"] and not guide_request:
             reply["guide"] = {"kind": "period", "month": reply["period"], "navigate": True}
         return reply
     return _telemetry(topic, chosen, data, dashboard, guide_request) if topic in {"equipment", "equipment_peak", "shutdown"} else None
 
 
-def _billing(topic: str, chosen: list[str], invoices: dict, history: dict, rate: float, navigate: bool) -> dict:
+def _outlook(outlook: dict | None, navigate: bool) -> dict:
+    """Cierre proyectado del mes en curso y del siguiente, desde la telemetría."""
+    if not outlook:
+        return _answer("Aún no hay lecturas suficientes para proyectar el mes. Se proyecta desde el primer corte medido.")
+    current, following = outlook["current"], outlook.get("next")
+    target = current["ym"]
+    if not (outlook["tariff"].get("priced", True) and outlook["tariff"].get("source_ym")) and not outlook.get("reconciliation"):
+        # Sin recibo no hay tarifa: se responde en kWh, sin inventar un precio.
+        kwh = lambda value: f"{value:,.0f} kWh"
+        text = (f"Aún no hay un recibo con tarifa para valorizar {_period(target)}. Con lo medido "
+                f"({kwh(current['actual']['kwh'])}), el mes {'cerró' if current['complete'] else 'cerraría'} en "
+                f"**{kwh(current['kwh'])}**." + (f" Para {_period(following['ym'])} se proyectan {kwh(following['kwh'])}."
+                                                  if following else "") + " Sube un recibo para expresarlo en soles.")
+        return _answer(text, "bill", target, guide={"kind": "bill", "month": target, "navigate": navigate},
+                       source="Telemetría medida (sin tarifa)")
+    if outlook.get("reconciliation"):
+        rec = outlook["reconciliation"]
+        text = (f"{_period(target).capitalize()} ya tiene recibo: **{_money(rec['invoice_pen'])}**. "
+                f"Zeia lo estimó en {_money(rec['estimated_pen'])} con la tarifa del mes anterior.")
+    elif current["complete"]:
+        text = f"{_period(target).capitalize()} cerró con un gasto estimado de **{_money(current['cost_pen'])}**. Recibo pendiente."
+    else:
+        text = (f"Con lo medido hasta el {int(current['as_of'][8:])} de {MONTHS[int(target[5:7]) - 1]} "
+                f"({_money(current['actual']['cost_pen'])} gastados), {_period(target)} cerraría en "
+                f"**{_money(current['cost_pen'])}** (rango probable {_money(current['low_pen'])} a {_money(current['high_pen'])}).")
+    if following:
+        text += f" Para {_period(following['ym'])} se proyectan **{_money(following['cost_pen'])}** si se mantiene el patrón actual."
+    source = outlook["tariff"].get("source_ym")
+    return _answer(text, "bill", target, guide={"kind": "bill", "month": target, "navigate": navigate},
+                   source=f"Telemetría y tarifa de {_period(source)}")
+
+
+def _billing(topic: str, chosen: list[str], invoices: dict, history: dict, rate: float, navigate: bool,
+             outlook: dict | None = None) -> dict:
     target = chosen[-1]
     reactive = topic == "reactive"
     concept = "exceso de energía reactiva" if reactive else "total facturado"
@@ -126,13 +163,18 @@ def _billing(topic: str, chosen: list[str], invoices: dict, history: dict, rate:
             if "reactiva_pen_con_igv" in row or "reactive_usd" in row:
                 recorded[period] = row.get("reactiva_pen_con_igv", 0) + row.get("reactive_usd", 0) * rate
         else:
-            recorded[period] = row.get("total_pen", 0) + row.get("total_usd", 0) * rate
+            recorded[period] = total_pen(row, rate)
     if target not in recorded or len(recorded) != len(chosen):
+        if len(chosen) > 1:
+            missing = ", ".join(_period(ym) for ym in chosen if ym not in recorded)
+            return _answer(f"Para comparar el {concept} falta el dato de {missing}.", topic, target)
         status = "Recibo pendiente" if target not in invoices else f"El recibo no desglosa {concept}"
         measured = history.get(target, {}).get("site", {})
         reading = "reactive_kvarh" if reactive else "energy_kwh"
         unit = "kVArh" if reactive else "kWh"
         detail = f" La medición disponible suma {measured[reading]:,.1f} {unit}." if reading in measured else ""
+        if not reactive and outlook and outlook["current"]["ym"] == target and outlook["current"]["days_measured"]:
+            detail += f" Con la telemetría, Zeia proyecta un cierre de {_money(outlook['current']['cost_pen'])}."
         guide = {"kind": "reactive" if reactive else "bill", "month": target, "navigate": True} if navigate else None
         return _answer(f"{status} en {_period(target)}.{detail} El costo se confirma con la factura.", topic, target, guide=guide)
     if len(recorded) == 1:
@@ -224,7 +266,7 @@ def _consumption(months: list[str], invoices: dict, history: dict, rate: float, 
                 f"con **{values[target]:,.1f} kWh** registrados en el medidor."
                 if len(months) > 1 else f"En {_period(target)}, el medidor registró **{values[target]:,.1f} kWh**.")
         invoice = invoices[target]
-        total = invoice.get("total_pen", 0) + invoice.get("total_usd", 0) * rate
+        total = total_pen(invoice, rate)
         if total > 0:
             text += f" La factura de ese mes fue de **{_money(total)}**."
         guide = {"kind": "consumption", "month": target, "navigate": True, "change_period": explicit}
@@ -286,8 +328,17 @@ def apply_decision(plan, dashboard: dict, load_month, question: str) -> dict:
                 text += f" De ese consumo, el costo potencialmente evitable es **{_money(closed['cost_pen'])}**."
         elif topic == "anomalies":
             rows = report.get("circuit_anomalies_30pct") or []
-            text = (f"Detecté **{len(rows)} circuitos** que superaron el umbral del 30 % en {_period(target)}. "
-                    + ", ".join(item["friendly_name"] for item in rows[:3]) + ".") if rows else "El panel no registra alertas de más del 30 % para ese periodo."
+            events = [row for row in (report.get("anomaly_report") or {}).get("events", []) if row["kind"] == "exceso"]
+            parts = []
+            if events:
+                impact = sum(row["impact_pen"] or 0 for row in events)
+                parts.append(f"Detecté **{len(events)} comportamientos atípicos** en {_period(target)}"
+                             + (f", con un impacto estimado de **{_money(impact)}**" if impact else "") + ". "
+                             + events[0]["summary"])
+            if rows:
+                parts.append(f"Además, **{len(rows)} circuitos** superaron en +30 % su consumo diario del mes anterior: "
+                             + ", ".join(item["friendly_name"] for item in rows[:3]) + ".")
+            text = " ".join(parts) or "El panel no registra comportamientos atípicos para ese periodo."
         elif topic == "savings":
             value = (report.get("current_kpis") or {}).get("desperdicio_total_pen", 0)
             text = f"El ahorro mensual estimado para revisar en {_period(target)} es **{_money(value)}**."

@@ -7,7 +7,6 @@ import math
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
@@ -22,7 +21,7 @@ from app.services.storage import InvoiceExists, SiteNotFound, storage
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
-from pipelines.parse_kallpa_pdf import MONTH_MAP, parse_kallpa_pdf
+from pipelines.parse_kallpa_pdf import MONTH_MAP, PARSER_VERSION, parse_kallpa_pdf
 
 DOCUMENT_TYPES = {
     ".pdf": "application/pdf",
@@ -35,6 +34,8 @@ _IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"
 _NUMBER = r"([0-9]+(?:[.,][0-9]+)*)"
 _CURRENCY = r"(US\$|USD|S\s*/\.?|PEN)"
 PDFIUM_LOCK = RLock()
+# Campos de texto del recibo Kallpa que el análisis usa además de los montos.
+_KALLPA_TEXT = ("ym", "label", "suministro", "brg", "demanda_max_hp_ts", "demanda_max_hfp_ts", "demanda_coincidente_ts")
 
 
 class InvalidDocument(ValueError):
@@ -62,8 +63,11 @@ def _number(raw: str) -> float:
         decimal = "." if raw.rfind(".") > raw.rfind(",") else ","
         raw = raw.replace("," if decimal == "." else ".", "").replace(decimal, ".")
     elif "," in raw:
-        raw = raw.replace(",", "" if len(raw.rsplit(",", 1)[1]) == 3 else ".")
-    elif "." in raw and len(raw.rsplit(".", 1)[1]) == 3:
+        # «1,250» son miles; «0,125» es decimal (un entero 0 no lleva separador de miles).
+        thousands = len(raw.rsplit(",", 1)[1]) == 3 and raw.split(",", 1)[0].lstrip("0") != ""
+        raw = raw.replace(",", "" if thousands else ".")
+    elif raw.count(".") > 1:
+        # «12.500.000» solo puede ser separador de miles; un único punto se lee como decimal.
         raw = raw.replace(".", "")
     value = float(raw)
     if not math.isfinite(value):
@@ -99,7 +103,6 @@ def _extract_generic(text: str) -> dict:
         text, re.IGNORECASE,
     )
     numeric_month = re.search(r"(?:mes|per[ií]odo)\s*:?\s*(0?[1-9]|1[0-2])[/\-](20\d{2})\b", text, re.IGNORECASE)
-    now = datetime.now(timezone(timedelta(hours=-5)))
     if month and month[1].lower() in MONTH_MAP:
         mm, short = MONTH_MAP[month[1].lower()]
         ym, label = f"{month[2]}-{mm}", f"{short} {month[2]}"
@@ -107,14 +110,20 @@ def _extract_generic(text: str) -> dict:
         mm = int(numeric_month[1])
         ym, label = f"{numeric_month[2]}-{mm:02d}", f"{mm:02d}/{numeric_month[2]}"
     else:
-        ym, label = now.strftime("%Y-%m"), now.strftime("%m/%Y")
+        # Sin período impreso no se asume el mes actual: el recibo quedaría en un mes que no le corresponde.
+        raise ValueError("No se pudo identificar el mes facturado en el recibo.")
 
-    energy = re.search(rf"{_NUMBER}\s*(MWh|kWh)\b", text, re.IGNORECASE)
+    # Solo la energía rotulada como consumo: otros números con kWh (lecturas, tarifas) no son el consumo del mes.
+    energy = re.search(
+        rf"(?:consumo|energ[ií]a\s+(?:activa|consumida|facturada))[^\n\d]{{0,30}}{_NUMBER}\s*(MWh|kWh)\b",
+        text, re.IGNORECASE,
+    )
     reactive = re.search(rf"(?:cargo\s+(?:por\s+)?|energ[ií]a\s+)?reactiva\s*:\s*{_CURRENCY}\s*{_NUMBER}", text, re.IGNORECASE)
     total_usd = _number(total[2]) if (total[1] or "").upper() in {"US$", "USD"} else 0.0
     total_pen = 0.0 if total_usd else _number(total[2])
     energy_kwh = _number(energy[1]) * (1000 if energy[2].lower() == "mwh" else 1) if energy else 0
-    payload = {"ym": ym, "label": label, "total_pen": total_pen, "total_usd": total_usd, "medidor_kwh": energy_kwh}
+    payload = {"ym": ym, "label": label, "total_pen": total_pen, "total_usd": total_usd, "medidor_kwh": energy_kwh,
+               "parser_version": PARSER_VERSION, "format": "generico"}
     if reactive:
         key = "reactive_usd" if reactive[1].upper() in {"US$", "USD"} else "reactiva_pen_con_igv"
         payload[key] = _number(reactive[2])
@@ -134,13 +143,15 @@ def parse_invoice(content: bytes, filename: str, *, kallpa_only: bool = False) -
         parsed = None
     if parsed and re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", parsed["ym"]):
         # Conserva los campos de análisis. El PDF original queda como un archivo privado.
-        metrics = {key: value for key, value in parsed.items() if isinstance(value, (int, float))}
+        metrics = {key: value for key, value in parsed.items()
+                   if isinstance(value, (int, float)) and not isinstance(value, bool)}
         if not all(math.isfinite(value) for value in metrics.values()):
             raise ValueError("El recibo contiene un importe inválido.")
         if kallpa_only and not parsed.get("suministro"):
             raise InvalidDocument("No se pudo leer el punto de suministro del recibo Kallpa.")
-        return {**metrics, "ym": parsed["ym"], "label": parsed["label"],
-                "suministro": parsed.get("suministro", "")}, ext, mime
+        texts = {key: parsed[key] for key in _KALLPA_TEXT if parsed.get(key)}
+        return {**metrics, **texts, "suministro": parsed.get("suministro", ""), "format": "kallpa",
+                "validation": parsed["validation"]}, ext, mime
     if kallpa_only:
         raise InvalidDocument("No se pudo leer el formato del recibo Kallpa.")
     try:
@@ -163,6 +174,32 @@ def parse_invoice(content: bytes, filename: str, *, kallpa_only: bool = False) -
     except Exception as exc:
         raise ValueError("No se pudo leer el PDF. Comprueba que el archivo sea válido.") from exc
     return _extract_generic(text), ext, mime
+
+
+def refresh_invoices(rows: list[dict]) -> list[dict]:
+    """Relee desde su PDF original los recibos guardados con un lector anterior, sin cambiar el archivo."""
+    refreshed = []
+    for row in rows:
+        payload = row["payload"]
+        if payload.get("parser_version") == PARSER_VERSION or not row.get("asset_key"):
+            refreshed.append(row)
+            continue
+        content = storage.get_asset(row["asset_key"])
+        try:
+            parsed = parse_invoice(content, Path(row["asset_key"]).name)[0] if content else None
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed["ym"] != row["ym"]:
+            # Si el PDF ya no se lee igual, se conserva lo guardado.
+            refreshed.append(row)
+            continue
+        updated = {**row, "payload": parsed}
+        try:
+            storage.put_invoice(updated, replace=True)
+        except (SiteNotFound, APIError, OSError):
+            pass
+        refreshed.append(updated)
+    return refreshed
 
 
 def invoice_record(owner: str, site_id: str, payload: dict, ext: str) -> dict:

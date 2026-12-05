@@ -70,14 +70,15 @@ def site_history(site: dict) -> dict | None:
     return historical_replay.published_history(*_base_asset(site), progress)
 
 
-def _rate(owner: str, site_id: str, *, before: str | None = None) -> float:
+def _rate(owner: str, site_id: str, *, before: str | None = None) -> float | None:
+    """Costo promedio por kWh del último recibo; sin recibo no hay tarifa que aplicar."""
     invoice = next((row["payload"] for row in reversed(storage.invoices(owner, site_id))
                     if before is None or row["ym"] < before), {})
     energy = invoice.get("medidor_kwh", 0) or 0
     total = (invoice.get("total_pen", 0) or 0) + (invoice.get("total_usd", 0) or 0) * settings.DEFAULT_EXCHANGE_RATE_PEN
     if energy > 0 and total > 0:
         return total / energy
-    return .55
+    return None
 
 
 def _scaled_points(floors: list, factor: float, demand: float, numbers: dict[str, int]) -> list[dict]:
@@ -149,7 +150,8 @@ def publish_datasets(now: datetime, *, selected: dict | None = None) -> None:
                 "blocks_received": previous.get("blocks_received", 0) + 1,
                 "records_processed": previous.get("records_processed", 0) + count,
                 "latest_readings": floors if is_base else _scaled_points(floors, factor, power, numbers),
-                "estimated_hourly_pen": round(power * _rate(owner, site_id, before=before), 2), "active_alerts": [],
+                "estimated_hourly_pen": (round(power * rate, 2) if (rate := _rate(owner, site_id, before=before)) else None),
+                "active_alerts": [],
             }
             if is_base:
                 snapshot.update(progress)

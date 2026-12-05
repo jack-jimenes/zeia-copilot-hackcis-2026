@@ -48,6 +48,8 @@ def execute_tool(name: str, args: dict, dashboard: dict) -> tuple[dict, dict]:
     if name == "get_monthly_forensic":
         selected = dashboard["current_kpis"]
         result = {field: selected.get(field, 0) for field in FORENSIC_FIELDS}
+        result["mes_base_del_efecto_mercado"] = selected.get("base_ym")
+        result["comparacion_con_mes_anterior"] = dashboard.get("monthly_change")
         tc = float(dashboard.get("exchange_rate") or 3.75)
         if not result.get("desperdicio_nocturno_usd") and result.get("desperdicio_nocturno_pen"):
             result["desperdicio_nocturno_usd"] = round(result["desperdicio_nocturno_pen"] / tc, 2)
@@ -111,8 +113,9 @@ def execute_tool(name: str, args: dict, dashboard: dict) -> tuple[dict, dict]:
             }
             for row in dashboard["business_areas"] if row["area_id"] in AREA_LABELS
             and (not safe_args or row["area_id"] == safe_args["area"])
-        ]}
-        source = "Reparto estimado por áreas operativas y circuitos medidos"
+        ], "area_solicitada": AREA_LABELS.get(safe_args.get("area", ""), ""),
+            "total_bill_pen": dashboard["current_kpis"]["total_bill_pen"]}
+        source = "Reparto del recibo proporcional a la energía medida por área"
     elif name == "get_peak_and_night_incidents":
         closed = dashboard.get("closed_doors_analysis") or {}
         peak_hp = dashboard.get("peak_demand_hp") or {}
@@ -180,6 +183,7 @@ def execute_tool(name: str, args: dict, dashboard: dict) -> tuple[dict, dict]:
                     for d in (peak_hp.get("devices") or [])
                 ],
                 "impacto_recibo": peak_hp.get("impact_explanation", ""),
+                "evidencia_demanda_coincidente": peak_hp.get("basis", ""),
             },
         }
         source = "Auditoría de anomalías +30 %, consumo nocturno (23:00–07:00) y Hora Punta (18:00–23:00)"

@@ -230,7 +230,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
         const d = target ? boardCable(source, target, junction) : port
           ? roomCable(source, port, (columns === 2 ? width / 2 : 8) + lane, junction) : "";
         const label = [line.nombre, equipment ? equipmentName(equipment) : model.boards.find(board => board.id === destination)?.code,
-          cost == null ? "Pendiente de lecturas" : monthlyMoney(cost)].filter(Boolean).join(" · ");
+          cost == null ? costs.missingCostLabel : monthlyMoney(cost)].filter(Boolean).join(" · ");
         return <g key={`${line.id}/${equipment?.id ?? destination}`} className="cad-blueprint-wire" {...interactive({ kind: "line", id: line.id })}
           aria-label={label} data-tone={loadTone(category)}
           data-agent-equipment={agentTarget?.kind === "line" && line.id === agentTarget.id ? agentTarget.code : undefined}>
@@ -275,7 +275,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
   </div>;
 }
 
-export function CadFloorPlan({ document, floor, costs, technical, initialBoardId, initialLineId, initialEquipmentId, focusCircuit, matchSystem, onOpenZoom, referenceRate, onReferenceRate }: {
+export function CadFloorPlan({ document, floor, costs, technical, initialBoardId, initialLineId, initialEquipmentId, focusCircuit, matchSystem, onOpenZoom }: {
   document: CadExecutive;
   floor: CadFloor;
   costs: Costs;
@@ -286,8 +286,6 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
   focusCircuit?: string;
   matchSystem?: InfrastructureMatcher;
   onOpenZoom: () => void;
-  referenceRate: number;
-  onReferenceRate: (rate: number) => void;
 }) {
   const model = useMemo(() => floorModel(document, floor), [document, floor]);
   const systemTrace = matchSystem ? traceSystem(model, floor, matchSystem) : undefined;
@@ -324,14 +322,9 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
       {technical && <button type="button" className="simple-link" onClick={onOpenZoom}><Maximize2 size={14}/> Ampliar vista técnica</button>}
       <div className="cad-floor-plan-amount">
         <span>Gasto mensual estimado</span>
-        <strong>{monthly == null ? "Pendiente de lecturas" : monthlyMoney(monthly)}</strong>
+        <strong>{monthly == null ? costs.missingCostLabel : monthlyMoney(monthly)}</strong>
       </div>
       {floorAmount?.share != null && <p className="cad-floor-plan-share">{percent.format(floorAmount.share)}% del gasto total del edificio</p>}
-      {costs.usesReferenceRate && <label className="cad-floor-plan-rate">Tarifa de referencia
-        <span>S/ <input aria-label="Tarifa de referencia en soles por kWh" type="number" min="0.0001" step="any" defaultValue={referenceRate}
-          onChange={event => { if (event.currentTarget.valueAsNumber > 0) onReferenceRate(event.currentTarget.valueAsNumber); }}
-          onBlur={event => { event.currentTarget.value = String(referenceRate); }}/> /kWh</span>
-      </label>}
     </header>
     {model.boards.length || model.rooms.length ? <figure className="cad-floor-plan-figure">
       <figcaption>
@@ -366,7 +359,7 @@ export function CadFloorPlan({ document, floor, costs, technical, initialBoardId
         <button type="button" className="primary-action" onClick={() => setSimulatedLine(line.id)}>Simular apagado fuera de horario</button>
         {simulatedLine === line.id && <p className="cad-impact-result" role="status">{monthlySavings != null
           ? <>Apagar este circuito de 00:00 a 07:00 ahorraría <strong>{monthlyMoney(monthlySavings)}</strong>.</>
-          : "Faltan lecturas de madrugada para estimar el ahorro de este circuito."}</p>}
+          : costs.rate === null ? costs.missingCostLabel : "Faltan lecturas de madrugada para estimar el ahorro de este circuito."}</p>}
       </>}
     </section>}
   </article>;

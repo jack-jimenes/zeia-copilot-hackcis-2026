@@ -50,7 +50,7 @@ def _intent(question: str) -> tuple[str, dict]:
         return "simulate_executive_savings", {"num_sites": min(int(count[1]), 300)} if count else {}
     if re.search(
         r"anomalia|30\s*%|sobreconsumo|mes anterior|fantasma|madrugada|puertas cerradas|23:00|11\s*p\.?m|"
-        r"hora punta|18:00|6\s*p\.?m|pico.*simult|simult.*pico|5 veces|dispositivos.*pico|causan.*pico|"
+        r"hora punta|18:00|6\s*p\.?m|pico.*simult|simult.*pico|dispositivos.*pico|causan.*pico|"
         r"desperdicio|noche|nocturn|picos|oportunidad|medidas",
         text,
     ):
@@ -64,9 +64,14 @@ def _intent(question: str) -> tuple[str, dict]:
 def _deterministic(name: str, result: dict) -> str:
     if name == "query_circuit_metrics":
         lines = []
+        if not result["areas"]:
+            area = result.get("area_solicitada") or "cada área"
+            return (f"Sin telemetría por circuito no se puede separar cuánto gasta {area}: el recibo solo informa el total "
+                    f"del período, S/ {result.get('total_bill_pen', 0):,.2f}. Carga el histórico de medidores para verlo.")
         for row in result["areas"]:
             lines.append(
-                f"{row['area']}: gasto estimado S/ {row['cost_pen']:,.2f} y ahorro por validar de S/ {row['monthly_savings_pen']:,.2f} al mes."
+                f"{row['area']}: S/ {row['cost_pen']:,.2f} del recibo según su energía medida"
+                + (f" y S/ {row['monthly_savings_pen']:,.2f} al mes evitables." if row["monthly_savings_pen"] > 0 else ".")
             )
             for anom in row.get("anomalias_30_pct") or []:
                 lines.append(
@@ -101,8 +106,9 @@ def _deterministic(name: str, result: dict) -> str:
         if night.get("aire_acondicionado_consumo_alto"):
             flags.append("Aire Acondicionado")
         night_detail = (
-            f"Consumo fantasma con puertas cerradas (23:00 a 07:00): se queman S/ {night.get('costo_pen', 0):,.2f} "
-            f"(US$ {night.get('costo_usd', 0):,.2f}) al mes"
+            f"Con puertas cerradas (23:00 a 07:00) se consumieron {night.get('night_kwh', 0):,.0f} kWh; "
+            f"S/ {night.get('costo_pen', 0):,.2f} (US$ {night.get('costo_usd', 0):,.2f}) superan las noches más "
+            f"eficientes de cada circuito"
         )
         if flags:
             circs = ", ".join(
@@ -123,8 +129,8 @@ def _deterministic(name: str, result: dict) -> str:
             sections.append(
                 f"Pico en Hora Punta (18:00 a 23:00): {peak['peak_kw']:,.1f} kW{when}. "
                 f"Dispositivos responsables: {dev_text}. "
-                f"Ese pico simultáneo infla hasta 5 veces el costo de potencia del recibo "
-                f"(impacto recuperable: S/ {peak.get('recoverable_peak_pen', 0):,.2f} / US$ {peak.get('recoverable_peak_usd', 0):,.2f} al mes)."
+                f"{peak.get('evidencia_demanda_coincidente', '')} "
+                f"(evitable en potencia: S/ {peak.get('recoverable_peak_pen', 0):,.2f} / US$ {peak.get('recoverable_peak_usd', 0):,.2f} al mes)."
             )
 
         opps = result.get("oportunidades") or []

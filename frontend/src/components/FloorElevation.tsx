@@ -33,12 +33,13 @@ function Storey({ kind, ground }: { kind: Exclude<StoreyKind, "unassigned">; gro
   </svg>;
 }
 
-export function FloorElevation({ levels, selected, onSelect, labelledBy, controls }: {
+export function FloorElevation({ levels, selected, onSelect, labelledBy, controls, missingCostLabel }: {
   levels: ElevationLevel[];
   selected: string;
   onSelect: (id: string) => void;
   labelledBy: string;
   controls: string;
+  missingCostLabel: string;
 }) {
   const ordered = [...levels].sort((a, b) =>
     Number(a.id === "sin-piso") - Number(b.id === "sin-piso") || b.order - a.order);
@@ -56,7 +57,7 @@ export function FloorElevation({ levels, selected, onSelect, labelledBy, control
           <span className="cad-elevation-column" aria-hidden="true">{kind !== "unassigned" && <Storey kind={kind} ground={ground}/>}</span>
           <strong className="cad-floor-name">{floorName}</strong>
           <span className="cad-floor-amount" data-missing={level.spend == null}>
-            {level.spend == null ? "Pendiente de lecturas" : `${formatInfrastructureSpend(level.spend)}/mes`}
+            {level.spend == null ? missingCostLabel : `${formatInfrastructureSpend(level.spend)}/mes`}
           </span>
           <span className="cad-floor-reserve" data-available={level.reserves > 0}>{level.reserves} en reserva</span>
           <ChevronRight className="cad-floor-arrow" size={16} aria-hidden="true"/>

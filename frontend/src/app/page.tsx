@@ -25,7 +25,7 @@ import type {
   PortfolioPayload,
   SimulationResult,
 } from "@/lib/types";
-import { EnergyReport } from "@/components/EnergyReport";
+import { AnnualEnergyReport, EnergyReport } from "@/components/EnergyReport";
 import { BuildingExplorer } from "@/components/BuildingExplorer";
 import { PortfolioView } from "@/components/PortfolioView";
 import { PeakShavingSim } from "@/components/PeakShavingSim";
@@ -39,7 +39,6 @@ import { ZeiaAvatar, ZeiaLoading } from "@/components/ZeiaLoading";
 import type { InfrastructureTarget } from "@/lib/infrastructure";
 
 const tc = 3.75;
-const initialReportMonth = "2026-07";
 const corteTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const replayTime = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
@@ -135,6 +134,7 @@ function releaseAudio(audio: HTMLAudioElement | null, objectUrl: string | null) 
 
 function ManagerConsole({ user }: { user: ManagerUser }) {
   const [selectedMonth, setSelectedMonth] = useState<string | undefined>(undefined);
+  const [annualYear, setAnnualYear] = useState<string>();
   const [siteId, setSiteId] = useState<string>();
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [portfolioState, setPortfolioState] = useState<{ request: string; data?: PortfolioPayload; error?: string }>();
@@ -180,6 +180,8 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
   const pending = !currentDashboard;
   const activeReportSite = dashboard?.site_id;
   const activeReportMonth = dashboard?.selected_month;
+  const years = [...new Set(dashboard?.active_months.map(period => period.ym.slice(0, 4)))].sort().reverse();
+  const annualReport = activeView === "overview" && !extra && annualYear && years.includes(annualYear) ? annualYear : undefined;
   const activeSiteId = activeReportSite;
   const dashboardReady = Boolean(currentDashboard && !currentDashboard.error && dashboard && !dashboard.empty_state);
   const portfolioRequest = JSON.stringify([activeReportMonth, retry, portfolioAttempt]);
@@ -269,15 +271,8 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    const loadDashboard = async () => {
-      const data = await fetchDashboard(tc, selectedMonth ?? initialReportMonth, siteId, controller.signal);
-      if (!selectedMonth && !data.empty_state && data.selected_month !== initialReportMonth) {
-        const july = data.active_months.filter(item => item.ym.endsWith("-07")).at(-1)?.ym;
-        return fetchDashboard(tc, july, data.site_id || siteId, controller.signal);
-      }
-      return data;
-    };
-    loadDashboard().then(data => {
+    // Sin mes elegido, el servidor abre el período más reciente: el mes en curso.
+    fetchDashboard(tc, selectedMonth, siteId, controller.signal).then(data => {
         if (controller.signal.aborted) return;
         setDashboard(data);
         setDashboardResult({ request: dashboardRequest });
@@ -444,6 +439,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
   }
 
   function showAgentGuide(guide: AgentGuide) {
+    setAnnualYear(undefined);
     setExtra(null);
     setInspection(undefined);
     const destinations = [...new Set(guide.targets?.length ? guide.targets : [guide.kind])];
@@ -457,6 +453,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
     setAgentGuide({ ...guide, kind, targets });
   }
   function changeContext(nextSite: string, month: string | undefined) {
+    setAnnualYear(undefined);
     if (nextSite === dashboard?.site_id && (month === undefined || month === dashboard.selected_month)) return;
     setSiteId(nextSite);
     setSelectedMonth(month);
@@ -480,6 +477,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
   }
 
   function openSimulator() {
+    setAnnualYear(undefined);
     setActiveView("overview");
     setExtra("simulator");
   }
@@ -572,7 +570,16 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
             </label>
             <label className="context-control" data-tour="report-period">
               <CalendarDays size={16} aria-hidden="true"/><span className="sr-only">Mes</span>
-              <select aria-label="Período" value={dashboard.selected_month} onChange={event => changeContext(dashboard.site_id, event.target.value)}>
+              <select aria-label="Período" value={annualReport ? `year-${annualReport}` : dashboard.selected_month} onChange={event => {
+                const period = event.target.value;
+                if (period.startsWith("year-")) {
+                  setAnnualYear(period.slice(5));
+                  setAgentGuide(null);
+                  stopVoice();
+                  setBannerInsight(null);
+                } else changeContext(dashboard.site_id, period);
+              }}>
+                {activeView === "overview" && !extra && years.map(year => <option key={year} value={`year-${year}`}>Consolidado {year}</option>)}
                 {dashboard.active_months.map(month => <option key={month.ym} value={month.ym}>{formatReportMonth(month.ym, month.label)}</option>)}
               </select>
               <ChevronDown className="context-chevron" size={14} aria-hidden="true"/>
@@ -581,7 +588,7 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
           </div>
         </div>
         {bannerInsight && <p role="status" className="status-note">{bannerInsight}</p>}
-        <div className="section-support">
+        {!annualReport && <div className="section-support">
           {liveCost != null
             ? <p><strong>{formatPEN(liveCost)}/h estimados</strong> · {status?.source === "base_gateway" ? "Flujo base" : "Último corte"}</p>
             : !status?.is_live && <p>{dashboard.data_status}</p>}
@@ -589,17 +596,18 @@ function ManagerConsole({ user }: { user: ManagerUser }) {
             {isSpeaking ? <Square size={14} aria-hidden="true"/> : <Volume2 size={17} aria-hidden="true"/>}
             {voiceLabel}
           </button>
-        </div>
-        {Boolean(status?.active_alerts.length) && <ul className="mb-4 space-y-2" aria-label="Alertas de consumo">
-          {status?.active_alerts.map(alert => <li key={alert.kind} className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
+        </div>}
+        {Boolean(status?.active_alerts.length) && (activeView !== "overview" || !dashboard.anomaly_report) && <ul className="mb-4 space-y-2" aria-label="Alertas de consumo">
+          {status?.active_alerts.map(alert => <li key={alert.event_id ?? alert.kind} className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
             <strong>{alert.title}</strong>
             <p className="mt-1">{alert.message}</p>
           </li>)}
         </ul>}
         {voiceLoading ? <ZeiaLoading layout="inline" title="Preparando el resumen de voz…"/> :
           (voiceScript || voiceBadge) && <p role="status" className="status-note">{voiceScript} {voiceBadge && <small>{voiceScript && " · "}{voiceBadge}</small>}</p>}
-          {activeView === "overview" && !extra && <EnergyReport key={dashboard.site_id} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}
-            usageGuide={agentGuide?.kind === "consumption" ? agentGuide : undefined}/>}
+          {activeView === "overview" && !extra && (annualReport
+            ? <AnnualEnergyReport year={annualReport} data={dashboard} onMonth={m => changeContext(dashboard.site_id, m)}/>
+            : <EnergyReport key={dashboard.site_id + dashboard.selected_month} data={dashboard} onInspect={inspect} onMonth={m => changeContext(dashboard.site_id,m)} onApproval={updateApproval}/>)}
           {activeView === "infrastructure" && <BuildingExplorer data={dashboard} areaId={inspection?.areaId}
             onArea={areaId => setInspection(areaId ? { areaId } : undefined)} focusFloorLabel={inspection?.floorLabel}
             onPlan={() => setUnifilarOpen(true)} catalogRevision={retry} focusCircuit={focusedEquipment ?? inspection?.circuitId}/>}

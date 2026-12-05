@@ -9,13 +9,13 @@ export const DEMO_TOUR_PENDING_KEY = "zeia_demo_tour_pending";
 const destinations: Record<AgentTarget, [string, string, string]> = {
   period: ["report-period", "Periodo consultado", "Zeia seleccionó el mes que pediste."],
   bill: ["agent-bill", "Total del recibo", "Aquí se muestra el importe facturado para el periodo."],
-  consumption: ["agent-consumption", "Consumo del mes", "El mes consultado está resaltado en el gráfico."],
+  consumption: ["agent-consumption", "Consumo del mes", "Aquí aparece la energía del período seleccionado y su fuente."],
   reactive: ["agent-reactive", "Cargo por reactiva", "Revisa el exceso facturado y su impacto en el gasto."],
   equipment: ["agent-infrastructure", "Equipo medido", "Este punto del plano está vinculado a las lecturas consultadas."],
   infrastructure: ["agent-infrastructure", "Infraestructura", "Explora pisos y circuitos de la sede."],
   peak: ["agent-peak", "Pico en hora punta", "Revisa la demanda simultánea y los equipos identificados en ese corte."],
   night: ["agent-night", "Consumo con la tienda cerrada", "Aquí se estima el costo de la operación fuera del horario de atención."],
-  anomalies: ["agent-anomalies", "Variaciones de consumo", "El panel compara las lecturas con el mes anterior usando el umbral del 30 %."],
+  anomalies: ["agent-anomalies", "Consumo fuera de lo habitual", "Revisa cuándo ocurrió, dónde y cuál fue el impacto estimado."],
   opportunities: ["opportunities", "Oportunidades de ahorro", "Revisa las medidas y el ahorro estimado de la sede."],
   simulator: ["simulate-savings", "Simular ahorro", "Prueba cambios de consumo y compara el impacto estimado."],
 };
@@ -37,6 +37,15 @@ export function startAgentTour(guide: AgentGuide, finish: () => void, advance?: 
       return;
     }
     observer.disconnect();
+    for (let node = target.parentElement; node; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement) node.open = true;
+      if (node instanceof HTMLDialogElement && !node.open) {
+        // El cuadro queda en la capa superior y contiene su propio foco y cierre.
+        node.showModal();
+        (advance ?? finish)();
+        return;
+      }
+    }
     window.clearTimeout(timeout);
     tour = driver({
       nextBtnText: "Siguiente",
@@ -76,7 +85,7 @@ export function startZeiaTour() {
       popover: {
         title: "Factura y consumo",
         description:
-          "Compara tu factura en soles contra el consumo real en MWh y descubre si subió por tarifa externa o por consumo evitable.",
+          "Revisa el gasto facturado y cómo cambió frente al mes anterior.",
       },
     },
     {
