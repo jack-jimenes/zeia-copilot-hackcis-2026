@@ -12,7 +12,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { fetchAgentSuggestions, streamAgentChat } from "@/lib/api";
+import { fetchAgentSuggestions, hasAgentGeminiKey, setAgentGeminiKey, streamAgentChat } from "@/lib/api";
 import type { AgentGuide, AgentTurn, ToolTraceStep } from "@/lib/types";
 import { useAgentVoice } from "@/lib/useAgentVoice";
 import { ZeiaAvatar } from "./ZeiaLoading";
@@ -70,7 +70,6 @@ const PHASES = {
   speaking: "Zeia está respondiendo…",
 };
 
-const GEMINI_KEY_STORAGE = "zeia_gemini_api_key";
 const SESSION_STORAGE_PREFIX = "zeia_agent_session_";
 
 const SHORT_MONTHS = [
@@ -175,10 +174,9 @@ export function LinearAgentDrawer({
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Estado de configuración de GEMINI_API_KEY (botón de engranaje en encabezado)
   const [showSettings, setShowSettings] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [savedApiKey, setSavedApiKey] = useState("");
+  const [hasSavedApiKey, setHasSavedApiKey] = useState(hasAgentGeminiKey);
   const [apiKeySavedToast, setApiKeySavedToast] = useState(false);
 
   // Memoria conversacional y sesión estable por sede
@@ -197,13 +195,6 @@ export function LinearAgentDrawer({
 
   useEffect(() => {
     input.current?.focus();
-    try {
-      const storedKey = window.localStorage.getItem(GEMINI_KEY_STORAGE) ?? "";
-      setSavedApiKey(storedKey);
-      setApiKeyInput(storedKey);
-    } catch {
-      // localStorage no disponible
-    }
     return () => request.current?.abort();
   }, []);
 
@@ -224,14 +215,7 @@ export function LinearAgentDrawer({
     if (messages.length) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      const suggestionParams = {
-        tc,
-        month: selectedMonth,
-        site_id: siteId,
-        ...(savedApiKey ? { gemini_api_key: savedApiKey } : {}),
-      } as Parameters<typeof fetchAgentSuggestions>[0];
-
-      fetchAgentSuggestions(suggestionParams, controller.signal)
+      fetchAgentSuggestions({ tc, month: selectedMonth, site_id: siteId }, controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
           setSuggestions(result.questions);
@@ -251,32 +235,22 @@ export function LinearAgentDrawer({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [siteId, selectedMonth, tc, messages.length, suggestionAttempt, savedApiKey]);
+  }, [siteId, selectedMonth, tc, messages.length, suggestionAttempt]);
 
   function saveApiKey() {
-    const trimmed = apiKeyInput.trim();
-    try {
-      if (trimmed) {
-        window.localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
-      } else {
-        window.localStorage.removeItem(GEMINI_KEY_STORAGE);
-      }
-    } catch {
-      // Ignorar errores de cuota de almacenamiento
-    }
-    setSavedApiKey(trimmed);
-    setApiKeySavedToast(true);
+    const active = setAgentGeminiKey(apiKeyInput);
+    setApiKeyInput("");
+    setHasSavedApiKey(active);
+    setSuggestionAttempt((attempt) => attempt + 1);
+    setApiKeySavedToast(active);
     window.setTimeout(() => setApiKeySavedToast(false), 1800);
   }
 
   function clearApiKey() {
-    try {
-      window.localStorage.removeItem(GEMINI_KEY_STORAGE);
-    } catch {
-      // Ignorar errores de cuota de almacenamiento
-    }
+    setAgentGeminiKey("");
     setApiKeyInput("");
-    setSavedApiKey("");
+    setHasSavedApiKey(false);
+    setSuggestionAttempt((attempt) => attempt + 1);
     setApiKeySavedToast(false);
   }
 
@@ -327,7 +301,6 @@ export function LinearAgentDrawer({
         previous_targets:
           context.current.guide?.targets ??
           (context.current.guide ? [context.current.guide.kind] : undefined),
-        ...(savedApiKey ? { gemini_api_key: savedApiKey } : {}),
       } as Parameters<typeof streamAgentChat>[0];
 
       await streamAgentChat(
@@ -461,8 +434,8 @@ export function LinearAgentDrawer({
             aria-label="Configurar API Key de Gemini"
             aria-expanded={showSettings}
             title={
-              savedApiKey
-                ? "Gemini API Key guardada en este navegador"
+              hasSavedApiKey
+                ? "Clave Gemini activa en esta sesión"
                 : "Configurar Gemini API Key"
             }
           >
@@ -482,7 +455,7 @@ export function LinearAgentDrawer({
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <strong className="text-[#1f3b2e]">Clave Gemini (opcional)</strong>
             <span className="text-[#53675d]">
-              {savedApiKey ? "Guardada en navegador" : "Modo motor local"}
+              {hasSavedApiKey ? "Activa hasta cerrar sesión o recargar" : "Sin clave personal"}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -491,18 +464,20 @@ export function LinearAgentDrawer({
               aria-label="GEMINI_API_KEY"
               value={apiKeyInput}
               onChange={(event) => setApiKeyInput(event.target.value)}
-              placeholder="AIza… (se guarda solo en localStorage)"
+              autoComplete="off"
+              placeholder="Ingresa tu clave Gemini"
               className="min-w-0 flex-1 rounded border border-[#cdd8d0] bg-white px-2.5 py-1.5 text-xs text-[#1a281f]"
             />
             <button
               type="button"
               className="approval-button"
+              disabled={!apiKeyInput.trim()}
               onClick={saveApiKey}
             >
               {apiKeySavedToast ? <Check size={14} /> : null}
               {apiKeySavedToast ? "Guardada" : "Guardar"}
             </button>
-            {savedApiKey && (
+            {hasSavedApiKey && (
               <button
                 type="button"
                 className="simple-link"
