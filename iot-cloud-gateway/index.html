@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Administración ZEIA</title>
+  <meta name="theme-color" content="#0b271e">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@500;600&display=swap">
   <link rel="stylesheet" href="admin.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -77,10 +81,44 @@
         </section>
         <p id="context-empty" class="context-empty" hidden></p>
         <section id="site-record" class="site-record" aria-labelledby="site-title" hidden>
-          <div class="record-heading">
-            <h2 id="site-title" tabindex="-1"></h2>
-            <p id="site-responsible"></p>
-          </div>
+          <header class="record-hero">
+            <div class="record-hero-top">
+              <div class="record-hero-title">
+                <span class="record-label">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6M9 9h.01M15 9h.01M9 13h.01M15 13h.01"/></svg>
+                  Ficha operativa
+                </span>
+                <h2 id="site-title" tabindex="-1"></h2>
+                <p id="site-responsible"></p>
+              </div>
+              <div class="live-state">
+                <strong id="telemetry-state"></strong>
+                <span id="telemetry-points" class="telemetry-points" hidden></span>
+              </div>
+            </div>
+            <dl class="hero-metrics" aria-live="polite">
+              <div data-accent>
+                <dt>Demanda ahora</dt>
+                <dd class="hero-value"><strong id="telemetry-demand">—</strong></dd>
+                <dd class="hero-note">Suma de los medidores de cabecera</dd>
+              </div>
+              <div>
+                <dt>Costo estimado</dt>
+                <dd class="hero-value"><strong id="telemetry-cost">—</strong></dd>
+                <dd class="hero-note">Con la tarifa del último recibo</dd>
+              </div>
+              <div>
+                <dt>Última sincronización</dt>
+                <dd class="hero-value"><strong id="telemetry-time">—</strong></dd>
+                <dd id="telemetry-age" class="hero-note">Pendiente</dd>
+              </div>
+              <div>
+                <dt>Intervalo de corte</dt>
+                <dd class="hero-value"><strong id="telemetry-interval">15 min</strong></dd>
+                <dd class="hero-note">Un corte por cada cuarto de hora</dd>
+              </div>
+            </dl>
+          </header>
           <div class="record-base">
             <section class="record-block" aria-labelledby="schedule-heading">
               <h3 id="schedule-heading">Horario del local</h3>
@@ -119,6 +157,7 @@
           <div class="record-grid">
             <section class="record-block" aria-labelledby="files-heading">
               <h3 id="files-heading">Control mensual de recibos eléctricos</h3>
+              <p id="invoice-progress" class="invoice-progress" hidden></p>
               <ul id="invoice-list" class="invoice-list"></ul>
               <form id="invoice-form" class="document-form">
                 <div class="document-actions">
@@ -134,28 +173,18 @@
             </section>
             <section class="record-block" aria-labelledby="telemetry-heading">
               <h3 id="telemetry-heading">Telemetría IoT en vivo</h3>
-              <div class="telemetry-readout" aria-live="polite">
-                <div class="telemetry-summary">
-                  <strong id="telemetry-state"></strong>
-                  <span id="telemetry-points" class="telemetry-points" hidden></span>
-                </div>
-                <dl class="telemetry-metrics">
-                  <div>
-                    <dt>Última sincronización</dt>
-                    <dd class="telemetry-value"><strong id="telemetry-time">—</strong></dd>
-                    <dd id="telemetry-age" class="telemetry-age">Pendiente</dd>
-                  </div>
-                  <div>
-                    <dt>Intervalo de corte</dt>
-                    <dd class="telemetry-value"><strong id="telemetry-interval">15 min</strong></dd>
-                  </div>
-                </dl>
-                <p id="telemetry-spend" hidden></p>
+              <div id="telemetry-mains" class="mains" hidden>
+                <p class="mains-caption">Reparto de la demanda entre los medidores de cabecera</p>
+                <div class="mains-bar" aria-hidden="true"></div>
+                <ul class="mains-legend"></ul>
               </div>
               <button id="link-telemetry" class="secondary" type="button" hidden>Vincular flujo de telemetría (Dataset base)</button>
               <div class="devices-heading">
-                <h4>Dispositivos y vinculación</h4>
-                <button id="refresh" type="button">Actualizar lecturas</button>
+                <h4>Submedidores y vinculación</h4>
+                <button id="refresh" type="button" class="ghost">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+                  Actualizar lecturas
+                </button>
               </div>
               <div id="device-list" class="devices"></div>
               <details id="device-overflow" class="device-overflow" hidden>
