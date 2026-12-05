@@ -131,6 +131,7 @@ class CuratedCadExecutivePayload(BaseModel):
     conexiones_identificadas: list[dict]
     por_revisar: list[dict]
     metricas_auditoria: dict
+    red_electrica: dict | None = None
     boards: list[dict] | None = None
     outlets: list[dict] | None = None
 
@@ -417,7 +418,47 @@ def _chat_dashboard(req: SiteRequest, user: dict, month: str | None = None) -> d
                                       owner_id=user["id"], include_agent_data=True)
     if dashboard["empty_state"]:
         raise HTTPException(404, detail="Selecciona una sede para consultar sus datos.")
+    dashboard["agent_data"]["red_electrica"] = _site_network(user["id"], dashboard.get("site_id"))
     return dashboard
+
+
+def _site_network(owner: str, site: str | None) -> dict | None:
+    """Grafo eléctrico del unifilar de la sede, si ya fue procesado."""
+    if not site:
+        return None
+    try:
+        record = storage.get_site(owner, site)
+        if storage.get_asset(asset_key(owner, site, record.get("plan_key"))) is None:
+            return None
+        topology = _cad_topology(owner, site, record)
+        network = topology.get("red_electrica") or (topology.get("executive") or {}).get("red_electrica")
+        return network or _build_missing_network(owner, site, record)
+    except (SiteNotFound, HTTPException, OSError, StorageApiError, ValueError):
+        return None
+
+
+def _build_missing_network(owner: str, site: str, record: dict) -> dict | None:
+    """Un mapa curado no se relee; si le falta la red eléctrica, se arma una vez desde el plano guardado."""
+    if record.get("plan_type") not in CAD_TYPES.values() or not record.get("plan_key"):
+        return None
+    key = asset_key(owner, site, record.get("plan_key"))
+    with _cad_refresh_locks[hash((owner, site)) % len(_cad_refresh_locks)]:
+        topology = _load_cad_topology(key, fresh=True)
+        if network := topology.get("red_electrica"):
+            return network
+        plan = storage.get_asset(record["plan_key"])
+        if not plan:
+            return None
+        try:
+            network = import_unifilar(plan, Path(record["plan_key"]).suffix)[0].get("red_electrica")
+        except (ValueError, OSError):
+            logger.warning("No se pudo armar la red eléctrica desde el plano guardado.")
+            return None
+        if network:
+            topology["red_electrica"] = network
+            storage.put_asset(key, json.dumps(topology, ensure_ascii=False).encode("utf-8"),
+                              "application/json", overwrite=True)
+        return network
 
 
 @app.post("/api/agent/chat/stream")

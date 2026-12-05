@@ -25,10 +25,11 @@ from app.services.cad_inventory import collect_inventory
 from app.services.cad_executive import build_executive
 from app.services.cad_extraction import archive, extract_text, is_note, nearest_panel, segment
 from app.services.cad_translation import apply_manager_copy
+from app.services.electrical_network import build_network
 from app.services.plan_extractor import _CLASSIFIERS, _plain, normalize_code
 
 CAD_TYPES = {".dwg": "application/acad", ".dxf": "application/dxf"}
-CAD_ANALYSIS_VERSION = 4
+CAD_ANALYSIS_VERSION = 5
 MAX_SEGMENTS = 100_000
 MAX_LABELS = 1_200
 MAX_ENTITIES = 180_000
@@ -593,5 +594,8 @@ def import_unifilar(content: bytes, extension: str, *, save_evidence: Callable[[
     if save_evidence:
         save_evidence(gzip.compress(json.dumps(archive(doc, rows, islands), ensure_ascii=False).encode("utf-8"), compresslevel=3))
     apply_manager_copy(executive, islands)
+    network = build_network(topology, rows)
+    executive["red_electrica"] = network
+    topology["red_electrica"] = network
     topology["executive"] = executive
     return topology, circuits
