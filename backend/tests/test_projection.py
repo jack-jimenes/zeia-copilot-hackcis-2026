@@ -115,3 +115,51 @@ def test_estimated_invoice_carries_measured_volumes():
     assert invoice["estimated"] and invoice["total_pen"] == pytest.approx(7200)
     assert invoice["night_kwh"] == pytest.approx(14400 / 3)
     assert projection.build_outlook({}, [AUGUST], "2026-09", 3.75, latest=True) is None
+
+
+def test_month_without_receipt_compares_same_weekdays_with_current_tariff():
+    weekend = lambda day: 480.0 if day.isoweekday() >= 6 else (264.0 if day.month == 9 else 240.0)  # noqa: E731
+    months = months_from(date(2026, 8, 1), date(2026, 9, 15), kwh=weekend, last_intervals=48)
+    outlook = projection.build_outlook(months, [AUGUST], "2026-09", 3.75, latest=True)
+    progress = projection.month_progress(months, "2026-09", outlook["tariff"])
+    # El 15 tiene medio día de lecturas: solo cuentan del 1 al 14 (10 días laborables y 4 de fin de semana).
+    assert progress["days"] == 14 and progress["first_day"] == "2026-09-01" and progress["last_day"] == "2026-09-14"
+    assert progress["previous_month"] == "2026-08"
+    assert progress["baseline_kwh"] == pytest.approx(10 * 240 + 4 * 480)
+    assert progress["kwh"] == pytest.approx(10 * 264 + 4 * 480)
+    assert progress["delta_kwh"] == pytest.approx(240) and progress["delta_pct"] == pytest.approx(5.6)
+    assert progress["hp_delta_kwh"] == pytest.approx(50) and progress["hfp_delta_kwh"] == pytest.approx(190)
+    assert progress["night_delta_pct"] == pytest.approx(5.6)
+    # Recibo de agosto sin detalle: S/ 0.50 por kWh y cobertura facturado / medido.
+    coverage = 14880 / (21 * 240 + 10 * 480)
+    assert progress["delta_pen"] == pytest.approx(240 * coverage * 0.5, abs=0.05)
+    assert progress["tariff_source_ym"] == "2026-08"
+    assert progress["hp_delta_pen"] + progress["hfp_delta_pen"] == pytest.approx(progress["delta_pen"], abs=0.01)
+
+
+def test_month_progress_needs_a_week_and_lists_equipment_that_changed():
+    months = months_from(date(2026, 8, 1), date(2026, 9, 5))
+    assert projection.month_progress(months, "2026-09", {"priced": False}) is None
+    months = months_from(date(2026, 8, 1), date(2026, 9, 14))
+    months["2026-08"]["circuits"] = {
+        "chiller2": {"energy_kwh": 100 * 31, "covered_hours": 744},
+        "chiller1": {"energy_kwh": 200 * 31, "covered_hours": 744},
+        "tgtr2": {"energy_kwh": 900 * 31, "covered_hours": 744},
+        "tda1": {"energy_kwh": 50 * 31, "covered_hours": 744},
+    }
+    months["2026-09"]["circuits"] = {
+        "chiller2": {"energy_kwh": 150 * 14, "covered_hours": 336},
+        "chiller1": {"energy_kwh": 120 * 14, "covered_hours": 336},
+        "tgtr2": {"energy_kwh": 1500 * 14, "covered_hours": 336},
+        "tda1": {"energy_kwh": 52 * 14, "covered_hours": 336},
+    }
+    catalogue = [{"normalized_code": "chiller2", "friendly_name": "Chiller 2", "area_id": "climatizacion", "parent_code": "tgtr2"},
+                 {"normalized_code": "chiller1", "friendly_name": "Chiller 1", "area_id": "climatizacion", "parent_code": "tgtr2"},
+                 {"normalized_code": "tgtr2", "friendly_name": "Tablero General"},
+                 {"normalized_code": "tda1", "friendly_name": "Alumbrado Piso 1"}]
+    progress = projection.month_progress(months, "2026-09", {"priced": False}, catalogue)
+    # Sin tarifa no hay soles; el tablero que agrupa a los chillers y los cambios menores al 10 % no se listan.
+    assert progress["delta_pen"] is None and progress["hp_delta_pen"] is None and progress["tariff_source_ym"] is None
+    assert [row["circuit_id"] for row in progress["circuits"]] == ["chiller1", "chiller2"]
+    assert progress["circuits"][0]["delta_kwh_day"] == pytest.approx(-80) and progress["circuits"][1]["delta_pct"] == pytest.approx(50)
+    assert projection.previous_ym("2026-01") == "2025-12" and projection.previous_ym("2026-09") == "2026-08"

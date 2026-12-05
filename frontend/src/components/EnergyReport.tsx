@@ -1,11 +1,11 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, ChartNoAxesCombined, Lightbulb, Printer, ReceiptText, X } from "lucide-react";
+import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarRange, ChartNoAxesCombined, Lightbulb, Printer, ReceiptText, X, Zap } from "lucide-react";
 import type { ChartOptions } from "chart.js";
 import { Bar } from "react-chartjs-2";
 import { formatPEN, formatReportMonth, postToggleAction } from "@/lib/api";
-import type { DashboardPayload, MeterForecast, SavingsLedgerItem } from "@/lib/types";
+import type { DashboardPayload, MeterForecast, MonthProgress, SavingsLedgerItem } from "@/lib/types";
 import type { InfrastructureTarget } from "@/lib/infrastructure";
 import { AnomalyPanel } from "./AnomalyPanel";
 import { BillBreakdownPanel } from "./BillBreakdown";
@@ -19,6 +19,7 @@ export const areaTitles: Record<string, string> = {
 };
 
 const money = (value: number) => "S/ " + value.toLocaleString("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const wholeMoney = (value: number) => "S/ " + value.toLocaleString("es-PE", { maximumFractionDigits: 0 });
 const direction = (value: number) => value < 0 ? "menos" : "más";
 const difference = (value: number) => value === 0 ? "Sin cambio" : money(Math.abs(value)) + " " + direction(value);
 const signedMoney = (value: number) => (value < 0 ? "−" : value > 0 ? "+" : "") + money(Math.abs(value));
@@ -41,6 +42,62 @@ const titleByAction: Record<string, string> = {
   ACT_PEAK_CHILLERS: "Escalonar el encendido de equipos",
   ACT_REACTIVA_VENT: "Pedir a mantenimiento que revise el recargo por energía reactiva",
 };
+
+const monthNames = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const monthName = (ym: string) => monthNames[Number(ym.slice(5, 7)) - 1] ?? ym;
+// Espacio sin salto antes de «%» para que la cifra y el signo no queden en líneas distintas.
+const NO_BREAK_SPACE = String.fromCharCode(160);
+const percent = (value: number) => number(Math.abs(value), 1) + NO_BREAK_SPACE + "%";
+const signedPct = (value: number) => (value < 0 ? "−" : value > 0 ? "+" : "") + percent(value);
+
+function joinNames(items: string[]) {
+  return items.length > 1 ? items.slice(0, -1).join(", ") + " y " + items[items.length - 1] : items[0] ?? "";
+}
+
+/** Mes sin recibo: lo medido frente a días equivalentes del mes anterior, con la tarifa vigente. */
+function ProgressChange({ progress }: { progress: MonthProgress }) {
+  const first = Number(progress.first_day.slice(8, 10));
+  const last = Number(progress.last_day.slice(8, 10));
+  const month = monthName(progress.month);
+  const previous = monthName(progress.previous_month);
+  const period = last - first + 1 === progress.days
+    ? `Del ${first} al ${last} de ${month}`
+    : `En ${progress.days} días completos entre el ${first} y el ${last} de ${month}`;
+  const pct = progress.delta_pct;
+  const comparison = pct == null || Math.abs(pct) < 0.05 ? "lo mismo" : `${percent(pct)} ${direction(progress.delta_kwh)}`;
+  const factors = progress.hp_delta_pen != null && progress.hfp_delta_pen != null ? [
+    { name: "Hora punta (18:00 a 23:00)", amount: progress.hp_delta_pen },
+    { name: "Fuera de hora punta", amount: progress.hfp_delta_pen },
+  ] : [];
+  const night = progress.night_delta_pct;
+  return <>
+    <p>{period}, la sede consumió {energy(progress.kwh)}: {comparison} que en los mismos días de la semana de {previous}.</p>
+    {factors.length ? <div className="brief-factor-chart">
+      <dl className="brief-factors" aria-label="Efecto del consumo en el gasto">
+        {factors.map(factor => <div key={factor.name}><dt>{factor.name}</dt><dd>{signedMoney(factor.amount)}</dd></div>)}
+      </dl>
+      <div className="brief-factor-canvas" aria-hidden="true"><Bar data={{ labels: factors.map(factor => factor.name),
+        datasets: [{ data: factors.map(factor => factor.amount), backgroundColor: factors.map(factor => factor.amount < 0 ? "#287457" : "#b96a32"),
+          borderRadius: 5, borderSkipped: false, maxBarThickness: 18 }] }}
+        options={{ ...horizontalBars, plugins: { ...horizontalBars.plugins, tooltip: {
+          callbacks: { label: ({ parsed }) => signedMoney(parsed.x ?? 0) },
+        } } }}/></div>
+    </div> : <p>Falta un recibo con tarifa para expresar la diferencia en soles.</p>}
+    {progress.delta_pen != null && progress.tariff_source_ym && <p className="brief-muted">
+      Efecto en energía hasta el día {last}: {signedMoney(progress.delta_pen)}, con los precios del recibo de {formatReportMonth(progress.tariff_source_ym)}.
+    </p>}
+    <p className="brief-check" data-tour="agent-night">
+      {night != null && Math.abs(night) >= 1 && `De noche (23:00 a 07:00) el consumo ${night < 0 ? "bajó" : "subió"} ${percent(night)}. `}
+      {progress.circuits.length > 0 && `Cambiaron más: ${joinNames(progress.circuits.map(item => `${item.friendly_name} (${signedPct(item.delta_pct)})`))}. `}
+      Queda por confirmar si cambiaron los turnos, la actividad o los equipos.
+    </p>
+    <details><summary>Ver cómo se calculó</summary>
+      <p className="brief-muted">Cada día medido se compara con el promedio del mismo día de la semana en {previous}. Solo cuentan los días con las 96 lecturas de 15 minutos.</p>
+      {factors.length > 0 && <p className="brief-muted">Los soles aplican los precios del recibo vigente a la diferencia de kWh de cada horario. La potencia, la reactiva y el efecto del precio se separan cuando llegue el recibo.</p>}
+      {progress.circuits.map(item => <p key={item.circuit_id} className="brief-muted">{item.friendly_name}: {number(item.kwh_day, 1)} kWh/día frente a {number(item.previous_kwh_day, 1)} kWh/día en {previous}.</p>)}
+    </details>
+  </>;
+}
 
 function Forecast({ forecast }: { forecast: MeterForecast }) {
   return <div>
@@ -170,6 +227,7 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
   const outlook = data.month_outlook;
   const projected = !billed && current.estimated && outlook?.tariff.source_ym;
   const change = billed ? data.monthly_change : null;
+  const progress = billed ? null : data.month_progress ?? null;
   const factors = change ? [
     { name: "Precio de la energía", amount: change.energy_price_pen },
     { name: "Consumo por horario", amount: change.energy_volume_pen },
@@ -177,9 +235,11 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
   ].flatMap(factor => factor.amount == null ? [] : [{ name: factor.name, amount: factor.amount }]) : [];
   const opportunities = data.savings_ledger.filter(item => item.monthly_savings_pen > 0)
     .sort((a, b) => b.monthly_savings_pen - a.monthly_savings_pen);
+  const savings = opportunities.reduce((sum, item) => sum + item.monthly_savings_pen, 0);
   const report = data.anomaly_report;
   const events = report?.events ?? [];
   const ongoing = events.filter(item => item.ongoing).length;
+  const range = projected && outlook?.current && outlook.current.high_pen > 0 ? outlook.current : null;
   const meterForecast = outlook?.meter_forecast;
   const nextForecast = outlook?.next_meter_forecast;
 
@@ -210,30 +270,38 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
   }
 
   return <div className="manager-brief manager-brief--monthly">
-    <section className="brief-spend-card" aria-labelledby="monthly-spend" data-tour="bill-panel">
-      <div className="brief-monthly-hero">
+    <section className="brief-spend-card brief-hero" aria-labelledby="monthly-spend" data-tour="bill-panel">
+      <div className="brief-hero-head">
         <div className="brief-monthly-total">
+          <span className="brief-hero-label"><ReceiptText size={16} aria-hidden="true"/> {projected ? "Proyección del mes en curso" : billed ? "Recibo del mes" : "Mes sin recibo"}</span>
           <h2 id="monthly-spend">{projected ? "Gasto estimado al cierre" : "Gasto facturado"} · {formatReportMonth(data.selected_month)}</h2>
           <div className="brief-balance" data-tour="agent-bill">{billed || projected ? money(current.total_bill_pen) : "Sin recibo del mes"}</div>
-          {projected && <p className="brief-muted">Estimación con la tarifa de {formatReportMonth(projected)}.</p>}
+          {projected && <p className="brief-hero-note">Estimación con la tarifa de {formatReportMonth(projected)}.</p>}
         </div>
-        <div className="brief-monthly-usage">
-          <p className="brief-muted">Consumo del mes</p>
-          <p data-tour="agent-consumption">{billed && current.medidor_kwh > 0
-            ? energy(current.medidor_kwh) + " facturados"
-            : data.historical_metrics ? energy(data.historical_metrics.energy_kwh) + " medidos" : "Pendiente de medición"}</p>
-        </div>
-        {change && <div className="brief-monthly-change">
-          <p className="brief-muted">Frente a {formatReportMonth(change.previous_month)}</p>
-          <p className="brief-change">{change.bill_delta < 0 ? <ArrowDownRight size={17} aria-hidden="true"/> : change.bill_delta > 0 && <ArrowUpRight size={17} aria-hidden="true"/>}
-            <span>{difference(change.bill_delta)}{change.bill_pct != null && change.bill_delta !== 0 && ` (${number(Math.abs(change.bill_pct), 2)} %)`}</span>
-          </p>
-        </div>}
+        {data.monthly_forensic.some(row => !row.estimated) && <button type="button" className="brief-hero-button no-print"
+          onClick={event => { event.currentTarget.focus(); receiptDialog.current?.showModal(); }}>
+          <ReceiptText size={17} aria-hidden="true"/> Consultar recibos
+        </button>}
       </div>
-      {data.monthly_forensic.some(row => !row.estimated) && <button type="button" className="brief-link no-print"
-        onClick={event => { event.currentTarget.focus(); receiptDialog.current?.showModal(); }}>
-        Consultar recibos <ArrowRight size={16} aria-hidden="true"/>
-      </button>}
+      <dl className="brief-hero-metrics">
+        <div className="brief-monthly-usage"><dt><Zap size={16} aria-hidden="true"/> Consumo del mes</dt>
+          <dd data-tour="agent-consumption">{billed && current.medidor_kwh > 0
+            ? energy(current.medidor_kwh) + " facturados"
+            : data.historical_metrics ? energy(data.historical_metrics.energy_kwh) + " medidos" : "Pendiente de medición"}</dd></div>
+        {change ? <div className="brief-monthly-change"><dt><CalendarRange size={16} aria-hidden="true"/> Frente a {formatReportMonth(change.previous_month)}</dt>
+          <dd className="brief-change">{change.bill_delta < 0 ? <ArrowDownRight size={17} aria-hidden="true"/> : change.bill_delta > 0 && <ArrowUpRight size={17} aria-hidden="true"/>}
+            <span>{difference(change.bill_delta)}{change.bill_pct != null && change.bill_delta !== 0 && ` (${number(Math.abs(change.bill_pct), 2)} %)`}</span>
+          </dd></div>
+          : range && <div><dt><CalendarRange size={16} aria-hidden="true"/> Rango probable</dt>
+            <dd>{wholeMoney(range.low_pen)} – {range.high_pen.toLocaleString("es-PE", { maximumFractionDigits: 0 })}</dd>
+            <small>{range.days_measured} de {range.days_in_month} días medidos</small></div>}
+        <div><dt><Lightbulb size={16} aria-hidden="true"/> Ahorro estimado</dt>
+          <dd>{savings > 0 ? money(savings) : "Sin medidas"}</dd>
+          {savings > 0 && <small>{opportunities.length} {opportunities.length === 1 ? "medida" : "medidas"} en el período</small>}</div>
+        <div><dt><Activity size={16} aria-hidden="true"/> Fuera de lo habitual</dt>
+          <dd>{report ? `${events.length} ${events.length === 1 ? "evento" : "eventos"}` : "Sin lecturas"}</dd>
+          {ongoing > 0 && <small>{ongoing} en curso</small>}</div>
+      </dl>
       <dialog ref={receiptDialog} className="brief-dialog" aria-labelledby="brief-receipt-title">
         <div className="brief-dialog-head">
           <h2 id="brief-receipt-title">Recibos de la sede</h2>
@@ -248,9 +316,11 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
     </section>
     <section className="brief-cause-card" aria-labelledby="cause-title">
       <h2 id="cause-title"><ChartNoAxesCombined size={19} aria-hidden="true"/> Qué explica el cambio
-        <InfoTip label="Cómo leer el gráfico" text="Las barras hacia la izquierda reducen el gasto. Las barras hacia la derecha lo aumentan. Los tres importes juntos explican el cambio del recibo."/>
+        <InfoTip label="Cómo leer el gráfico" text={progress && !change
+          ? "Las barras hacia la izquierda reducen el gasto y hacia la derecha lo aumentan. Comparan lo medido en el mes con días equivalentes del mes anterior, con la tarifa vigente."
+          : "Las barras hacia la izquierda reducen el gasto. Las barras hacia la derecha lo aumentan. Los tres importes juntos explican el cambio del recibo."}/>
       </h2>
-      {change ? <>
+      {!change && progress ? <ProgressChange progress={progress}/> : change ? <>
         <p>{change.kwh_delta == null ? "Falta el consumo desglosado para comparar los dos recibos." :
           change.kwh_delta === 0 ? "El consumo facturado se mantuvo." :
           `El recibo registra ${energy(Math.abs(change.kwh_delta))} ${direction(change.kwh_delta)} que el mes anterior.`}</p>
@@ -273,6 +343,7 @@ export function EnergyReport({ data, onInspect, onMonth, onApproval }: {
           <p className="brief-muted">Para separar precio y consumo se aplican los precios del recibo anterior a la cantidad usada en cada horario del mes actual.</p>
         </details>}
       </> : <p>{billed ? "Falta el recibo del mes calendario anterior para explicar la variación." :
+        projected ? "Con una semana de lecturas completas se compara el consumo con el mes anterior. El efecto del precio se separa cuando llegue el recibo." :
         "Con el recibo del período se podrá comparar el gasto y separar el efecto del precio y del consumo."}</p>}
     </section>
     <section className="brief-action-card" data-tour="opportunities" aria-labelledby="first-action">
