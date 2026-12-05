@@ -237,6 +237,7 @@ function Diagram({ model, costs, focused, selected, onPreview, onChoose, name, a
           <title>{label}</title>
           <path className="cad-blueprint-hit" d={d}/>
           <path className="cad-blueprint-cable" d={d}/>
+          <path className="cad-blueprint-trace" d={d} aria-hidden="true"/>
           {port && <circle className="cad-blueprint-port" cx={port.x} cy={port.y} r="2.6"/>}
         </g>;
       })}
