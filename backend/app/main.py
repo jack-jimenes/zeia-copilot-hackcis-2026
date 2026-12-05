@@ -66,7 +66,7 @@ app.add_middleware(
                               "http://localhost:3001", "http://127.0.0.1:3001"],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Gemini-Api-Key"],
 )
 
 CurrentUser = Annotated[dict, Depends(auth.require_manager)]
@@ -74,6 +74,8 @@ Admin = Annotated[dict, Depends(auth.require_admin)]
 Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
 Period = Annotated[str, StringConstraints(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")]
 ActionId = Annotated[str, StringConstraints(pattern=r"^ACT_(PEAK_CHILLERS|REACTIVA_VENT|NOCTURNO_PISOS|SERVICIOS_BASE)$")]
+SessionId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=96)]
+ChatTopic = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")]
 
 
 class LoginRequest(BaseModel):
@@ -107,10 +109,16 @@ class SimulateRequest(SiteRequest):
     num_sites: int = Field(default=1, ge=1, le=500)
 
 
+class AgentSuggestionsRequest(SiteRequest):
+    gemini_api_key: str | None = Field(default=None, max_length=256)
+
+
 class ChatRequest(SiteRequest):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
     scope: Literal["month", "all_invoices"] = "month"
-    previous_topic: model_agent.Topic | None = None
+    session_id: SessionId | None = None
+    gemini_api_key: str | None = Field(default=None, max_length=256)
+    previous_topic: ChatTopic | None = None
     previous_month: Period | None = None
     previous_targets: list[model_agent.Target] = Field(default_factory=list, max_length=4)
 
@@ -262,6 +270,7 @@ class OperatingHours(BaseModel):
     opens_at: SiteTime
     closes_at: SiteTime
 
+
 @app.get("/api/admin/managers")
 def admin_managers(admin: Admin) -> dict:
     assignments = {}
@@ -344,6 +353,7 @@ def admin_operating_hours(owner: UUID, site: UUID, req: OperatingHours, admin: A
     storage.set_operating_hours(str(owner), str(site), hours)
     return {"operating_hours": hours}
 
+
 @app.put("/api/admin/managers/{owner}/sites/{site}/gateway/bindings")
 def admin_bind_gateway(owner: UUID, site: UUID, req: GatewayBinding, admin: Admin) -> dict:
     try:
@@ -407,10 +417,33 @@ def api_simulate(req: SimulateRequest, user: CurrentUser) -> dict:
                           num_sites=req.num_sites)
 
 
+def _extract_gemini_key(request: Request, body_key: str | None) -> str | None:
+    raw = (request.headers.get("X-Gemini-Api-Key") or body_key or "").strip()
+    return raw or None
+
+
+def _agent_user_id(user: dict | None) -> str:
+    return str((user or {}).get("id") or "").strip() or "anonymous"
+
+
 @app.post("/api/agent/chat")
-def api_agent_chat(req: ChatRequest, user: CurrentUser) -> dict:
-    return chat_executive(req.question, _chat_dashboard(req, user), req.scope, req.previous_topic, req.previous_month,
-                          req.previous_targets, lambda month: _chat_dashboard(req, user, month))
+def api_agent_chat(req: ChatRequest, request: Request, user: CurrentUser) -> dict:
+    dashboard = _chat_dashboard(req, user)
+    api_key = _extract_gemini_key(request, req.gemini_api_key)
+    user_id = _agent_user_id(user)
+    return chat_executive(
+        req.question,
+        dashboard,
+        req.scope,
+        req.previous_topic,
+        req.previous_month,
+        req.previous_targets,
+        lambda month: _chat_dashboard(req, user, month),
+        session_id=req.session_id,
+        owner_id=user["id"],
+        user_id=user_id,
+        api_key=api_key,
+    )
 
 
 def _chat_dashboard(req: SiteRequest, user: dict, month: str | None = None) -> dict:
@@ -469,17 +502,38 @@ def _build_missing_network(owner: str, site: str, record: dict) -> dict | None:
 
 
 @app.post("/api/agent/chat/stream")
-def api_agent_chat_stream(req: ChatRequest, user: CurrentUser) -> StreamingResponse:
+def api_agent_chat_stream(req: ChatRequest, request: Request, user: CurrentUser) -> StreamingResponse:
+    dashboard = _chat_dashboard(req, user)
+    api_key = _extract_gemini_key(request, req.gemini_api_key)
+    user_id = _agent_user_id(user)
+
+    def _stream():
+        yield from stream_chat_executive(
+            req.question,
+            dashboard,
+            req.scope,
+            req.previous_topic,
+            req.previous_month,
+            req.previous_targets,
+            lambda month: _chat_dashboard(req, user, month),
+            session_id=req.session_id,
+            owner_id=user["id"],
+            user_id=user_id,
+            api_key=api_key,
+        )
+
     return StreamingResponse(
-        stream_chat_executive(req.question, _chat_dashboard(req, user), req.scope, req.previous_topic, req.previous_month,
-                              req.previous_targets, lambda month: _chat_dashboard(req, user, month)),
-        media_type="text/event-stream", headers={"X-Accel-Buffering": "no"},
+        _stream(),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no"},
     )
 
 
 @app.post("/api/agent/suggestions")
-def api_agent_suggestions(req: SiteRequest, user: CurrentUser) -> dict:
-    return model_agent.suggest(_chat_dashboard(req, user))
+def api_agent_suggestions(req: AgentSuggestionsRequest, request: Request, user: CurrentUser) -> dict:
+    dashboard = _chat_dashboard(req, user)
+    api_key = _extract_gemini_key(request, req.gemini_api_key)
+    return model_agent.suggest(dashboard, api_key=api_key)
 
 
 @app.get("/api/admin/ai")
