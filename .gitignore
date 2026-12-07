@@ -45,3 +45,6 @@ Thumbs.db
 /docs/assets/*.png
 /frontend/public/unifilar_salaverry.png
 /output/
+
+# Configuración local de herramientas
+/.claude/

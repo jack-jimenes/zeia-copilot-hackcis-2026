@@ -31,17 +31,6 @@ function toast(id, message = "", duration = 0) {
 if (!apiOrigin) {
   $("login-submit").disabled = true;
   show("login-error", "El acceso aún no está habilitado. Comunícate con el administrador de ZEIA.");
-} else {
-  const button = $("login-demo");
-  button.hidden = false;
-  button.addEventListener("click", () => {
-    if (busy) return;
-    const { email, password } = $("login").elements;
-    email.value = "zeia@gmail.com";
-    password.value = "***";
-    show("login-error");
-    $("login-submit").focus();
-  });
 }
 
 async function request(path, options = {}) {
@@ -506,7 +495,6 @@ async function run(message, action) {
   if (signingIn) {
     show("login-error");
     $("login-submit").disabled = true;
-    $("login-demo").disabled = true;
     $("login-submit").textContent = message;
   } else if (!feedback(message)) toast("status", message);
   try {
@@ -524,7 +512,6 @@ async function run(message, action) {
     $("sites").disabled = !sites.length;
     if (signingIn) {
       $("login-submit").disabled = false;
-      $("login-demo").disabled = false;
       $("login-submit").textContent = "Iniciar sesión";
     }
     busy = false;

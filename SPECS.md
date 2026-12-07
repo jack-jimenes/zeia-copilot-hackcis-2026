@@ -2,12 +2,12 @@
 
 **Proyecto:** FisiOps · Zeia Copilot (`zeia-copilot-hackcis-2026`)  
 **Sponsor & Track:** Zeia — IA & Energía (HACK[CIS] UNI 2026)  
-**Caso de Validación:** *Cliente de prueba S.A. — Sede Salaverry* (Kallpa Generación, 686 kW contratados. Los insumos privados están excluidos del repositorio público).
+**Caso de Validación:** *tienda por departamentos en Lima, sede Salaverry* (cliente libre de Kallpa Generación. Los insumos privados están excluidos del repositorio público).
 
 ---
 
 ## 1. Problema de Negocio & Buyer Persona
-Un **Gerente General o de Operaciones** sin formación eléctrica no interpreta armónicos ni kVAr crudos. Entre mayo y setiembre 2026, el consumo de Salaverry bajó **-11.7%** (`238.4 → 210.4 MWh` en medidor), pero la factura en dólares saltó **+154%** (`US$ 15,419.85 → US$ 39,209.65`) por el alza de tarifa efectiva en Hora Punta (`US$ 38.59 → US$ 168.07/MWh`), alcanzando **S/ 204,391** en setiembre (TC `3.75`). El gerente necesita separar qué sube por el mercado externo vs. cuánto dinero puede recuperar dentro de su tienda, visualizar sus pisos y aprobar medidas al instante desde la web.
+Un **Gerente General o de Operaciones** sin formación eléctrica no interpreta armónicos ni kVAr crudos. En el caso de validación, el consumo medido bajó entre mayo y septiembre de 2026 mientras el recibo subió por el alza del precio de la energía en hora punta. El gerente necesita separar qué sube por el mercado y cuánto puede recuperar dentro de su tienda, ubicarlo en sus pisos y aprobar medidas desde la web.
 
 ---
 
@@ -42,7 +42,7 @@ Un **Gerente General o de Operaciones** sin formación eléctrica no interpreta 
 - **RNF-03 (Separación Auditado vs. Proyección):** Toda cifra escalada o estimada sin sub-medición directa exhibe badge `PROYECCIÓN · POR VALIDAR`.
 - **RNF-04 (Seguridad de Ingesta y Sesiones):** `MAX_UPLOAD_BYTES = 5 MB` (`413`), validación de firmas/extensiones (`PDF`, `PNG/JPG/WEBP`, `CSV` en `ingest-history`), verificación JWT y propiedad `owner_id` en lecturas, mutaciones y borrado de sedes (`DELETE /api/sites/{site_id}`).
 - **RNF-05 (Privacidad de Datos y Repo Público):** El índice de Git permanece libre de archivos privados (`/data/`, `/data_raw/`, `docs/topology_map.json`, planos reales, `.docx` de planificación y claves `.env`). Las llamadas a IA reciben únicamente métricas agregadas sin identificadores corporativos.
-- **RNF-06 (Tests Desacoplados para Clon Limpio):** `backend/tests/test_api.py` tiene 27 pruebas aprobadas en Windows y Docker limpio con almacenamiento temporal y el kit sintético. La suite prescinde de `/data/`, `/data_raw/`, `docs/topology_map.json` y credenciales externas.
+- **RNF-06 (Tests Desacoplados para Clon Limpio):** `backend/tests/` tiene 114 pruebas aprobadas en Windows y Docker limpio con almacenamiento temporal y el kit sintético. La suite prescinde de `/data/`, `/data_raw/`, `docs/topology_map.json` y credenciales externas.
 
 ---
 

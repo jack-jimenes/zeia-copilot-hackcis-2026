@@ -1,4 +1,4 @@
-"""Parser de recibos PDF de Kallpa Generación (Cliente de prueba S.A. — Salaverry).
+"""Parser de recibos PDF de Kallpa Generación para clientes libres.
 
 Reutilizado tanto por el pipeline batch Medallón (`run_medallion.py`) como por el
 endpoint de ingesta en vivo de FastAPI (`POST /api/invoices/upload`).
